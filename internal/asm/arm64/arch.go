@@ -26,28 +26,11 @@ var floats = []asm.PReg{
 	D16, D17, D18, D19, D20, D21, D22, D23, D24, D25, D26, D27, D28, D29, D30, D31,
 }
 
-// invertOp maps a branch opcode to its inverted sense.
-var invertOp = map[Op]Op{
-	OpCBZ: OpCBNZ, OpCBNZ: OpCBZ,
-	OpBEQ: OpBNE, OpBNE: OpBEQ,
-	OpBCS: OpBCC, OpBCC: OpBCS,
-	OpBMI: OpBPL, OpBPL: OpBMI,
-	OpBVS: OpBVC, OpBVC: OpBVS,
-	OpBHI: OpBLS, OpBLS: OpBHI,
-	OpBGE: OpBLT, OpBLT: OpBGE,
-	OpBGT: OpBLE, OpBLE: OpBGT,
-}
-
 var _ asm.Arch = Arch{}
 
 // New returns the ARM64 assembler architecture.
 func New() Arch {
 	return Arch{}
-}
-
-// Encoder returns the target instruction encoder.
-func (a Arch) Encoder() asm.Encoder {
-	return Encoder{}
 }
 
 // Writes reports whether an instruction writes its destination.
@@ -70,8 +53,9 @@ func (a Arch) Copy(inst asm.Instruction) (dst, src asm.Reg, ok bool) {
 	if op != OpMOV && op != OpMOVW && op != OpFMOV {
 		return nil, nil, false
 	}
-	dst, src = operandReg(inst.Dst), operandReg(inst.Src1)
-	if dst == nil || src == nil || dst.Type() != src.Type() {
+	dst, isDst := inst.Dst.(asm.Reg)
+	src, isSrc := inst.Src1.(asm.Reg)
+	if !isDst || !isSrc || dst.Type() != src.Type() {
 		return nil, nil, false
 	}
 	if op == OpMOVW {
@@ -94,7 +78,7 @@ func (a Arch) Flow(inst asm.Instruction) asm.Flow {
 		return asm.FlowCall
 	case OpBR, OpRET, OpBRK:
 		return asm.FlowEnd
-	case OpCBZ, OpCBNZ, OpBEQ, OpBNE, OpBLT, OpBGT, OpBLE, OpBGE, OpBMI, OpBPL, OpBVS, OpBVC, OpBHI, OpBLS, OpBCS, OpBCC:
+	case OpCBZ, OpCBNZ, OpBCOND:
 		return asm.FlowBranch
 	default:
 		return asm.FlowNext
@@ -127,17 +111,21 @@ func (a Arch) Reload(r asm.Reg, slot int) asm.Instruction {
 // Relax rewrites an ARM64 conditional label branch that is out of range.
 // Out-of-range branches become an inverted skip plus an unconditional B.
 func (a Arch) Relax(inst asm.Instruction, disp int64) ([]asm.Instruction, bool) {
-	op := Op(inst.Op)
-	inv, ok := invertOp[op]
-	if !ok {
+	skip := asm.Instruction{Op: inst.Op, Src1: inst.Src1, Src2: asm.Imm(skipDisp)}
+	switch Op(inst.Op) {
+	case OpCBZ:
+		skip.Op = uint16(OpCBNZ)
+	case OpCBNZ:
+		skip.Op = uint16(OpCBZ)
+	case OpBCOND:
+		// The lowest bit of a condition code inverts it.
+		cond, _ := inst.Src1.(asm.Imm)
+		skip.Src1 = cond ^ 1
+	default:
 		return nil, false
 	}
-	if checkBranchOffset(op, disp, 19) == nil {
-		return nil, false
-	}
-
-	lbl, ok := inst.Src2.(asm.LabelOperand)
-	if !ok {
+	lbl, ok := inst.Src2.(asm.Label)
+	if !ok || checkBranchOffset(Op(inst.Op), disp, 19) == nil {
 		return nil, false
 	}
 
@@ -148,22 +136,5 @@ func (a Arch) Relax(inst asm.Instruction, disp int64) ([]asm.Instruction, bool) 
 	if checkBranchOffset(OpB, bDisp, 26) != nil {
 		return nil, false
 	}
-
-	skip := asm.Instruction{Op: uint16(inv), Src2: asm.Imm(skipDisp)}
-	if op == OpCBZ || op == OpCBNZ {
-		skip.Src1 = inst.Src1
-	}
-	return []asm.Instruction{skip, BLabel(lbl.ID)}, true
-}
-
-// operandReg returns the register an operand names, or nil.
-func operandReg(op asm.Operand) asm.Reg {
-	switch op := op.(type) {
-	case asm.VRegOperand:
-		return op.Reg
-	case asm.PRegOperand:
-		return op.Reg
-	default:
-		return nil
-	}
+	return []asm.Instruction{skip, BLabel(lbl)}, true
 }

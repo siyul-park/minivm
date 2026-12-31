@@ -282,17 +282,3 @@ const (
 
 	STRING_ITER
 )
-
-// isBranch reports whether op names its branch targets in its own operands
-// (BR / BR_IF / BR_TABLE / RESUME / RESUME_THROW), which is what decoding and
-// labelling need. A control
-// transfer that names no target - RETURN, THROW, UNREACHABLE - is not one;
-// Writes(Branch) covers those.
-func isBranch(op Opcode) bool {
-	switch op {
-	case BR, BR_IF, BR_TABLE, RESUME, RESUME_THROW:
-		return true
-	default:
-		return false
-	}
-}

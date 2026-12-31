@@ -7,11 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBool(t *testing.T) {
-	require.Equal(t, types.True, types.Bool(true))
-	require.Equal(t, types.False, types.Bool(false))
-}
-
 func TestI32_Kind(t *testing.T) {
 	require.Equal(t, types.KindI32, types.I32(0).Kind())
 }

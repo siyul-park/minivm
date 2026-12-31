@@ -76,10 +76,6 @@ type Term uint8
 // none.
 type Cond uint8
 
-// Effect is a set of the machine parts an operation touches beyond its
-// operands and results. Its bits mirror instr.Effect.
-type Effect uint8
-
 // Slot identifies one interpreter storage location.
 type Slot struct {
 	// Space identifies the storage class.
@@ -181,7 +177,7 @@ type Space uint8
 
 // effect is what a modelled operation touches; OpExec answers from its opcode.
 type effect struct {
-	reads, writes Effect
+	reads, writes instr.Effect
 	traps         bool
 }
 
@@ -372,22 +368,6 @@ const (
 )
 
 const (
-	// EffectLocal is the running frame's local slots.
-	EffectLocal Effect = 1 << iota
-	// EffectGlobal is the module's globals.
-	EffectGlobal
-	// EffectUpval is the running closure's captured upvalues.
-	EffectUpval
-	// EffectHeap is the contents of a heap container; allocating one writes it.
-	EffectHeap
-	// EffectFrame is the call frame chain: a call pushes a frame.
-	EffectFrame
-	// EffectBranch is the instruction pointer, moved other than by falling
-	// through.
-	EffectBranch
-)
-
-const (
 	SpaceLocal Space = iota
 	SpaceGlobal
 	SpaceUpval
@@ -454,47 +434,47 @@ var mirrors = [...]Cond{
 	CondUNLT: CondUNGT, CondUNGT: CondUNLT, CondUNLE: CondUNGE, CondUNGE: CondUNLE,
 }
 
-var effects = map[Op]effect{
+var effects = [OpNext + 1]effect{
 	OpIntSDiv: {traps: true}, OpIntUDiv: {traps: true}, OpIntSRem: {traps: true}, OpIntURem: {traps: true},
 	OpFloatDiv:         {traps: true},
-	OpBox:              {writes: EffectHeap},
-	OpCall:             {reads: EffectGlobal | EffectUpval | EffectHeap, writes: EffectGlobal | EffectUpval | EffectHeap | EffectFrame | EffectBranch},
-	OpRefTest:          {reads: EffectHeap},
-	OpRefCast:          {reads: EffectHeap, traps: true},
-	OpRefCmp:           {reads: EffectHeap},
-	OpStringCmp:        {reads: EffectHeap},
-	OpStringLen:        {reads: EffectHeap},
-	OpArrayNewDefault:  {writes: EffectHeap},
-	OpArrayGet:         {reads: EffectHeap},
-	OpArraySet:         {reads: EffectHeap, writes: EffectHeap},
-	OpArrayLen:         {reads: EffectHeap},
-	OpStructNewDefault: {writes: EffectHeap},
-	OpStructGet:        {reads: EffectHeap},
-	OpStructSet:        {reads: EffectHeap, writes: EffectHeap},
-	OpMapLen:           {reads: EffectHeap},
-	OpMapGet:           {reads: EffectHeap},
-	OpMapLookup:        {reads: EffectHeap},
-	OpMapSet:           {reads: EffectHeap, writes: EffectHeap},
-	OpMapDelete:        {reads: EffectHeap, writes: EffectHeap},
-	OpNext:             {reads: EffectHeap, writes: EffectHeap, traps: true},
+	OpBox:              {writes: instr.Heap},
+	OpCall:             {reads: instr.Global | instr.Upval | instr.Heap, writes: instr.Global | instr.Upval | instr.Heap | instr.Frame | instr.Branch},
+	OpRefTest:          {reads: instr.Heap},
+	OpRefCast:          {reads: instr.Heap, traps: true},
+	OpRefCmp:           {reads: instr.Heap},
+	OpStringCmp:        {reads: instr.Heap},
+	OpStringLen:        {reads: instr.Heap},
+	OpArrayNewDefault:  {writes: instr.Heap},
+	OpArrayGet:         {reads: instr.Heap},
+	OpArraySet:         {reads: instr.Heap, writes: instr.Heap},
+	OpArrayLen:         {reads: instr.Heap},
+	OpStructNewDefault: {writes: instr.Heap},
+	OpStructGet:        {reads: instr.Heap},
+	OpStructSet:        {reads: instr.Heap, writes: instr.Heap},
+	OpMapLen:           {reads: instr.Heap},
+	OpMapGet:           {reads: instr.Heap},
+	OpMapLookup:        {reads: instr.Heap},
+	OpMapSet:           {reads: instr.Heap, writes: instr.Heap},
+	OpMapDelete:        {reads: instr.Heap, writes: instr.Heap},
+	OpNext:             {reads: instr.Heap, writes: instr.Heap, traps: true},
 }
 
 // Reads returns the machine parts o reads. OpLoad and OpStore touch the
 // storage their Slot names, which Reads and Writes leave out.
-func (o Operation) Reads() Effect {
+func (o Operation) Reads() instr.Effect {
 	switch o.Op {
 	case OpExec:
-		return Effect(instr.TypeOf(o.Code).Reads)
+		return instr.TypeOf(o.Code).Reads
 	default:
 		return effects[o.Op].reads
 	}
 }
 
 // Writes returns the machine parts o writes.
-func (o Operation) Writes() Effect {
+func (o Operation) Writes() instr.Effect {
 	switch o.Op {
 	case OpExec:
-		return Effect(instr.TypeOf(o.Code).Writes)
+		return instr.TypeOf(o.Code).Writes
 	default:
 		return effects[o.Op].writes
 	}

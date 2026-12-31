@@ -25,7 +25,7 @@
 5. One behavior `MUST` have one implementation. Native compilation policy, when present, `MUST` stay in its compiler owner; target mechanics `MUST` stay in target packages.
 6. Generated files `MUST NOT` be edited directly; the agent `MUST` change them only through their generator and `MUST` run `make generate` and `make check-generated`.
 7. Every document the agent writes (docs, guides, plans, briefs, reports) `MUST` follow `docs/writing.md`.
-8. A non-trivial structural change (package/type boundary, ownership, lifecycle, control flow, abstraction, public contract, or performance-sensitive structure) `MUST` apply `docs/refactoring.md` until the simplification fixed point is reached.
+8. A non-trivial structural change (`docs/refactoring.md` Scope) `MUST` apply `docs/refactoring.md` until the simplification fixed point is reached.
 
 ## Delegation
 
@@ -79,8 +79,8 @@ For each task type, the agent `MUST` read the listed owners before implementing 
 |---|---|---|---|
 | Opcode | `instruction-set.md`, `guides/add-opcode.md` | `instr/`, `internal/codegen/` | `go test ./instr ./internal/codegen ./interp` |
 | Runtime / memory | `architecture.md`, `memory-model.md` | `interp/`, `types/` | `go test ./interp ./types` |
-| Native / ARM64 | `jit-internals.md`, `jit-lessons.md`, `value-representation.md` | `internal/asm/`, `internal/jit/`, `internal/transform/`, `interp/jit.go`, `interp/policy.go`, `interp/feedback.go` | `go test ./internal/... ./interp` |
-| Optimization | `pass-system.md` | `analysis/`, `internal/transform/`, `optimize/`, `pass/` | package tests |
+| Native / ARM64 | `jit-internals.md`, `value-representation.md` | `internal/asm/`, `internal/jit/`, `internal/transform/`, `interp/jit.go`, `interp/policy.go`, `interp/feedback.go` | `go test ./internal/... ./interp` |
+| Optimization | `pass-system.md` | `internal/transform/`, `optimize/`, `pass/` | package tests |
 | Verification | `verification.md` | `program/verify.go`, `instr/type.go` | `go test ./program ./interp` |
 | Debug / profile | `debugging.md`, `profile.md` | `debug/`, `interp/`, `prof/` | package tests |
 

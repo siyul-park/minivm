@@ -1,8 +1,6 @@
 # REPL
 
-Interactive assembly REPL for bytecode programs.
-
-Debugger API: `debugging.md`; opcode syntax: `instruction-set.md`.
+Uses the interactive assembly REPL to write, run, and debug bytecode, for people trying programs by hand. `debugging.md` owns the debugger API and `instruction-set.md` the opcodes.
 
 ## Running
 
@@ -11,7 +9,7 @@ Debugger API: `debugging.md`; opcode syntax: `instruction-set.md`.
 ./dist/minivm run <file>
 ```
 
-`run` accepts the `.show`/`.save` text format: instructions, optional `NNNN:\t` byte offsets, `.const` function blocks, and type descriptors. Exit status: `0` success, `1` file/parse/verification/runtime error. Diagnostics use stderr.
+`run` accepts the `.show`/`.save` text format: a `.code` section with optional `NNNN:\t` byte offsets, then sections such as `.constants` and `.types`. Exit status: `0` success, `1` file/parse/verification/runtime error. Diagnostics use stderr.
 
 ## Input
 
@@ -44,7 +42,7 @@ The REPL `MUST` accept one instruction per line; the accumulated program runs an
 
 ## Debugging
 
-`.debug` installs a `debug.New` through `interp.WithHook(dbg.Hook)`; breakpoints persist across debug sessions and `.reset` clears them.
+`.debug` installs a `debug.New` through `interp.WithHook(dbg.Hook)` with `interp.WithTick(1)`, so stops keep bytecode boundaries. Breakpoints persist across debug sessions until `.reset`.
 
 ### Breakpoints
 
@@ -92,10 +90,6 @@ debug> continue
 
 Stops occur before the displayed instruction; the displayed IP is the next byte offset. `frames` marks the innermost frame with `>`.
 
-## Precision
-
-`.debug` runs with `interp.WithTick(1)`, preserving bytecode boundaries.
-
 ## Branches
 
 Interactive input accepts relative or absolute targets:
@@ -105,9 +99,9 @@ br 10
 br @0x0010
 ```
 
-`.show` prints absolute offsets. `instr.ParseAt` encodes an `@` target relative to the end of the instruction, the inverse of `instr.Targets`, so a target must lie within the signed 16-bit branch range.
+`.show` prints byte offsets and labels. `instr.ParseAt` encodes an `@` target relative to the end of the instruction, the inverse of `instr.Targets`, so a target must lie within the signed 16-bit branch range.
 
-Whole-program text (`.load`, `run`, `.code`) accepts labels:
+Whole-program text (`.load`, `run`, `.code`) accepts labels. Lines ahead of the first section header are the `.code` section:
 
 ```text
 loop:
@@ -124,7 +118,7 @@ return
 
 ## Comments
 
-Whole-program text (`.load`, `run`, `program.Parse`) accepts line comments: a `;` outside a double-quoted string and outside `{}` starts a comment that runs to the end of the line. A comment `MAY` follow any line — section header, instruction, label, constant, `name`, `position` — or stand on its own line; `program.Parse` ignores it, and a comment-only line is not a blank line. The `;` separating struct type fields and a `;` inside a string literal stay. `.show`/`.save` write no comments.
+Whole-program text (`.load`, `run`, `program.Parse`) accepts line comments: a `;` outside a double-quoted string and outside `{}` starts a comment that runs to the end of the line. A comment `MAY` follow any line — section header, instruction, label, constant, `name`, `position` — or stand on its own line; `program.Parse` ignores it. The `;` separating struct type fields and a `;` inside a string literal stay. `.show`/`.save` write no comments.
 
 ```text
 .code

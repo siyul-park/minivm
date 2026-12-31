@@ -46,20 +46,6 @@ func (k Kind) Repr() Kind {
 	}
 }
 
-// Size returns the stored byte size of a value of kind k, or 0 when it has none.
-func (k Kind) Size() int {
-	switch k {
-	case KindI1, KindI8:
-		return 1
-	case KindI32, KindF32, KindRef:
-		return 4
-	case KindI64, KindF64:
-		return 8
-	default:
-		return 0
-	}
-}
-
 // String returns the textual representation.
 func (k Kind) String() string {
 	switch k {

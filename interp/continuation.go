@@ -1,6 +1,8 @@
 package interp
 
 import (
+	"slices"
+
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/types"
 )
@@ -164,6 +166,39 @@ func (c *Continuation) String() string {
 	return "continuation"
 }
 
+// over returns a fresh continuation over callee, which it retains. A host callee
+// becomes a body that runs it once; a resume after it suspends returns the
+// values it delivers, the tag's returns, as the call's own, as a suspended host
+// call at a CALL does.
+func over(i *Interpreter, callee types.Boxed) *Continuation {
+	c := &Continuation{held: callee.Ref()}
+	v := i.heap.At(c.held)
+	if c.Typ = signature(v); c.Typ == nil {
+		panic(ErrTypeMismatch)
+	}
+	if fn, ok := v.(*HostFunction); ok {
+		called := false
+		c.Fn = func(i *Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+			if !called {
+				called = true
+				n, tag, err := fn.Fn(i, params, results)
+				if err == nil && tag != nil && !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
+					i.drop(reported(results, n))
+					return 0, nil, ErrTypeMismatch
+				}
+				return n, tag, err
+			}
+			for k, param := range params {
+				i.heap.Retain(param)
+				results[k] = param
+			}
+			return len(params), nil, nil
+		}
+	}
+	i.heap.Retain(callee)
+	return c
+}
+
 // words appends the references the stack image holds. A stack frame owns every
 // one of its words; a register frame those its node says it does, and the words
 // stack code holds above them.
@@ -209,9 +244,18 @@ func (c *Continuation) words(dst []types.Ref) []types.Ref {
 // consume ends c, releasing the reference its body held.
 func (c *Continuation) consume(heap *types.Heap) {
 	c.state = consumed
-	if c.held > 0 {
-		heap.Dec(c.held)
+	if ref := c.held; ref > 0 {
 		c.held = 0
+		heap.Dec(ref)
+	}
+}
+
+// anchor makes the frame at of the image own its function's reference. A
+// continuation whose tail call suspended left the image no frame there.
+func (c *Continuation) anchor(heap *types.Heap, at int) {
+	if at < len(c.frames) && c.frames[at].ref > 0 && !c.frames[at].release {
+		heap.Inc(c.frames[at].ref, 1)
+		c.frames[at].release = true
 	}
 }
 
@@ -319,7 +363,10 @@ func (cur *cursor) next(i *Interpreter, results []types.Boxed) ([]types.Boxed, b
 		if cur.pos >= length(i.heap.At(cur.addr)) {
 			return results, false
 		}
-		elem := i.arrayGet(cur.addr, cur.pos)
+		elem, err := element(i, i.heap.At(cur.addr), cur.pos)
+		if err != nil {
+			panic(err)
+		}
 		if cur.pair {
 			results = append(results, types.BoxI32(int32(cur.pos)))
 		}

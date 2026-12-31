@@ -70,7 +70,7 @@ func TestModule_Step(t *testing.T) {
 	module := transform.Module{
 		Types:   []types.Type{floats, record, counts},
 		Tags:    []*types.Tag{tag},
-		Objects: transform.Objects{3: {Array: floats}, 4: {Function: body}},
+		Objects: transform.Objects{3: {Type: floats}, 4: {Function: body}},
 	}
 
 	n := transform.Static{Kind: types.KindI32}

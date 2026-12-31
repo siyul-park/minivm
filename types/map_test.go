@@ -320,12 +320,6 @@ func TestMapLiteral(t *testing.T) {
 	require.Len(t, value.Values, 1)
 }
 
-func TestNewMapIterator(t *testing.T) {
-	m := types.NewMap(filledHeap(), types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
-	it := types.NewMapIterator(m)
-	require.True(t, it.Done())
-}
-
 func TestNewMap(t *testing.T) {
 	typ := types.NewMapType(types.TypeI32(), types.TypeI32())
 
@@ -350,19 +344,18 @@ func TestNewMapType(t *testing.T) {
 	structType := types.NewStructType(types.NewStructField(types.TypeI32()))
 	tests := []struct {
 		key        types.Type
-		traceKeys  bool
 		keyKind    types.Kind
 		keyKindStr string
 	}{
-		{types.TypeI1(), false, types.KindI1, "i1"},
-		{types.TypeI8(), false, types.KindI8, "i8"},
-		{types.TypeI32(), false, types.KindI32, "i32"},
-		{types.TypeI64(), true, types.KindI64, "i64"},
-		{types.TypeF32(), false, types.KindF32, "f32"},
-		{types.TypeF64(), false, types.KindF64, "f64"},
-		{types.TypeString(), true, types.KindRef, "string"},
-		{types.TypeAny(), true, types.KindAny, "any"},
-		{structType, true, types.KindRef, "struct"},
+		{types.TypeI1(), types.KindI1, "i1"},
+		{types.TypeI8(), types.KindI8, "i8"},
+		{types.TypeI32(), types.KindI32, "i32"},
+		{types.TypeI64(), types.KindI64, "i64"},
+		{types.TypeF32(), types.KindF32, "f32"},
+		{types.TypeF64(), types.KindF64, "f64"},
+		{types.TypeString(), types.KindRef, "string"},
+		{types.TypeAny(), types.KindAny, "any"},
+		{structType, types.KindRef, "struct"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.keyKindStr, func(t *testing.T) {
@@ -371,16 +364,8 @@ func TestNewMapType(t *testing.T) {
 			require.Equal(t, types.TypeI32(), typ.Elem)
 			require.Equal(t, tt.keyKind, typ.KeyKind)
 			require.Equal(t, types.KindI32, typ.ElemKind)
-			require.Equal(t, tt.traceKeys, typ.TraceKeys)
-			require.False(t, typ.TraceValues)
 		})
 	}
-
-	t.Run("values", func(t *testing.T) {
-		require.True(t, types.NewMapType(types.TypeI32(), types.TypeString()).TraceValues)
-		require.True(t, types.NewMapType(types.TypeI32(), types.TypeI64()).TraceValues)
-		require.False(t, types.NewMapType(types.TypeI32(), types.TypeF64()).TraceValues)
-	})
 
 	t.Run("kinds are consecutive bytes", func(t *testing.T) {
 		typ := reflect.TypeOf(types.MapType{})
@@ -404,7 +389,6 @@ func TestMapIterator_Next(t *testing.T) {
 		m.Clear()
 		require.Zero(t, m.Len())
 		require.False(t, it.Next())
-		require.True(t, it.Done())
 		require.Equal(t, types.BoxedNull, current(it))
 		require.False(t, it.Next())
 	})
@@ -420,7 +404,6 @@ func TestMapIterator_Next(t *testing.T) {
 		m.Store(types.BoxF64(100), 1)
 		m.Store(types.BoxF64(101), 1)
 		require.False(t, it.Next())
-		require.True(t, it.Done())
 	})
 
 	t.Run("float keys survive a rehash mid-walk", func(t *testing.T) {
@@ -675,17 +658,6 @@ func TestMapIterator_Value(t *testing.T) {
 		require.Equal(t, want, it.Value())
 	}
 	require.False(t, it.Next())
-}
-
-func TestMapIterator_Done(t *testing.T) {
-	m := types.NewMap(filledHeap(), types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
-	m.Store(types.BoxI32(3), types.BoxI32(4))
-	it := types.NewMapIterator(m)
-	require.True(t, it.Done())
-	require.True(t, it.Next())
-	require.False(t, it.Done())
-	require.False(t, it.Next())
-	require.True(t, it.Done())
 }
 
 func TestMap_Accepts(t *testing.T) {

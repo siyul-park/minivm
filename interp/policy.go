@@ -62,12 +62,12 @@ const (
 
 // plant makes the native entries of u, a function of the program: a function a host
 // allocated runs no native code, as its address may name another one later.
-func (i *Interpreter) plant(u *function) {
+func (u *function) plant(i *Interpreter) {
 	if u.addr != 0 && u.addr >= i.pinned {
 		return
 	}
 	add := func(ip, first, end int, loop bool) {
-		s := &nativeEntry{fn: u, ip: ip, first: first, end: end, loop: loop, due: i.hot, tally: &tally{}}
+		s := &nativeEntry{fn: u, ip: ip, first: first, end: end, loop: loop, due: i.jit.hot, tally: &tally{}}
 		if i.pool != nil {
 			s.tally = i.pool.tally(point{u.addr, ip, loop})
 		}
@@ -77,19 +77,7 @@ func (i *Interpreter) plant(u *function) {
 		}
 	}
 	add(0, 0, len(u.Code), u.addr == 0)
-	var back [][2]int
-	instr.ForEach(u.Code, func(ip int, inst instr.Instruction) bool {
-		switch inst.Opcode() {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			for _, target := range instr.Targets(u.Code, ip) {
-				if target <= ip {
-					back = append(back, [2]int{target, ip})
-				}
-			}
-		}
-		return true
-	})
-	if back == nil {
+	if len(u.edges) == 0 {
 		return
 	}
 	// Code takes a frame at the header of a natural loop only, which a jump
@@ -104,9 +92,11 @@ func (i *Interpreter) plant(u *function) {
 	for k, h := range headers {
 		spans[k] = [2]int{h, h}
 	}
-	for _, b := range back {
-		if k, _ := slices.BinarySearch(headers, b[0]); k < len(headers) && headers[k] <= b[1] {
-			spans[k] = [2]int{min(spans[k][0], b[0]), max(spans[k][1], b[1])}
+	for ip := range u.edges {
+		for _, target := range instr.Targets(u.Code, ip) {
+			if k, _ := slices.BinarySearch(headers, target); k < len(headers) && headers[k] <= ip {
+				spans[k] = [2]int{min(spans[k][0], target), max(spans[k][1], ip)}
+			}
 		}
 	}
 	for k, h := range headers {
@@ -114,12 +104,6 @@ func (i *Interpreter) plant(u *function) {
 			add(h, spans[k][0], spans[k][1], true)
 		}
 	}
-}
-
-// suspends reports whether the interpreter stands at a SUSPEND.
-func (i *Interpreter) suspends() bool {
-	f := i.fr
-	return f.fn.Function != nil && f.ip < len(f.fn.Code) && instr.Opcode(f.fn.Code[f.ip]) == instr.SUSPEND
 }
 
 // count charges work done at ip to every native entry that contains it, and gives one
@@ -157,7 +141,7 @@ func (u *function) awaits(ip int) bool {
 func (s *nativeEntry) run(i *Interpreter) {
 	fn, ip := s.fn, s.ip
 	if !s.load(i) {
-		s.wait(max(i.hot/16, 1))
+		s.wait(max(i.jit.hot/16, 1))
 		fn.code[ip](i)
 		return
 	}
@@ -204,7 +188,7 @@ func (e *engine) account(i *Interpreter, exit *jit.Exit, class jit.Class, entere
 		e.feedback.record(exit)
 		// A deopt at a CALL also records the callee: this is how a compiled call site
 		// learns it.
-		if f := i.fr; f.ip < len(f.fn.Code) && instr.Opcode(f.fn.Code[f.ip]) == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
+		if op, _ := i.Opcode(); op == instr.CALL && i.stack[i.sp-1].Kind() == types.KindRef {
 			e.see(i, i.stack[i.sp-1].Ref())
 		}
 		if e.feedback.stale(entered.Deps) {

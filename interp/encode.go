@@ -123,7 +123,7 @@ func marshalNative(t reflect.Type) MarshalerFunc {
 		if !ok || val == nil {
 			return types.Null, nil
 		}
-		return e.interp.deref(val)
+		return standalone(e.interp, val)
 	}
 }
 
@@ -487,7 +487,7 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 			if kind, bits, ok := boxedBits(args[idx]); ok && c.unbox(kind, bits, p) == fits {
 				continue
 			}
-			if val, err := i.deref(args[idx]); err == nil {
+			if val, err := standalone(i, args[idx]); err == nil {
 				if kind, bits, ok := bitsOf(val); ok && c.unbox(kind, bits, p) == fits {
 					continue
 				}
@@ -737,17 +737,18 @@ func mapKey(mt *types.MapType, key *conversion) func(*Encoder, unsafe.Pointer) (
 }
 
 // box holds val the way the VM holds a value on its stack, so a key or an
-// element reaches a map in the same form an opcode would hand it over. It is the error-returning counterpart of (*Interpreter).box, which
-// panics on heap exhaustion where conversion must report it.
+// element reaches a map in the same form an opcode would hand it over. It is the
+// error-returning counterpart of (*Interpreter).box, which panics on heap
+// exhaustion where conversion must report it.
 func (e *Encoder) box(val types.Value) (types.Boxed, error) {
+	if w, ok := types.BoxValue(val); ok {
+		return w, nil
+	}
 	switch v := val.(type) {
 	case types.Boxed:
 		return v, nil
 	case types.I64:
 		return e.boxI64(int64(v))
-	}
-	if _, _, scalar := bitsOf(val); scalar {
-		return e.interp.box(val), nil
 	}
 	return e.ref(val)
 }

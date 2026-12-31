@@ -2543,7 +2543,11 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-3]
-			result := types.BoxRef(i.heap.Add(arraySlice(i, a, i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())))
+			out, err := arraySlice(i, a, i.stack[i.sp-2].I32(), i.stack[i.sp-1].I32())
+			if err != nil {
+				panic(err)
+			}
+			result := types.BoxRef(i.heap.Add(out))
 			i.sp -= 2
 			i.stack[i.sp-1] = result
 			i.heap.Release(a)

@@ -20,19 +20,23 @@ type sample struct {
 	mem   bool
 }
 
-var columns = []string{
-	"Register",
-	"Optimized",
-	"JIT",
-	"JIT speedup",
-	"Wazero",
-	"Native Go",
-	"Tengo",
-	"GopherLua",
-	"Goja",
-	"gpython",
-	"CPython",
-	"Yaegi",
+// columns are the headings of the table and the cell of a kernel under each.
+var columns = []struct {
+	heading string
+	cell    func(row map[string]sample) string
+}{
+	{"Register", value("register")},
+	{"Optimized", value("optimized")},
+	{"JIT", value("jit")},
+	{"JIT speedup", speedup},
+	{"Wazero", value("wazero")},
+	{"Native Go", value("native")},
+	{"Tengo", value("tengo")},
+	{"GopherLua", value("gopher_lua")},
+	{"Goja", value("goja")},
+	{"gpython", value("gpython")},
+	{"CPython", elapsed("cpython")},
+	{"Yaegi", value("yaegi")},
 }
 
 func main() {
@@ -135,36 +139,39 @@ func render(samples map[string]map[string]sample) string {
 	sort.Strings(names)
 
 	var b strings.Builder
-	b.WriteString("| Kernel | ")
-	b.WriteString(strings.Join(columns, " | "))
-	b.WriteString(" |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+	b.WriteString("| Kernel |")
+	for _, column := range columns {
+		b.WriteString(" " + column.heading + " |")
+	}
+	b.WriteString("\n|---|" + strings.Repeat("---:|", len(columns)) + "\n")
 	for _, name := range names {
-		row := samples[name]
-		values := []string{
-			value(row, "register"),
-			value(row, "optimized"),
-			value(row, "jit"),
-			speedup(row),
-			value(row, "wazero"),
-			value(row, "native"),
-			value(row, "tengo"),
-			value(row, "gopher_lua"),
-			value(row, "goja"),
-			value(row, "gpython"),
-			value(row, "cpython"),
-			value(row, "yaegi"),
+		b.WriteString("| " + name + " |")
+		for _, column := range columns {
+			b.WriteString(" " + column.cell(samples[name]) + " |")
 		}
-		b.WriteString("| " + name + " | " + strings.Join(values, " | ") + " |\n")
+		b.WriteString("\n")
 	}
 	return b.String()
 }
 
-func value(row map[string]sample, runtime string) string {
-	item, ok := row[runtime]
-	if !ok {
-		return "—"
+// elapsed is value without the memory, which for a runtime in a process of its
+// own is what the harness allocated.
+func elapsed(runtime string) func(map[string]sample) string {
+	return func(row map[string]sample) string {
+		text, _, _ := strings.Cut(value(runtime)(row), " · ")
+		return text
 	}
-	return formatSample(item)
+}
+
+// value is the cell of the sample runtime took.
+func value(runtime string) func(map[string]sample) string {
+	return func(row map[string]sample) string {
+		item, ok := row[runtime]
+		if !ok {
+			return "—"
+		}
+		return formatSample(item)
+	}
 }
 
 func speedup(row map[string]sample) string {

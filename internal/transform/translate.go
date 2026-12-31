@@ -74,10 +74,6 @@ type Object struct {
 	Type types.Type
 	// Function is the referenced function, when known.
 	Function *types.Function
-	// Struct is the referenced struct type, when known.
-	Struct *types.StructType
-	// Array is the referenced array's own type, when known.
-	Array *types.ArrayType
 	// I64 is the referenced i64 cell's value, when known.
 	I64 *types.I64
 	// String is the referenced string, when known.
@@ -353,16 +349,10 @@ func NewObject(v types.Value) Object {
 	switch v := v.(type) {
 	case *types.Function:
 		o.Function = v
-	case *types.Struct:
-		o.Struct = v.Typ
 	case types.I64:
 		o.I64 = &v
 	case types.String:
 		o.String = &v
-	default:
-		if at, ok := o.Type.(*types.ArrayType); ok {
-			o.Array = at
-		}
 	}
 	return o
 }

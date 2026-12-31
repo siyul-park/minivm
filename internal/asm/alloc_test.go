@@ -37,10 +37,6 @@ func (recorder) Registers(typ asm.RegType) []asm.PReg {
 	return []asm.PReg{arm64.X0, arm64.X1, arm64.X2, arm64.X3}
 }
 
-func (r recorder) Encoder() asm.Encoder {
-	return r
-}
-
 func (r recorder) Encode(inst asm.Instruction) ([]byte, error) {
 	*r.rows = append(*r.rows, inst)
 	return binary.LittleEndian.AppendUint32(nil, uint32(len(*r.rows)-1)), nil
@@ -120,15 +116,15 @@ func run(rows []asm.Instruction, target func(row int) int, arch asm.Arch, taken 
 	slots := map[int64]uint64{}
 	var seen []uint64
 	key := func(op asm.Operand) asm.Reg {
-		if v, ok := op.(asm.VRegOperand); ok {
-			return v.Reg
+		if v, ok := op.(asm.VReg); ok {
+			return v
 		}
-		r := op.(asm.PRegOperand).Reg
+		r := op.(asm.PReg)
 		return asm.NewPReg(r.ID(), r.Type(), asm.Width64)
 	}
 	get := func(op asm.Operand) uint64 {
-		if imm, ok := op.(asm.ImmOperand); ok {
-			return uint64(imm.Value)
+		if imm, ok := op.(asm.Imm); ok {
+			return uint64(imm)
 		}
 		return regs[key(op)]
 	}
@@ -145,14 +141,14 @@ func run(rows []asm.Instruction, target func(row int) int, arch asm.Arch, taken 
 		case arm64.OpMOV, arm64.OpFMOV:
 			regs[key(inst.Dst)] = get(inst.Src1)
 		case arm64.OpSTR:
-			mem := inst.Dst.(asm.MemOperand)
+			mem := inst.Dst.(asm.Mem)
 			if key(mem.Base) == arm64.SP {
 				slots[mem.Offset] = get(inst.Src1)
 			} else {
 				seen = append(seen, get(inst.Src1))
 			}
 		case arm64.OpLDR:
-			regs[key(inst.Dst)] = slots[inst.Src1.(asm.MemOperand).Offset]
+			regs[key(inst.Dst)] = slots[inst.Src1.(asm.Mem).Offset]
 		case arm64.OpCBZ, arm64.OpCBNZ:
 			seen = append(seen, get(inst.Src1))
 			if len(taken) > 0 {
@@ -180,7 +176,7 @@ func vfloat(id int32) asm.VReg { return asm.NewVReg(id, asm.RegTypeFloat, asm.Wi
 
 // slots is a prologue row that reserves the spill area Build sizes.
 func slots(op arm64.Op) asm.Instruction {
-	return asm.Instruction{Op: uint16(op), Dst: asm.Physical(arm64.SP), Src1: asm.Physical(arm64.SP), Src2: asm.Slots()}
+	return asm.Instruction{Op: uint16(op), Dst: arm64.SP, Src1: arm64.SP, Src2: asm.Slots{}}
 }
 
 // encode spells an expected stream: the physical rows a case states, encoded
@@ -198,7 +194,7 @@ func encode(t *testing.T, insts ...asm.Instruction) []byte {
 func branch(op arm64.Op, offset int32, reg asm.Reg) asm.Instruction {
 	inst := asm.Instruction{Op: uint16(op), Src2: asm.Imm(int64(offset))}
 	if r, ok := reg.(asm.PReg); ok {
-		inst.Src1 = asm.Physical(r)
+		inst.Src1 = r
 	}
 	return inst
 }

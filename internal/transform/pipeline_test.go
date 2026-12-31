@@ -22,6 +22,12 @@ type checked struct {
 	t testing.TB
 }
 
+func deoptState(b *ssa.Builder, block int) ssa.Value {
+	state := b.Value(ssa.TypeState)
+	b.Add(block, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+	return state
+}
+
 func (c checked) Run(m *pass.Manager, f *ssa.Function) (pass.Preserved, error) {
 	results(m, f)
 	preserved, err := c.Pass.Run(m, f)

@@ -109,19 +109,7 @@ func (b *Builder) Append(instrs ...Instruction) *Builder {
 			b.err = fmt.Errorf("%w: instruction %d has no known opcode", ErrInvalidInstruction, i)
 			return b
 		}
-		width := 1
-		for _, w := range inst.Type().Widths {
-			if w < 0 {
-				if width >= len(inst) {
-					width = -1
-					break
-				}
-				width += int(inst[width]) * -w
-				w = 1
-			}
-			width += w
-		}
-		if width != len(inst) {
+		if width := inst.Width(); width != len(inst) {
 			b.err = fmt.Errorf("%w: instruction %d is %d bytes, its operands need %d", ErrInvalidInstruction, i, len(inst), width)
 			return b
 		}

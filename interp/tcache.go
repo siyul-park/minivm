@@ -129,7 +129,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 		c.table[b] = jit.Bin{Refs: base(refs), N: int64(len(refs)), Len: int64(length)}
 		c.held = c.held || len(refs) > 0
 	}()
-	array, _ := i.types[t].(*types.ArrayType)
+	array, _ := i.snap.Types[t].(*types.ArrayType)
 	for range size {
 		var v types.Value
 		if array != nil {
@@ -138,7 +138,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 				panic(err)
 			}
 		} else {
-			v = types.NewStruct(&i.heap, i.types[t].(*types.StructType))
+			v = types.NewStruct(&i.heap, i.snap.Types[t].(*types.StructType))
 		}
 		refs = append(refs, types.BoxRef(i.heap.Add(v)))
 	}

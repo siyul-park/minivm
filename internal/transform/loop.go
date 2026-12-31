@@ -15,12 +15,6 @@ type nest struct {
 	definitions []ssa.Definition
 }
 
-// site is a position in a block: the operation, or the param, at index.
-type site struct {
-	block int
-	index int
-}
-
 func newNest(m *pass.Manager, function *ssa.Function) *nest {
 	return &nest{function: function, dominance: m.Get(ssa.Dominance, function), loops: m.Get(ssa.Loops, function), definitions: m.Get(ssa.Definitions, function)}
 }

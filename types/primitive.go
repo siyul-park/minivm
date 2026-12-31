@@ -31,35 +31,30 @@ type I8 int8
 // Ref is a heap reference value.
 type Ref int32
 
-type i1Type struct{}
-type i8Type struct{}
+// basic is a type without parts, the same as itself alone.
+type basic struct {
+	name string
+	kind Kind
+}
 
-type i32Type struct{}
-type i64Type struct{}
-type f32Type struct{}
-type f64Type struct{}
+// Null is the null reference.
+const Null = Ref(0)
 
-// anyType is the top of the type lattice: Cast accepts every type, so an any
-// slot holds any value. Its Kind is KindRef because that is the representation,
-// not the type — TypeString, arrays, structs, maps, functions, and iterators
-// report KindRef too, and none of them is any.
-type anyType struct{}
-
-// Null, False, and True are the canonical scalar constants.
-const (
-	Null  = Ref(0)
-	False = I32(0)
-	True  = I32(1)
-)
-
+// typeAny is the top of the type lattice: Cast accepts every type, so an any
+// slot holds any value. Its kind is KindRef because that is the
+// representation, which a string, an array, and a function share. The
+// variables keep their concrete type, so comparing a Type with one, which a map
+// does for every key, needs no runtime call.
 var (
-	typeI1  Type = i1Type{}
-	typeI8  Type = i8Type{}
-	typeI32 Type = i32Type{}
-	typeI64 Type = i64Type{}
-	typeF32 Type = f32Type{}
-	typeF64 Type = f64Type{}
-	typeAny Type = anyType{}
+	typeI1     = &basic{"i1", KindI1}
+	typeI8     = &basic{"i8", KindI8}
+	typeI32    = &basic{"i32", KindI32}
+	typeI64    = &basic{"i64", KindI64}
+	typeF32    = &basic{"f32", KindF32}
+	typeF64    = &basic{"f64", KindF64}
+	typeString = &basic{"string", KindRef}
+	typeError  = &basic{"error", KindRef}
+	typeAny    = &basic{"any", KindRef}
 )
 
 var _ Value = I1(false)
@@ -69,14 +64,6 @@ var _ Value = I64(0)
 var _ Value = F32(0)
 var _ Value = F64(0)
 var _ Value = Ref(0)
-
-var _ Type = i1Type{}
-var _ Type = i8Type{}
-var _ Type = i32Type{}
-var _ Type = i64Type{}
-var _ Type = f32Type{}
-var _ Type = f64Type{}
-var _ Type = anyType{}
 
 // TypeI1 returns the canonical i1 type.
 func TypeI1() Type {
@@ -111,14 +98,6 @@ func TypeF64() Type {
 // TypeAny returns the canonical any type.
 func TypeAny() Type {
 	return typeAny
-}
-
-// Bool returns True when b is true and False otherwise.
-func Bool(b bool) I32 {
-	if b {
-		return I32(1)
-	}
-	return I32(0)
 }
 
 func (i I32) Kind() Kind {
@@ -208,114 +187,18 @@ func (r Ref) String() string {
 	return fmt.Sprintf("%d", r)
 }
 
-func (i1Type) Kind() Kind {
-	return KindI1
+func (t *basic) Kind() Kind {
+	return t.kind
 }
 
-func (i1Type) Cast(other Type) bool {
-	return other == TypeI1()
+func (t *basic) Cast(other Type) bool {
+	return t == typeAny || t == other
 }
 
-func (i1Type) Equals(other Type) bool {
-	return other == TypeI1()
+func (t *basic) Equals(other Type) bool {
+	return t == other
 }
 
-func (i1Type) String() string {
-	return "i1"
-}
-
-func (i8Type) Kind() Kind {
-	return KindI8
-}
-
-func (i8Type) Cast(other Type) bool {
-	return other == TypeI8()
-}
-
-func (i8Type) Equals(other Type) bool {
-	return other == TypeI8()
-}
-
-func (i8Type) String() string {
-	return "i8"
-}
-
-func (i32Type) Kind() Kind {
-	return KindI32
-}
-
-func (i32Type) Cast(other Type) bool {
-	return other == TypeI32()
-}
-
-func (i32Type) Equals(other Type) bool {
-	return other == TypeI32()
-}
-
-func (i32Type) String() string {
-	return "i32"
-}
-
-func (i64Type) Kind() Kind {
-	return KindI64
-}
-
-func (i64Type) Cast(other Type) bool {
-	return other == TypeI64()
-}
-
-func (i64Type) Equals(other Type) bool {
-	return other == TypeI64()
-}
-
-func (i64Type) String() string {
-	return "i64"
-}
-
-func (f32Type) Kind() Kind {
-	return KindF32
-}
-
-func (f32Type) Cast(other Type) bool {
-	return other == TypeF32()
-}
-
-func (f32Type) Equals(other Type) bool {
-	return other == TypeF32()
-}
-
-func (f32Type) String() string {
-	return "f32"
-}
-
-func (f64Type) Kind() Kind {
-	return KindF64
-}
-
-func (f64Type) Cast(other Type) bool {
-	return other == TypeF64()
-}
-
-func (f64Type) Equals(other Type) bool {
-	return other == TypeF64()
-}
-
-func (f64Type) String() string {
-	return "f64"
-}
-
-func (anyType) Kind() Kind {
-	return KindRef
-}
-
-func (anyType) Cast(_ Type) bool {
-	return true
-}
-
-func (anyType) Equals(other Type) bool {
-	return other == TypeAny()
-}
-
-func (anyType) String() string {
-	return "any"
+func (t *basic) String() string {
+	return t.name
 }

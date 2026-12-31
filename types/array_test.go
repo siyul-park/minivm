@@ -123,6 +123,11 @@ func TestNewArrayType(t *testing.T) {
 	require.Equal(t, types.TypeI32(), typ.Elem)
 }
 
+func TestTypedArray_Len(t *testing.T) {
+	require.Equal(t, 0, types.TypedArray[bool](nil).Len())
+	require.Equal(t, 2, types.TypedArray[int32]{1, 2}.Len())
+}
+
 func TestArray_Len(t *testing.T) {
 	typ := types.NewArrayType(types.TypeAny())
 	require.Equal(t, 3, types.NewArray(filledHeap(), typ, 3).Len())

@@ -372,11 +372,7 @@ print(int(elapsed * 1e9))
 const cpythonDriver64 = "import sys\nimport time\n\nwant = int(sys.argv[1])\niterations = int(sys.argv[2])\nresult = run()\nif result != want:\n    raise SystemExit(\"unexpected result\")\nstart = time.perf_counter()\nfor _ in range(iterations):\n    run()\nelapsed = time.perf_counter() - start\nprint(int(elapsed * 1e9))\n"
 
 func benchmarkCPython64(b *testing.B, source string, want int64) {
-	python, err := exec.LookPath("python3.13")
-	if err != nil {
-		b.Skipf("python3.13 not found: %v", err)
-	}
-
+	python := lookCPython(b)
 	path := filepath.Join(b.TempDir(), "fixture.py")
 	script := strings.TrimSpace(source) + "\n" + cpythonDriver64
 	require.NoError(b, os.WriteFile(path, []byte(script), 0o600))
@@ -388,7 +384,7 @@ func benchmarkCPython64(b *testing.B, source string, want int64) {
 	cmd.Stderr = &stderr
 
 	b.ResetTimer()
-	err = cmd.Run()
+	err := cmd.Run()
 	b.StopTimer()
 	if err != nil && stderr.Len() > 0 {
 		b.Log(stderr.String())
@@ -401,11 +397,7 @@ func benchmarkCPython64(b *testing.B, source string, want int64) {
 }
 
 func benchmarkCPython(b *testing.B, source string, want int32) {
-	python, err := exec.LookPath("python3.13")
-	if err != nil {
-		b.Skipf("python3.13 not found: %v", err)
-	}
-
+	python := lookCPython(b)
 	path := filepath.Join(b.TempDir(), "fixture.py")
 	script := strings.TrimSpace(source) + "\n" + cpythonDriver
 	require.NoError(b, os.WriteFile(path, []byte(script), 0o600))
@@ -417,7 +409,7 @@ func benchmarkCPython(b *testing.B, source string, want int32) {
 	cmd.Stderr = &stderr
 
 	b.ResetTimer()
-	err = cmd.Run()
+	err := cmd.Run()
 	b.StopTimer()
 	if err != nil && stderr.Len() > 0 {
 		b.Log(stderr.String())
@@ -427,6 +419,16 @@ func benchmarkCPython(b *testing.B, source string, want int32) {
 	elapsed, err := strconv.ParseInt(strings.TrimSpace(stdout.String()), 10, 64)
 	require.NoError(b, err)
 	b.ReportMetric(float64(elapsed)/float64(b.N), "ns/op")
+}
+
+// lookCPython finds the CPython on PATH and skips b when there is none.
+func lookCPython(b *testing.B) string {
+	b.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		b.Skipf("python3 not found: %v", err)
+	}
+	return python
 }
 
 func benchmarkWazero(b *testing.B, spec registry.Wazero, want int32) {

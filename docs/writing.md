@@ -15,7 +15,6 @@ Owns how every Markdown document in the repository and every plan, brief, and re
 | Topic doc | current behavior and contracts of one topic | `MUST NOT` |
 | Guide (`guides/`) | a procedure over topic contracts; contract text stays with its owner | `MUST NOT` |
 | `roadmap.md` | priorities only | `MUST NOT` |
-| History doc (`jit-lessons.md`) | dated lessons with evidence | `MAY` |
 | Plan, audit, brief, report (`plans/`, `superpowers/`) | dated decisions, evidence, future work; never current authority | `MAY` |
 | `AGENTS.md` | repository workflow | `MUST NOT` |
 
@@ -58,7 +57,7 @@ Each kind of information `MUST` use the form that delivers it best:
 
 - Topic docs, guides, and `AGENTS.md` state current facts only. They `MUST NOT` accumulate history: no changelogs, dates, removed behavior, or "previously", "now", and "new" wording.
 - When behavior changes, rewrite the fact in place; never append a correction.
-- History lives in git and in the history, plan, and audit roles above.
+- History lives in git and in the plan and audit roles above.
 
 ## Concision
 

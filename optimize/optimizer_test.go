@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/siyul-park/minivm/analysis"
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/internal/testenv"
@@ -23,16 +22,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// probe reads the CFG of the program's first constant function, as a pass
-// added through Optimizer.Add would.
+// probe reads the analysis length of the program's first constant function, as a
+// pass added through Optimizer.Add would.
 type probe struct {
-	graph *analysis.Graph
+	length int
 }
 
+// length is an analysis a pass outside the module declares for itself.
+var length = &pass.Analysis[*types.Function, int]{Run: func(_ *pass.Manager, function *types.Function) int {
+	return len(function.Code)
+}}
+
 func (p *probe) Run(m *pass.Manager, prog *program.Program) (pass.Preserved, error) {
-	r := m.Get(analysis.CFG, prog.Constants[0].(*types.Function))
-	p.graph = r.Graph
-	return pass.All, r.Err
+	p.length = m.Get(length, prog.Constants[0].(*types.Function))
+	return pass.All, nil
 }
 
 func TestNew(t *testing.T) {
@@ -721,7 +724,7 @@ func TestOptimizer_Add(t *testing.T) {
 		require.NotEqual(t, before, got.String())
 	})
 
-	t.Run("runs an added pass that reads the CFG", func(t *testing.T) {
+	t.Run("runs an added pass that reads its own analysis", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Append(
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.RETURN)).MustBuild()
@@ -733,7 +736,7 @@ func TestOptimizer_Add(t *testing.T) {
 
 		_, err := o.Optimize(prog)
 		require.NoError(t, err)
-		require.Len(t, p.graph.Blocks, 1)
+		require.Equal(t, len(fn.Code), p.length)
 	})
 }
 

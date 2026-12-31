@@ -1,6 +1,6 @@
 # Add an Architecture
 
-Checklist for contributors adding a target architecture: encoding, executable memory, the entry trampoline, and SSA lowering.
+Adds a native target architecture: encoding, executable memory, the entry trampoline, and SSA lowering, for contributors porting the JIT.
 
 `compatibility.md` owns platform support; `instruction-set.md` owns opcode status; `jit-internals.md` owns the native tier's runtime contract.
 
@@ -17,13 +17,11 @@ Checklist for contributors adding a target architecture: encoding, executable me
 | host backend selection | `internal/jit/host/host_<arch>.go`; narrow the `!arm64` tag of `host_unsupported.go` |
 | platform support | `compatibility.md` |
 
-An architecture package MUST expose one concrete constructor when its behavior is consumed by another package.
-
 ## Machine Layer
 
-The agent MUST create `internal/asm/<arch>/` for register IDs, instruction encoding, and branch relaxation. It MUST keep executable-memory ownership in `internal/asm/` rather than duplicating allocation or publication logic per architecture.
+The agent `MUST` create `internal/asm/<arch>/` for register IDs, instruction encoding, and branch relaxation. It `MUST` keep executable-memory ownership in `internal/asm/` rather than duplicating allocation or publication logic per architecture.
 
-Encoders MUST accept the architecture-neutral instruction representation and MUST NOT own runtime state, interpreter frames, or compiler policy.
+Encoders `MUST` accept the architecture-neutral instruction representation and `MUST NOT` own runtime state, interpreter frames, or compiler policy.
 
 ## Native Layer
 
@@ -31,11 +29,11 @@ Encoders MUST accept the architecture-neutral instruction representation and MUS
 
 The trampoline (`internal/jit/enter_<arch>.s`) `MUST` satisfy the `jit.State`, `jit.Enter` / `jit.Resume`, and exit-stub contracts in `jit-internals.md`, and its context register `MUST` be the lowering's `Ctx`.
 
-A `compile.Machine` implementation MUST return the concrete target type from one exported constructor (see `arm64.New`) and MUST call `compile.Driver.Serve` rather than emit incorrect code for an operation it does not support: `compile.Lower` then bridges it into the interpreter through `ExitBridge`, or refuses the function.
+A `compile.Machine` implementation `MUST` return the concrete target type from one exported constructor (see `arm64.New`) and `MUST` call `compile.Driver.Serve` rather than emit incorrect code for an operation it does not support: `compile.Lower` then bridges it into the interpreter through `ExitBridge`, or refuses the function.
 
 ## Platform
 
-The agent MUST update `compatibility.md` with GOOS/GOARCH, CGO, executable-memory, instruction-cache, and build-tag requirements. Normal builds MUST NOT need manual tags.
+The agent `MUST` update `compatibility.md` with GOOS/GOARCH, CGO, executable-memory, instruction-cache, and build-tag requirements. Normal builds `MUST NOT` need manual tags.
 
 ## Coverage
 
@@ -54,7 +52,7 @@ Calls, host interaction, heap access, loops, and suspension require the core run
 
 ## Validation
 
-The agent MUST run:
+The agent `MUST` run:
 
 ```bash
 go test ./internal/asm/<arch>/... ./internal/jit/...
@@ -62,7 +60,7 @@ GOOS=linux GOARCH=<arch> go build ./...
 GOOS=linux GOARCH=<arch> go test -exec=true ./...
 ```
 
-Once the architecture has a `compile.Machine` lowering, the agent MUST also run its architecture-specific lowering tests and benchmark gates, following `internal/jit/arm64`'s golden tests as the pattern (see `testing.md` Native / JIT).
+Once the architecture has a `compile.Machine` lowering, the agent `MUST` also run its architecture-specific lowering tests and benchmark gates, following `internal/jit/arm64`'s golden tests as the pattern (see `testing.md` Native / JIT).
 
 ## Related
 

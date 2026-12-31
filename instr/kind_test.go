@@ -37,27 +37,6 @@ func TestKind_Repr(t *testing.T) {
 	}
 }
 
-func TestKind_Size(t *testing.T) {
-	tests := []struct {
-		kind instr.Kind
-		want int
-	}{
-		{kind: instr.KindI1, want: 1},
-		{kind: instr.KindI8, want: 1},
-		{kind: instr.KindI32, want: 4},
-		{kind: instr.KindI64, want: 8},
-		{kind: instr.KindF32, want: 4},
-		{kind: instr.KindF64, want: 8},
-		{kind: instr.KindRef, want: 4},
-		{kind: instr.KindAny, want: 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.kind.String(), func(t *testing.T) {
-			require.Equal(t, tt.want, tt.kind.Size())
-		})
-	}
-}
-
 func TestKind_String(t *testing.T) {
 	tests := []struct {
 		kind instr.Kind

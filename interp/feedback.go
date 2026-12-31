@@ -45,7 +45,7 @@ func (f *feedback) stale(deps []jit.Dep) bool {
 }
 
 // see records the callee seen at the current dynamic CALL: i.fr's own
-// address and ip (the CALL's own, per call's doc). A synthetic caller or one
+// address and ip (the CALL's own). A synthetic caller or one
 // past construction (bound dynamically) is skipped. The transition is unset ->
 // callee -> mixed (the zero Function) once a second, different callee is seen;
 // it never moves back, and a mixed site keeps its signature until a callee of

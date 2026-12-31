@@ -19,7 +19,7 @@ Run dynamic logic inside Go with explicit resource limits, typed host calls, and
 go get github.com/siyul-park/minivm
 ```
 
-> Requires Go 1.26.2+. The VM core uses only the Go standard library.
+> Requires Go 1.27.5+. The VM core uses only the Go standard library.
 
 ## Quick Start
 
@@ -62,7 +62,6 @@ minivm keeps the execution model explicit: bytecode in, verified runtime, typed 
 | Host integration | Typed `HostFunction` calls plus `Marshal` and `Unmarshal` for ordinary Go values |
 | Resource control | Stack, heap, frame, fuel, context, hook, and debugger controls |
 | Tiered execution | Stack code, register code, and ARM64 native code for what stays hot |
-| Semantic baseline | Stack interpreter with explicit resource controls |
 | Safe admission | Static bytecode verification before execution |
 
 ### Built for
@@ -141,9 +140,7 @@ if err != nil {
 fmt.Println(n) // 42
 ```
 
-Declare a trailing `error` on the func type: without one, a failed call panics. A host function may call it: the call runs nested on the same interpreter. Calling it while `vm.Run` is active outside a host function returns `interp.ErrInterpreterBusy`.
-
-See [Host Integration](docs/host-integration.md) for the conversion table, ownership of each API, and the low-level `HostFunction` path.
+Declare a trailing `error` on the func type: without one, a failed call panics. See [Host Integration](docs/host-integration.md) for the conversion table, ownership of each API, when a call is refused, and the low-level `HostFunction` path.
 
 ## Performance
 
@@ -153,7 +150,7 @@ Stack execution is the semantic baseline. ARM64 native execution is on by defaul
 
 ### Verify untrusted bytecode
 
-`interp.New` and `interp.NewPool` verify a snapshot of the program and run only that snapshot, so later changes to `prog` cannot bypass verification. The snapshot covers code and constants; type objects (for example function signatures) are shared with `prog` and MUST NOT be mutated after construction (see [Verification](docs/verification.md)). To check bytecode without building an interpreter:
+`interp.New` and `interp.NewPool` verify a snapshot of the program and run only that snapshot; [Verification](docs/verification.md) states what the snapshot covers. To check bytecode without building an interpreter:
 
 ```go
 if err := program.Verify(prog); err != nil {
@@ -209,16 +206,7 @@ The instruction set is WebAssembly-inspired but intentionally custom. It uses on
 
 ## Status
 
-| Feature | Status |
-|---|---|
-| Stack interpreter | ✅ Available |
-| Static bytecode verifier | ✅ Available |
-| Bytecode optimizer (`optimize.O1`-`O3`) | ✅ Available |
-| ARM64 native tier (on by default, `interp.WithThreshold`) | ✅ Available |
-| Debugger and profiler | ✅ Available |
-| x86-64 native backend | 🔲 Not implemented |
-
-The x86-64 assembler backend is not present. See the [Roadmap](docs/roadmap.md) for current priorities.
+The stack interpreter, verifier, optimizer (`optimize.O1`–`O3`), debugger, and profiler run on every Go-supported platform. The native tier is ARM64 only ([Compatibility](docs/compatibility.md)); there is no x86-64 backend. The [Roadmap](docs/roadmap.md) holds current priorities.
 
 ## Documentation
 

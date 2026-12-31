@@ -2,6 +2,8 @@ package types
 
 import (
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"unsafe"
 )
@@ -160,15 +162,6 @@ func (s *Struct) SetRaw(i int, w uint64) {
 	s.words()[i] = w
 }
 
-// FieldByName returns the field with the given name.
-func (t *StructType) FieldByName(name string) (StructField, bool) {
-	idx := t.FieldIndex(name)
-	if idx < 0 {
-		return StructField{}, false
-	}
-	return t.Fields[idx], true
-}
-
 // FieldIndex returns the index of the field named name, or -1 if no such
 // field exists.
 func (t *StructType) FieldIndex(name string) int {
@@ -266,18 +259,7 @@ func (t *StructType) Equals(other Type) bool {
 		return true
 	}
 	o, ok := other.(*StructType)
-	if !ok {
-		return false
-	}
-	if len(t.Fields) != len(o.Fields) {
-		return false
-	}
-	for i, f := range o.Fields {
-		if !f.Type.Equals(t.Fields[i].Type) {
-			return false
-		}
-	}
-	return true
+	return ok && slices.EqualFunc(t.Fields, o.Fields, func(a, b StructField) bool { return a.Type.Equals(b.Type) })
 }
 
 func (t *StructType) String() string {
@@ -287,8 +269,11 @@ func (t *StructType) String() string {
 		if i > 0 {
 			sb.WriteString("; ")
 		}
-		if f.Name != "" {
-			sb.WriteString(f.Name)
+		if name := f.Name; name != "" {
+			if !isStructFieldName(name) {
+				name = strconv.Quote(name)
+			}
+			sb.WriteString(name)
 			sb.WriteString(": ")
 		}
 		sb.WriteString(f.Type.String())

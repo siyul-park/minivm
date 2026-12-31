@@ -3,10 +3,12 @@ package interp
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 
 	"github.com/siyul-park/minivm/program"
+	"github.com/siyul-park/minivm/types"
 )
 
 // Pool hands out Interpreter instances bound to a shared verified Program for
@@ -28,6 +30,17 @@ type Pool struct {
 	mu       sync.RWMutex
 	closed   bool
 	closeErr error
+}
+
+// copier copies the values of src that one root reaches into dst. seen maps a
+// copied address of src to the word dst holds for it, so a value shared or
+// cyclic in src is shared or cyclic in dst; made lists the addresses of src
+// that have a copy, in the order they are filled. The copier holds one
+// reference to each copy until it ends.
+type copier struct {
+	dst, src *Interpreter
+	seen     map[int]types.Boxed
+	made     []int
 }
 
 // ErrPoolClosed is returned by Get once the pool is closed.
@@ -177,4 +190,106 @@ func (p *Pool) drop(i *Interpreter) {
 	}
 	p.sharedMu.Unlock()
 	p.live.Add(-1)
+}
+
+// fill copies what the container at addr of src holds into its copy.
+func (c *copier) fill(addr int) {
+	h := &c.dst.heap
+	d := h.At(c.seen[addr].Ref())
+	switch v := c.src.heap.At(addr).(type) {
+	case *types.Array:
+		a := d.(*types.Array)
+		for k := range v.Len() {
+			a.SetIndex(k, c.word(v.Index(k)))
+		}
+	case *types.Struct:
+		s := d.(*types.Struct)
+		for k, f := range v.Typ.Fields {
+			if f.Kind == types.KindRef {
+				s.SetField(k, c.word(types.Boxed(v.Raw(k))))
+			} else {
+				s.SetRaw(k, v.Raw(k))
+			}
+		}
+	case *types.Map:
+		m := d.(*types.Map)
+		v.Range(func(key, value types.Boxed) bool {
+			m.Store(c.word(key), c.word(value))
+			return true
+		})
+	case *types.Closure:
+		cl := d.(*types.Closure)
+		fn := c.word(types.BoxRef(int(v.Fn)))
+		h.Retain(fn)
+		cl.Fn = types.Ref(fn.Ref())
+		for k, u := range v.Upvals {
+			u = c.word(u)
+			h.Retain(u)
+			cl.Upvals[k] = u
+		}
+	}
+}
+
+// word returns the word dst holds for w, a word of src: a scalar and null
+// are the same word, a reference is one to the copy, lent: the copier holds one
+// to each until the copy ends.
+func (c *copier) word(w types.Boxed) types.Boxed {
+	if w.Kind() != types.KindRef || w.Ref() == 0 {
+		return w
+	}
+	addr := w.Ref()
+	if d, ok := c.seen[addr]; ok {
+		return d
+	}
+	if !c.src.heap.Alive(addr) {
+		panic(ErrSegmentationFault)
+	}
+	h := &c.dst.heap
+	var d int
+	switch v := c.src.heap.At(addr).(type) {
+	case types.String, types.I64, types.TypedArray[bool], types.TypedArray[int8], types.TypedArray[int32], types.TypedArray[int64], types.TypedArray[float32], types.TypedArray[float64]:
+		d = h.Add(types.Clone(v))
+	case *types.Array:
+		d = h.Add(types.NewArray(h, v.Typ, v.Len()))
+	case *types.Struct:
+		d = h.Add(types.NewStruct(h, v.Typ))
+	case *types.Map:
+		d = h.Add(types.NewMap(h, v.Typ, v.Len()))
+	case *types.Closure:
+		d = h.Add(types.NewClosure(h, v.Typ, 0, make([]types.Boxed, len(v.Upvals))...))
+	case *Continuation:
+		d = c.cont(v)
+	case *types.Error, *HostArray, *HostStruct, *HostMap, types.Traceable, io.Closer:
+		panic(ErrTypeMismatch)
+	default:
+		// An immutable or opaque value is shared as the same Go value: the
+		// slot of dst that holds it, such as the constant of a function, else
+		// a new slot over it.
+		if aliasable(v) && h.Alive(addr) && h.At(addr) == v {
+			h.Inc(addr, 1)
+			d = addr
+		} else if owner := c.dst.owner(v); owner >= 0 {
+			h.Inc(owner, 1)
+			d = owner
+		} else {
+			var err error
+			if d, err = c.dst.Alloc(v); err != nil {
+				panic(err)
+			}
+		}
+	}
+	out := types.BoxRef(d)
+	c.seen[addr] = out
+	c.made = append(c.made, addr)
+	return out
+}
+
+// cont returns dst's address of a fresh continuation over a copy of v's
+// callee. A continuation that has run, a walker, and a host body are not
+// copied.
+func (c *copier) cont(v *Continuation) int {
+	if v.state != fresh || v.held == 0 || v.cursor != nil {
+		panic(ErrTypeMismatch)
+	}
+	return c.dst.heap.Add(over(c.dst, c.word(types.BoxRef(v.held))))
 }

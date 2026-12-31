@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,15 +17,9 @@ import (
 
 func TestGenerate(t *testing.T) {
 	// Generate takes minutes under -race, so the cases share one output.
-	names, err := filepath.Glob("../../interp/ops.go")
+	source, err := os.ReadFile("../../interp/ops.go")
 	require.NoError(t, err)
-	sources := map[string][]byte{}
-	for _, name := range names {
-		data, err := os.ReadFile(name)
-		require.NoError(t, err)
-		sources[name] = data
-	}
-	files, err := codegen.Generate(sources)
+	files, err := codegen.Generate(source)
 	require.NoError(t, err)
 
 	t.Run("output", func(t *testing.T) {
@@ -82,7 +75,7 @@ func TestGenerate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := codegen.Generate(map[string][]byte{"op.go": []byte("package interp\n\n" + tt.decl + "\n")})
+			_, err := codegen.Generate([]byte("package interp\n\n" + tt.decl + "\n"))
 
 			require.ErrorContains(t, err, tt.want)
 		})

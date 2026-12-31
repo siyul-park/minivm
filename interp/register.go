@@ -66,10 +66,13 @@ type registerCompiler struct {
 	found       []operand
 }
 
-// node is one step of a function: registerCompiler makes it and its handler runs
-// it. What few nodes have is behind link.
+// node is one step of a function, which registerCompiler makes. What few nodes
+// have is behind link.
 type node struct {
-	run handler
+	// run does the step and returns the next node, or nil when the running frame
+	// is no longer one of register code: it left, it pushed a stack frame, or it
+	// returned to a stack one. Dispatch goes on from there.
+	run func(*node, *Interpreter) *node
 	// a, b, c and dst are registers, 0 when unused; operands are lowest on the
 	// stack first, and an operation of more than three takes a onwards.
 	a, b, c, dst uint16
@@ -128,11 +131,6 @@ type link struct {
 	// there was restored.
 	operands []operand
 }
-
-// handler runs one node and returns the next, or nil when the running frame is
-// no longer one of register code: it left, it pushed a stack frame, or it
-// returned to a stack one. Dispatch goes on from there.
-type handler func(*node, *Interpreter) *node
 
 // variant names a form of a value node: its opcode, where its operands are, the
 // kind it works on, and whether it branches on its result.
@@ -251,41 +249,16 @@ func (c *registerCompiler) Operand(i int) transform.Static {
 	return transform.Static{Kind: o.kind, Type: o.typ, Ref: o.ref, Int: o.n, Const: o.known}
 }
 
-func (i *Interpreter) execute(n *node) {
-	for n != nil {
-		n = n.run(n, i)
-	}
-}
-
-// charge takes the work w from the budget on the way to next. Once none is left
-// the frame yields at next, if next starts a block, and dispatch refills it
-// through the slot of that entry; the block leaves register code at once
-// otherwise, and the next one that starts an entry yields.
-func (i *Interpreter) charge(w int, next *node) *node {
-	if i.left -= w; i.left > 0 {
-		return next
-	}
-	// The block starts at or before the instruction of its first node.
-	ip := next.ip
-	for i.fr.fn.regEntries[ip] == nil {
-		ip--
-	}
-	if e := i.fr.fn.regEntries[ip]; e.node == next {
-		return i.reach(e, next)
-	}
-	return next
-}
-
 // trap raises err at n, as the stack handler of its instruction would.
-func (i *Interpreter) trap(n *node, err error) {
-	i.record(n)
+func (n *node) trap(i *Interpreter, err error) {
+	n.record(i)
 	panic(err)
 }
 
 // skip leaves register code past n, whose operation gave a result of another
 // kind than its form states: results replace the operands of the instruction
 // on the stack, as stack code leaves them.
-func (i *Interpreter) skip(n *node, results ...types.Boxed) *node {
+func (n *node) skip(i *Interpreter, results ...types.Boxed) *node {
 	f := i.fr
 	var held []types.Boxed
 	for j, o := range f.fn.operands(n)[n.low:] {
@@ -294,22 +267,20 @@ func (i *Interpreter) skip(n *node, results ...types.Boxed) *node {
 		}
 	}
 	f.at, f.phase = n, waiting
-	base := f.bp + f.fn.slots + int(n.low)
+	base := n.base(i)
 	i.materialize(i.fp - 1)
 	f.ip = int(n.ip) + int(n.width)
 	copy(i.stack[base:], results)
 	i.sp = base + len(results)
-	for _, w := range held {
-		i.heap.Release(w)
-	}
+	i.drop(held)
 	return nil
 }
 
 // vacate releases what the frame running n holds beyond its results: the
 // references of its slots and operands, and its function. Each word is cleared before its release, so that a Close that
 // panics leaves no count to drop twice.
-func (i *Interpreter) vacate(f *frame, n *node) {
-	i.record(n)
+func (n *node) vacate(i *Interpreter) {
+	f := n.record(i)
 	r := i.regs
 	drop := func(at uint16) {
 		if w := r.get(at); w.IsRef() && w != types.BoxedNull {
@@ -327,15 +298,17 @@ func (i *Interpreter) vacate(f *frame, n *node) {
 			drop(at)
 		}
 	}
-	if f.release {
-		f.release = false
-		i.heap.Dec(f.ref)
+	if ref := f.ref; f.release {
+		// Without a ref the frame is not mistaken for one that borrows its
+		// function, which materializing it would take a count of.
+		f.release, f.ref = false, 0
+		i.heap.Dec(ref)
 	}
 }
 
 // release drops the count of w, which n took or replaced, once its result
 // stands: a Close that panics finds the frame after n.
-func (i *Interpreter) release(n *node, w types.Boxed) {
+func (n *node) release(i *Interpreter, w types.Boxed) {
 	if !w.IsRef() || w == types.BoxedNull {
 		return
 	}
@@ -344,89 +317,34 @@ func (i *Interpreter) release(n *node, w types.Boxed) {
 		i.heap.Dec(w.Ref())
 		return
 	}
-	f := i.record(n)
+	f := n.record(i)
 	f.phase = releasing
 	i.heap.Dec(w.Ref())
 	f.phase = standing
 }
 
-// expose states the running register frame for host code: its offset, and the
-// stack above it free. Stack code that runs for the frame has stated both.
-func (i *Interpreter) expose() {
-	if f := i.fr; f.phase != stacked && f.phase != waiting {
-		f.ip, i.sp = int(f.at.ip), f.bp+f.fn.size
-	}
-}
-
-// materializeFrames makes every register frame from floor up a stack one, so
-// that handler search, unwinding and suspension read them.
-func (i *Interpreter) materializeFrames() {
-	if i.registers == nil {
-		return
-	}
-	for k := i.fp - 1; k >= i.floor; k-- {
-		if i.frames[k].phase != stacked {
-			i.materialize(k)
-		}
-	}
-	i.reclaim(i.registers.base)
-}
-
-// spill makes the running frame, yielded at the start of a block whose operands
-// are of stack, a stack one that goes on at that start: every operand is in its
-// position there, while materialize goes on at the node the block starts with.
-func (i *Interpreter) spill(stack []types.Kind) {
-	if i.fp > 1 && i.frames[i.fp-2].phase != stacked {
-		i.frames[i.fp-2].phase = waiting
-	}
-	defer i.heap.SetLimit(i.heap.SetLimit(0))
-
-	f := i.fr
-	base := f.bp + f.fn.slots
-	for j, k := range stack {
-		if k == types.KindI64 {
-			i.stack[base+j] = i.operand(k, uint64(i.stack[base+j]), true)
-		}
-	}
-	i.sp = base + len(stack)
-	i.claim(f)
-}
-
-// lendRaw boxes the raw i64 word of a slot for a host call, which borrows the cell
-// until it returns.
-func (i *Interpreter) lendRaw(word types.Boxed) types.Boxed {
-	v := i.boxUnlimited(word)
-	if v.IsRef() {
-		i.registers.lent = append(i.registers.lent, v)
-	}
-	return v
-}
-
-// raw is the register word of w, a boxed word of kind, and whether w is one.
-func (i *Interpreter) raw(w types.Boxed, kind types.Kind) (types.Boxed, bool) {
+// put is the boxed word node n stores, counted for its new holder.
+func (n *node) put(i *Interpreter) types.Boxed {
+	w := i.regs.get(n.a)
 	switch {
-	case kind != types.KindI64:
-		return w, w.Kind() == kind
-	case w.Kind() == types.KindI64:
-		return types.Boxed(w.I64()), true
-	case w.IsRef():
-		v, ok := i.heap.At(w.Ref()).(types.I64)
-		return types.Boxed(v), ok
-	default:
-		return 0, false
+	case n.kind == types.KindI64:
+		n.record(i)
+		w = i.boxI64(int64(w))
+	case n.borrowed:
+		i.heap.Retain(w)
 	}
+	return w
 }
 
 // bridgeCall hands the call n to the stack CALL handler, which runs a closure or a
 // function not in register code and raises what a frame cannot take. Every
 // argument and the callee hold a count there. A host function of the call's
 // shape runs here instead.
-func (i *Interpreter) bridgeCall(n *node) *node {
-	f := i.record(n)
-	base := f.bp + f.fn.slots + int(n.low)
-	x := n.link
+func (n *node) bridgeCall(i *Interpreter) *node {
+	n.record(i)
+	x, base := n.link, n.base(i)
 	if x.boxes {
-		i.boxTakes(base, x.takes)
+		n.box(i)
 	}
 	for m := x.lent; m != 0; m &= m - 1 {
 		i.heap.Retain(i.regs.get(n.dst + uint16(bits.TrailingZeros64(m))))
@@ -445,10 +363,215 @@ func (i *Interpreter) bridgeCall(n *node) *node {
 	if callee.IsRef() {
 		if fn, ok := i.heap.At(callee.Ref()).(*HostFunction); ok && !i.ended() && x.shaped(fn) &&
 			top+max(len(x.gives), i.breadth) <= len(i.stack) {
-			return i.host(n, fn, base, top)
+			return n.host(i, fn, base, top)
 		}
 	}
-	return i.bridge(n, top)
+	return n.bridge(i, top)
+}
+
+// box boxes the raw i64 words among the operands of n, which stack code reads.
+func (n *node) box(i *Interpreter) {
+	base := n.base(i)
+	for j, k := range n.link.takes {
+		if k == types.KindI64 {
+			i.stack[base+j] = i.operand(k, uint64(i.stack[base+j]), true)
+		}
+	}
+}
+
+// callee is the function the call n enters directly, with the reference and the
+// captures of the function it calls: nil when the call goes through stack code.
+// It links the call to the function, which a constant call then takes from it
+// and any other takes as checked.
+func (n *node) callee(i *Interpreter) (u *function, ref int, upvals []types.Boxed) {
+	ref = int(n.k)
+	if ref == 0 {
+		w := i.regs.get(n.a)
+		if !w.IsRef() {
+			return nil, 0, nil
+		}
+		ref = w.Ref()
+	}
+	u, upvals = i.callee(ref)
+	if u == nil || u != n.link.callee {
+		// A callee without register code yet gets it through its slot.
+		if u == nil || u.start == nil || !sameShape(u.Typ, n.link.typ) || n.k != 0 && len(u.Captures) > 0 {
+			return nil, 0, nil
+		}
+		n.link.callee = u
+	}
+	return u, ref, upvals
+}
+
+// enter enters a frame of u, which n calls, on the arguments at base.
+func (n *node) enter(i *Interpreter, u *function, base int, kept uint64) {
+	w := newWindow(i.stack, base)
+	for j, z := range u.blank {
+		w.set(uint16(u.params+j), z)
+	}
+	f, g := i.fr, &i.frames[i.fp]
+	i.fp++
+	g.ref, g.bp, g.release, g.kept = u.addr, base, false, kept
+	g.mark, g.phase = 0, standing
+	f.at, f.ip = n, int(n.ip)+int(n.width)
+	g.fn, i.fr, i.regs = u, g, w
+}
+
+// host runs the host function of the call n on the arguments and callee the
+// stack of stack code holds from base, as the stack CALL does, without its dispatch.
+func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
+	f := i.fr
+	f.phase, f.ip = waiting, int(n.ip)
+	returns := len(n.link.gives)
+	room := max(returns, i.breadth)
+	args := i.stack[base : top-1]
+	results := i.stack[top : top+room]
+	clear(results)
+	i.sp = top + room
+	lent := len(i.registers.lent)
+	i.hosts++
+	k, tag, err := fn.Fn(i, args, results)
+	i.hosts--
+	i.hosted()
+	i.registers.reclaim(&i.heap, lent)
+	if k != returns || tag != nil || err != nil {
+		i.pause(fn, tag, k, err, base, top, false)
+		return nil
+	}
+	i.drop(i.stack[base:top])
+	copy(i.stack[base:base+returns], results)
+	i.sp = base + returns
+	if i.fr != f {
+		return nil
+	}
+	// The frame goes on past the CALL, through its slot once the budget is
+	// spent.
+	if f.ip += int(n.width); i.left <= 0 {
+		return nil
+	}
+	// Results that are already the words registers hold need no more than the
+	// frame; an i64, or a result of another kind, takes the general way.
+	for j, k := range n.link.gives {
+		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
+			return n.rejoin(i)
+		}
+	}
+	i.regs = newWindow(i.stack, f.bp)
+	f.phase = standing
+	return n.next
+}
+
+// bridge runs the stack handler of n's instruction on the stack up to sp, the
+// operands below it staying in registers, and goes on in register code when the
+// instruction returns to the frame.
+func (n *node) bridge(i *Interpreter, sp int) *node {
+	f, r := i.fr, i.registers
+	f.phase, f.ip = waiting, int(n.ip)
+	i.sp = sp
+	depth, lent := i.fp, len(r.lent)
+	f.fn.handlers[tierStack][f.ip](i)
+	r.reclaim(&i.heap, lent)
+	// A callee may run above, whose return resumes the frame by its slot. A
+	// handler that spent the share leaves the frame to dispatch.
+	if i.fp > depth || i.fr != f || f.phase == stacked || f.ip&idle != 0 {
+		return nil
+	}
+	return n.rejoin(i)
+}
+
+// rejoin goes on in register code after n, whose results stack code left above
+// the operands it kept.
+func (n *node) rejoin(i *Interpreter) *node {
+	f := i.fr
+	i.regs = newWindow(i.stack, f.bp)
+	base := n.base(i)
+	gives, next := n.link.gives, n.next
+	if f.clause > 0 && n.link.clause != nil {
+		gives, next = n.link.clauses[f.clause-1], n.link.table[f.clause-1]
+		f.clause = 0
+	}
+	// A tail callee may return another number of results than its caller states.
+	if i.sp != base+len(gives) || !i.unbox(base, gives) {
+		f.phase = waiting
+		i.materialize(i.fp - 1)
+		return nil
+	}
+	f.phase = standing
+	return next
+}
+
+// resume resumes a suspended continuation whose frames are all in
+// registers, and reports whether it did; next is where register code goes on.
+//
+// A continuation whose frames all run register code is resumed and suspended
+// without stack code: its image keeps the registers, and the values that cross
+// move from register to register. What these handlers do not take leaves every
+// word as it is to regExec, which runs the stack handler.
+func (n *node) resume(i *Interpreter) (next *node, ok bool) {
+	f := i.fr
+	takes := n.link.takes
+	count := len(takes) - 1
+	ref := i.regs.get(n.a + uint16(count))
+	if count > crossing || !ref.IsRef() {
+		return nil, false
+	}
+	addr := ref.Ref()
+	c, ok := i.heap.At(addr).(*Continuation)
+	if !ok || c.state != suspended || c.Fn != nil || c.cursor != nil || len(c.frames) == 0 || len(c.prompts) != 0 || i.fp+len(c.frames) > len(i.frames) {
+		return nil, false
+	}
+	base := n.base(i)
+	for k := range c.frames {
+		if g := &c.frames[k]; g.phase == stacked || base+g.bp+g.fn.size > len(i.stack) {
+			return nil, false
+		}
+	}
+	// The top frame stands at the SUSPEND whose values these are.
+	top := &c.frames[len(c.frames)-1]
+	at := top.at
+	if instr.Opcode(top.fn.Code[at.ip]) != instr.SUSPEND || !slices.Equal(at.link.gives, takes[:count]) ||
+		base+len(c.stack)+count > len(i.stack) {
+		return nil, false
+	}
+
+	var words [crossing]types.Boxed
+	for k := range count {
+		words[k] = i.regs.get(n.a + uint16(k))
+	}
+	f.at, f.phase, f.ip = n, waiting, int(n.ip)+int(n.width)
+	size := len(c.stack)
+	i.splice(c, n.link.clause, addr, base)
+	copy(i.stack[base+size:], words[:count])
+	i.sp = base + size + count
+	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
+	c.state = running
+
+	h := &i.frames[i.fp-1]
+	h.phase = standing
+	i.fr, i.regs = h, newWindow(i.stack, h.bp)
+	i.left -= grain
+	return h.at.next.arrive(i), true
+}
+
+// base is the stack index of the operands n takes.
+func (n *node) base(i *Interpreter) int {
+	return i.fr.bp + i.fr.fn.slots + int(n.low)
+}
+
+// arrive is reach for a node that starts an entry or follows an instruction
+// another frame ran above; any other goes on in place.
+func (n *node) arrive(i *Interpreter) *node {
+	if e := i.fr.fn.regEntries[n.ip]; e != nil && (e.node == nil || e.node == n) {
+		return e.reach(i, n)
+	}
+	return n
+}
+
+// record states that node n may fail or run host code now.
+func (n *node) record(i *Interpreter) *frame {
+	f := i.fr
+	f.at = n
+	return f
 }
 
 // shaped reports that fn has the words of the call, remembering the last
@@ -467,213 +590,25 @@ func sameShape(a *types.FunctionType, b types.Type) bool {
 	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
 }
 
-// deopt leaves register code at n: the frame becomes a stack one, and the stack
-// handler of n's instruction runs it, raising what n could not do.
-func (i *Interpreter) deopt(n *node) *node {
-	f := i.fr
-	f.at, f.phase = n, standing
-	i.materialize(i.fp - 1)
-	if f.ip < len(f.fn.code) {
-		f.fn.handlers[tierStack][f.ip](i)
-	}
-	return nil
-}
-
-// bridge runs the stack handler of n's instruction on the stack up to sp, the
-// operands below it staying in registers, and goes on in register code when the
-// instruction returns to the frame.
-func (i *Interpreter) bridge(n *node, sp int) *node {
-	f, r := i.fr, i.registers
-	f.phase, f.ip = waiting, int(n.ip)
-	i.sp = sp
-	depth, lent := i.fp, len(r.lent)
-	f.fn.handlers[tierStack][f.ip](i)
-	i.reclaim(lent)
-	// A callee may run above, whose return resumes the frame by its slot. A
-	// handler that spent the share leaves the frame to dispatch.
-	if i.fp > depth || i.fr != f || f.phase == stacked || f.ip&idle != 0 {
-		return nil
-	}
-	return i.rejoin(n)
-}
-
-// rejoin goes on in register code after n, whose results stack code left above
-// the operands it kept.
-func (i *Interpreter) rejoin(n *node) *node {
-	f := i.fr
-	i.regs = i.frameWindow(f.bp)
-	base := f.bp + f.fn.slots + int(n.low)
-	gives, next := n.link.gives, n.next
-	if f.clause > 0 && n.link.clause != nil {
-		gives, next = n.link.clauses[f.clause-1], n.link.table[f.clause-1]
-		f.clause = 0
-	}
-	if i.sp != base+len(gives) {
-		// A tail callee returned another number of results than its caller states.
-		f.phase = waiting
-		i.materialize(i.fp - 1)
-		return nil
-	}
-	for j, k := range gives {
-		if w := i.stack[base+j]; k != types.KindRef && w.Kind() != k && !i.holdsKind(w, k) {
-			f.phase = waiting
-			i.materialize(i.fp - 1)
-			return nil
-		}
-	}
-	for j, k := range gives {
-		if k == types.KindI64 {
-			i.unboxSlot(base + j)
-		}
-	}
-	f.phase = standing
-	return next
-}
-
-// materialize makes the register frame in slot k a stack one, and the frame
-// below, when it runs register code, wait for it. It does not fail: register
-// code already paid for these values, so their boxes may pass the heap limit.
-func (i *Interpreter) materialize(k int) {
-	f := &i.frames[k]
-	u, n := f.fn, f.at
-	if k > 0 && i.frames[k-1].phase != stacked {
-		i.frames[k-1].phase = waiting
-	}
-	defer i.heap.SetLimit(i.heap.SetLimit(0))
-
-	waits := f.phase == waiting || k < i.fp-1
-	stack := u.operands(n)
-	switch {
-	case waits:
-		stack = stack[:n.low]
-	case f.phase == releasing:
-		// The next node also has the operands pushed without a node, which
-		// stack code has not reached: it holds as many as n leaves.
-		row := instr.TypeOf(instr.Opcode(u.Code[n.ip]))
-		after := u.operands(n.next)
-		stack = after[:min(len(after), len(stack)-len(row.Pop)+len(row.Push))]
-	}
-	r := i.frameWindow(f.bp)
-	base := f.bp + u.slots
-	// Operands first: one may still be in a slot, which holds a raw word.
-	for j, o := range stack {
-		var w types.Boxed
-		switch o.loc {
-		case inSlot:
-			w = r.get(o.slot)
-		case inConst:
-			w = constant(o.kind, o.imm)
-		default:
-			// A call may leave more results than registers have numbers.
-			w = i.stack[base+j]
-		}
-		kind, owned := types.KindRef, o.owned()
-		if o.kind == types.KindI64 {
-			kind, owned = types.KindI64, true
-		}
-		i.stack[base+j] = i.operand(kind, uint64(w), owned)
-	}
-	if k == i.fp-1 && !waits {
-		f.ip, i.sp = int(n.ip), base+len(stack)
-	}
-	i.claim(f)
-}
-
-func (i *Interpreter) frameWindow(bp int) window {
-	return window{base: unsafe.Add(unsafe.Pointer(unsafe.SliceData(i.stack)), uintptr(bp)*8)}
-}
-
-// holdsKind reports that w is a value of kind k as a stack frame holds it.
-func (i *Interpreter) holdsKind(w types.Boxed, k types.Kind) bool {
-	switch {
-	case w.Kind() == k:
-		return true
-	case k == types.KindI64 && w.Kind() == types.KindRef:
-		_, ok := i.heap.At(w.Ref()).(types.I64)
-		return ok
-	default:
-		return false
-	}
-}
-
-// unboxSlot turns the i64 at slot into its raw word.
-func (i *Interpreter) unboxSlot(slot int) {
-	v := &i.stack[slot]
-	*v = types.Boxed(i.unboxI64(v))
-}
-
-// record states that node n may fail or run host code now.
-func (i *Interpreter) record(n *node) *frame {
-	f := i.fr
-	f.at = n
-	return f
-}
-
-// boxTakes boxes the raw i64 words of the operands from base that stack code
-// reads.
-func (i *Interpreter) boxTakes(base int, takes []types.Kind) {
-	for j, k := range takes {
-		if k == types.KindI64 {
-			i.stack[base+j] = i.boxUnlimited(i.stack[base+j])
-		}
-	}
-}
-
-// claim gives the register frame f what a stack one holds: its i64 slots boxed,
-// and a count of each param it borrowed and of its callee.
-func (i *Interpreter) claim(f *frame) {
-	for _, s := range f.fn.wide {
-		i.stack[f.bp+int(s)] = i.operand(types.KindI64, uint64(i.stack[f.bp+int(s)]), true)
-	}
-	for kept, s := f.kept, 0; kept != 0; kept, s = kept>>1, s+1 {
-		if kept&1 != 0 {
-			i.heap.Retain(i.stack[f.bp+s])
-		}
-	}
-	if !f.release && f.ref > 0 {
-		i.heap.Inc(f.ref, 1)
-		f.release = true
-	}
-	f.kept, f.phase = 0, stacked
-}
-
-// operand is the boxed word of a value of kind held as word, whose i64 is raw
-// and whose reference the frame holds only when owned. Register frames and
-// native ones turn into stack ones through it. It may pass the heap limit:
-// the caller lifts it.
-func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Boxed {
-	v := fromWord(i, kind, word)
-	if !owned && kind == types.KindRef {
-		i.heap.Retain(v)
-	}
-	return v
-}
-
-// boxUnlimited boxes the raw i64 word w for stack code. Register code already paid
-// for the value, so its cell may pass the heap limit.
-func (i *Interpreter) boxUnlimited(w types.Boxed) types.Boxed {
-	if v := int64(w); types.IsBoxable(v) {
-		return types.BoxI64(v)
-	}
-	defer i.heap.SetLimit(i.heap.SetLimit(0))
-	return i.boxI64(int64(w))
-}
-
 // reclaim releases the cells lent since mark. It is small enough to inline, as
 // most calls lend none.
-func (i *Interpreter) reclaim(mark int) {
-	if len(i.registers.lent) > mark {
-		i.repay(mark)
+func (r *registers) reclaim(heap *types.Heap, mark int) {
+	if len(r.lent) > mark {
+		r.repay(heap, mark)
 	}
 }
 
-func (i *Interpreter) repay(mark int) {
-	r := i.registers
+func (r *registers) repay(heap *types.Heap, mark int) {
 	for len(r.lent) > mark {
 		v := r.lent[len(r.lent)-1]
 		r.lent = r.lent[:len(r.lent)-1]
-		i.heap.Release(v)
+		heap.Release(v)
 	}
+}
+
+// newWindow is the registers of a frame at bp of stack.
+func newWindow(stack []types.Boxed, bp int) window {
+	return window{base: unsafe.Add(unsafe.Pointer(unsafe.SliceData(stack)), uintptr(bp)*8)}
 }
 
 func (w window) get(r uint16) types.Boxed {
@@ -1221,7 +1156,7 @@ func (c *registerCompiler) operation(n node, form variant) *node {
 		}
 	}
 	if n.run = run; !ok {
-		n.run = regDeopt
+		n.run = (*node).deopt
 	}
 	return c.emit(n)
 }
@@ -1427,8 +1362,20 @@ func (c *registerCompiler) suspend(inst instr.Instruction) {
 
 // deopt hands the rest of the block to stack code.
 func (c *registerCompiler) deopt() {
-	c.emit(node{run: regDeopt})
+	c.emit(node{run: (*node).deopt})
 	c.live = false
+}
+
+// deopt leaves register code at n: the frame becomes a stack one, and the stack
+// handler of n's instruction runs it, raising what n could not do.
+func (n *node) deopt(i *Interpreter) *node {
+	f := i.fr
+	f.at, f.phase = n, standing
+	i.materialize(i.fp - 1)
+	if f.ip < len(f.fn.code) {
+		f.fn.handlers[tierStack][f.ip](i)
+	}
+	return nil
 }
 
 // answers reports that a tail callee returning results leaves what the callers

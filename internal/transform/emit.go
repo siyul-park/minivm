@@ -367,11 +367,10 @@ func (e *emitter) headers() {
 // the load dominates. Nothing is a source when an opcode writes locals the IR
 // does not name.
 func (e *emitter) loads() {
-	type site struct{ block, at int }
-	stores, uses := map[int]map[int][]int{}, map[ssa.Value][]site{}
+	stores, uses := map[int]map[int][]int{}, map[ssa.Value][]ssa.Definition{}
 	for id, ops := range e.ops {
 		for at, operation := range ops {
-			if operation.Writes()&ssa.EffectLocal != 0 {
+			if operation.Writes()&instr.Local != 0 {
 				return
 			}
 			if operation.Op == ssa.OpStore && operation.Slot.Space == ssa.SpaceLocal {
@@ -381,16 +380,16 @@ func (e *emitter) loads() {
 				stores[operation.Slot.Index][id] = append(stores[operation.Slot.Index][id], at)
 			}
 			for _, v := range operation.Args {
-				uses[v] = append(uses[v], site{id, at})
+				uses[v] = append(uses[v], ssa.Definition{Block: id, Index: at})
 			}
 		}
 		term := e.terms[id]
 		for _, v := range term.Args {
-			uses[v] = append(uses[v], site{id, len(ops)})
+			uses[v] = append(uses[v], ssa.Definition{Block: id, Index: len(ops)})
 		}
 		for _, edge := range term.Edges {
 			for _, v := range edge.Args {
-				uses[v] = append(uses[v], site{id, len(ops)})
+				uses[v] = append(uses[v], ssa.Definition{Block: id, Index: len(ops)})
 			}
 		}
 	}
@@ -404,12 +403,12 @@ func (e *emitter) loads() {
 			}
 			writes, intact := stores[operation.Slot.Index], true
 			for _, use := range uses[operation.Results[0]] {
-				if use.block == id {
-					intact = intact && !between(writes[id], at, use.at)
+				if use.Block == id {
+					intact = intact && !between(writes[id], at, use.Index)
 					continue
 				}
-				intact = intact && !between(writes[id], at, len(ops)) && !between(writes[use.block], -1, use.at)
-				reached, walk := map[int]bool{}, slices.Clone(e.function.Pred(use.block))
+				intact = intact && !between(writes[id], at, len(ops)) && !between(writes[use.Block], -1, use.Index)
+				reached, walk := map[int]bool{}, slices.Clone(e.function.Pred(use.Block))
 				for len(walk) > 0 && intact {
 					block := walk[len(walk)-1]
 					walk = walk[:len(walk)-1]
@@ -668,8 +667,8 @@ func (e *emitter) assign() bool {
 	slots := e.free()
 	holders := map[int][]ssa.Value{}
 	for _, v := range values {
-		t, ok := local(e.function.Type(v))
-		if !ok {
+		t := basic(e.function.Type(v).Kind())
+		if t == nil {
 			return false
 		}
 		if ref, ok := e.refs[v]; ok {
@@ -725,7 +724,7 @@ func (e *emitter) free() []int {
 	for _, ops := range e.ops {
 		for _, operation := range ops {
 			switch {
-			case (operation.Reads()|operation.Writes())&ssa.EffectLocal != 0:
+			case (operation.Reads()|operation.Writes())&instr.Local != 0:
 				return nil
 			case operation.Op == ssa.OpStore && operation.Slot.Space == ssa.SpaceLocal,
 				operation.Op == ssa.OpLoad && operation.Slot.Space == ssa.SpaceLocal && e.uses[operation.Results[0]] > 0:
@@ -1342,7 +1341,7 @@ func (e *emitter) rooted(id int) map[int][]int {
 // tree does not enter a frame.
 func (e *emitter) tree(id, root int) int {
 	operation := e.ops[id][root]
-	if len(operation.Results) != 1 || operation.Writes()&ssa.EffectFrame != 0 {
+	if len(operation.Results) != 1 || operation.Writes()&instr.Frame != 0 {
 		return -1
 	}
 	start := root
@@ -1462,7 +1461,7 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 	// come, is duplicated rather than homed; a later use that is not next on
 	// the stack makes the walk fail and homes it. An operation that can trap
 	// or enter a frame keeps the stack its caller left, which a trap exposes.
-	if len(operation.Args) == 1 && len(operation.Results) == 0 && !operation.Traps() && operation.Writes()&ssa.EffectFrame == 0 && e.spare[operation.Args[0]] && e.used[operation.Args[0]] < e.uses[operation.Args[0]] {
+	if len(operation.Args) == 1 && len(operation.Results) == 0 && !operation.Traps() && operation.Writes()&instr.Frame == 0 && e.spare[operation.Args[0]] && e.used[operation.Args[0]] < e.uses[operation.Args[0]] {
 		e.write(instr.DUP)
 		e.stack = append(e.stack, operation.Args[0])
 	}
@@ -1683,25 +1682,4 @@ func widest(edges []ssa.Edge) (int, bool) {
 		}
 	}
 	return wide, true
-}
-
-func local(t ssa.Type) (types.Type, bool) {
-	switch t {
-	case ssa.TypeI1:
-		return types.TypeI1(), true
-	case ssa.TypeI8:
-		return types.TypeI8(), true
-	case ssa.TypeI32:
-		return types.TypeI32(), true
-	case ssa.TypeI64:
-		return types.TypeI64(), true
-	case ssa.TypeF32:
-		return types.TypeF32(), true
-	case ssa.TypeF64:
-		return types.TypeF64(), true
-	case ssa.TypeRef:
-		return types.TypeAny(), true
-	default:
-		return nil, false
-	}
 }

@@ -6,11 +6,11 @@ Supported platforms, native-tier availability, and the stability of each public 
 
 | Platform | Interpreter | Optimizer | Native |
 |---|---:|---:|---:|
-| Other Go-supported platforms | ✅ | ✅ | — |
 | Darwin / ARM64 | ✅ | ✅ | ✅ |
 | Linux / ARM64 | ✅ | ✅ | ✅ |
 | Darwin / x86-64 | ✅ | ✅ | — |
 | Linux / x86-64 | ✅ | ✅ | — |
+| Other Go-supported platforms | ✅ | ✅ | — |
 
 ARM64 is the native target; AMD64 has no encoder or native tier.
 
@@ -23,7 +23,7 @@ The minimum Go version is the version declared in `go.mod`.
 | `instr`, `types`, `program`, `interp` | stable | build, verify, and run bytecode; host integration |
 | `debug`, `prof` | stable | debugger hook and profiling |
 | `optimize` | experimental | `O0`–`O3` levels; `Optimizer.Add` runs a caller's `pass.Pass[*program.Program]` |
-| `pass`, `analysis` | experimental | write program-level passes and query bytecode CFG facts through `pass.Manager` |
+| `pass` | experimental | write program-level passes and their analyses against `pass.Manager` |
 | `internal/...`, `cli`, `cmd` | none | implementation |
 
 `types.Map` takes a key of any type: a scalar, a `string`, or a reference (`memory-model.md`, Map Storage, owns the key kinds).
@@ -33,8 +33,6 @@ An experimental package `MAY` change its API in a minor release. SSA translation
 ## Build
 
 Platform mechanics are build-tagged in `internal/asm` and `internal/jit`; normal builds `MUST NOT` require manual tags or cgo.
-
-Executable memory and instruction encoding belong to `internal/asm`; native runtime contracts belong to `jit-internals.md`; opcode status belongs to `instruction-set.md`.
 
 ## Related
 

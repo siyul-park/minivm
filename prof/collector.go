@@ -15,6 +15,22 @@ type Collector struct {
 	metrics []Metric
 }
 
+// Metric is one named measurement exported by a Collector. It is a plain value
+// that crosses the package boundary; consumers read it without locking.
+type Metric struct {
+	Name   string
+	Labels []Label
+	Value  float64
+}
+
+// Label is one name/value pair attached to a Metric. Labels are kept in a
+// deterministic order by the collector that emits them so metric output is
+// stable across runs.
+type Label struct {
+	Key   string
+	Value string
+}
+
 type samples struct {
 	count uint64
 	ips   []uint64
@@ -180,9 +196,8 @@ func (c *Collector) merge(o *Collector) {
 }
 
 // grow ensures index fn and index ip within c.funcs[fn].ips are addressable,
-// growing each slice's capacity geometrically (doubling) while sizing its
-// length to exactly what's needed, so callers never scan padded trailing
-// zeros the way a length-doubling grow would leave behind.
+// with amortized growth of each slice's capacity while sizing its length to
+// exactly what's needed, so callers never scan padded trailing zeros.
 func (c *Collector) grow(fn, ip int) {
 	c.funcs = extend(c.funcs, fn+1)
 	c.funcs[fn].ips = extend(c.funcs[fn].ips, ip+1)
@@ -207,12 +222,7 @@ func extend[S ~[]E, E any](s S, need int) S {
 	if len(s) >= need {
 		return s
 	}
-	if cap(s) >= need {
-		return s[:need]
-	}
-	grown := make(S, need, max(need, 2*cap(s)))
-	copy(grown, s)
-	return grown
+	return append(s, make(S, need-len(s))...)
 }
 
 func opcodeLabel(op instr.Opcode) string {

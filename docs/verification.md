@@ -1,6 +1,6 @@
 # Verification
 
-Static validation of untrusted bytecode.
+Owns static verification of untrusted bytecode: what it admits, rejects, and leaves to runtime, for embedders and contributors who rely on or change it.
 
 ## Ownership
 
@@ -9,7 +9,7 @@ Static validation of untrusted bytecode.
 | verifier | `program/verify.go` |
 | opcode metadata | `instr/type.go` |
 | opcode semantics | `instruction-set.md` |
-| runtime checks | `interp/stack_ops.go` |
+| runtime checks | `interp/ops.go` for what an operation does, `internal/codegen/stack.go` for the depth checks and releases generated around one |
 
 `program.New` trusts input. `interp.New` and `interp.NewPool` verify a `program.Program.Clone` snapshot of their input and build from that snapshot, returning the `*program.VerifyError` on rejection, or `ErrUnresolved` for a program that still has imports; later mutation of the input program, including its function constants, does not change execution. Type objects (`Types`, function signatures) are shared with the snapshot and `MUST NOT` be mutated. `interp.MustNew` is the panicking form for known-good programs. `program.Verify` rejects a nil program with `ErrNil`.
 
@@ -18,7 +18,7 @@ Static validation of untrusted bytecode.
 | Rule | Requirement |
 |---|---|
 | Admission | Malformed bytecode `MUST` be rejected before execution. |
-| Independence | Verification `MUST NOT` depend on interpretation, `analysis`, `pass`, or `internal/transform`. |
+| Independence | Verification `MUST NOT` depend on interpretation, `pass`, or `internal/transform`. |
 | Structure | Boundaries, widths, targets, handler ranges, source positions, and termination `MUST` be valid. |
 | Stack | Height and statically known kinds `MUST` be tracked conservatively. |
 | Dynamic effects | Arity `MUST` resolve only from known operands/metadata and `MUST NOT` be guessed; an op whose count is a runtime value `MUST` end stack tracking on its path, leaving the rest to its runtime guard. |

@@ -1,6 +1,6 @@
 # Value Representation
 
-Runtime stack/global values use one 64-bit `types.Boxed` word. Native code may use static-type representations internally.
+Owns the 64-bit `types.Boxed` word that holds a stack or global value, its kinds, and the native representation of each, for contributors and embedders who read or build values.
 
 ## Ownership
 
@@ -26,12 +26,17 @@ minivm uses NaN boxing.
            3 bits              49 bits
 ```
 
-- Non-NaN values are `f64`;
-- non-`f64` values use quiet-NaN tags;
-- a positive `f64` NaN boxes as `BoxedNaN` (`0x7FF0000000000001`): a positive quiet NaN, such as ARM64's default NaN or Go's `math.NaN()`, would read as a tagged kind, and `BoxedNaN`'s tag is `KindF64`. A negative NaN never reads as a tag and keeps its bits. A boxed NaN therefore keeps its sign but not its payload. Stack code boxes after every `f64` op, so every op reads a positive NaN as `BoxedNaN`; native code keeps an `f64` in a register and must yield the same bits. It canonicalizes a positive NaN wherever it boxes an `f64` register and wherever a positive NaN's payload could reach a result stack code would not canonicalize: the operand of `neg`, the magnitude of `copysign`, and the operands of `i64.reinterpret_f64` and `f64.to_f32`. Every other `f64` op with one NaN operand keeps it positive or does not expose its payload, so the next box canonicalizes it. One exception remains: an `add`, `sub`, `mul`, or `div` of a positive and a negative NaN yields stack code's signaling `BoxedNaN` but native code's other operand, since a quiet hardware NaN loses ARM64's signaling-first propagation; IEEE 754 leaves that result's NaN unspecified, and canonicalizing every operand would cost the arithmetic path. Native code stores an `f64` array element or struct field raw, so a host reading one may see an unspecified NaN payload; every read through the VM boxes or reinterprets it and sees stack code's bits. `BoxF64` and `BoxWord` canonicalize;
-- `KindRef` stores a heap index;
-- tag `111` is reserved;
+- Non-NaN values are `f64`; other values use quiet-NaN tags.
+- `KindRef` stores a heap index.
+- Tag `111` is reserved.
 - `KindAny` is never a tag: the verifier uses it for an operand of any kind, and `MapType.KeyKind` for an `any` key.
+
+A boxed NaN keeps its sign but not its payload:
+
+- A positive `f64` NaN boxes as `BoxedNaN` (`0x7FF0000000000001`), whose tag is `KindF64`: a positive quiet NaN, such as ARM64's default NaN or Go's `math.NaN()`, would read as a tagged kind. A negative NaN never reads as a tag and keeps its bits. `BoxF64` and `BoxWord` canonicalize.
+- Stack code boxes after every `f64` op, so every op reads a positive NaN as `BoxedNaN`. Native code keeps an `f64` in a register and yields the same bits: it canonicalizes a positive NaN wherever it boxes a register and wherever the payload could reach a result (the operand of `neg`, the magnitude of `copysign`, the operands of `i64.reinterpret_f64` and `f64.to_f32`). Every other `f64` op with one NaN operand keeps it positive or does not expose its payload.
+- Exception: an `add`, `sub`, `mul`, or `div` of a positive and a negative NaN gives stack code's signaling `BoxedNaN` but native code's other operand, since a quiet hardware NaN loses ARM64's signaling-first propagation. IEEE 754 leaves that NaN unspecified.
+- Native code stores an `f64` array element or struct field raw, so a host reading one may see an unspecified NaN payload; every read through the VM boxes or reinterprets it and sees stack code's bits.
 
 | Kind | Payload |
 |---|---|

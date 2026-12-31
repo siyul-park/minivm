@@ -1,8 +1,6 @@
 # Debugging
 
-Bytecode-level debugger for `interp.Run`.
-
-`guides/repl.md` owns REPL commands.
+Owns the bytecode debugger and source positions, for embedders and front-end authors. `guides/repl.md` owns the REPL commands.
 
 ## API
 
@@ -11,7 +9,6 @@ Bytecode-level debugger for `interp.Run`.
 | debugger | `debug.New` |
 | runtime integration | `interp.WithHook(dbg.Hook)`, `interp.WithTick(1)` |
 | stop result | `debug.ErrStopped` |
-| REPL commands | `guides/repl.md` |
 
 The debugger exposes breakpoints, stepping, bytecode location, frames, stack, locals, globals, constants, and heap inspection. `WithTick(1)` runs the hook at every bytecode boundary, so stops occur there.
 
@@ -79,19 +76,26 @@ dbg.BreakIf(0, 10, func(vm *interp.Interpreter) bool { return vm.Len() > 0 })
 
 ## Source Positions
 
-A front-end maps bytecode back to its source through two optional fields beside `Handlers`: `types.Function.Positions` and, for module code, `program.Program.Positions`. Each `instr.Position` maps the instructions from its `IP` up to the next entry's to an opaque front-end source ID, ID `0` being none; IPs strictly ascend and lie on instruction boundaries; `instr.Find` returns the ID covering an ip. `types.Function.Name` is the function's source name. The VM never interprets either and execution never reads them, so a program without them pays nothing; optimization keeps them (`pass-system.md`, Bytecode). Resolving IDs to files, lines, and names stays in the front-end, as a source map's `sources` and `names` do; a linked program keeps every input's IDs and records where each input starts in `Origins` (`linking.md`). Text form: `name "<quoted>"` and `position ip=N source=M` lines in a function, and a `.positions` section in a program.
+A front end maps bytecode back to its source through two optional fields beside `Handlers`: `types.Function.Positions` and, for module code, `program.Program.Positions`.
 
-A `types.Frame` (`RuntimeError.Frames`, `types.Error.Frames`) resolves to a source in every tier: `Func` `0` reads the program's `Positions`, any other `Func` is the heap address `Interpreter.Load` returns the `*types.Function` for. The innermost frame's `IP` names the faulting instruction; an outer frame's `IP` is its return address, so its call is found at `IP-1`. `Load` needs the interpreter open and not yet `Reset`. While a host function runs, its caller's frame names the `CALL` itself, in every tier. A frame a host function's call into the VM adds names no call site of its own, and a tail call (`return_call`) leaves no frame for the caller it replaced.
+- Each `instr.Position` maps the instructions from its `IP` up to the next entry's to an opaque front-end source ID; ID `0` is none. IPs strictly ascend and lie on instruction boundaries. `instr.Find` returns the ID covering an IP.
+- `types.Function.Name` is the function's source name.
+- The VM never interprets either and execution never reads them, so a program without them pays nothing. Optimization keeps them (`pass-system.md`, Bytecode).
+- The front end resolves IDs to files, lines, and names, as a source map's `sources` and `names` do. A linked program keeps every input's IDs and records where each input starts in `Origins` (`linking.md`).
+
+In text form, a function takes `name "<quoted>"`, `position ip=N source=M`, and `handler start=N end=N catch=N depth=N` lines, and a program takes `.positions` and `.handlers` sections.
+
+A `types.Frame` (`RuntimeError.Frames`, `types.Error.Frames`) resolves to a source in every tier:
+
+- `Func` `0` reads the program's `Positions`; any other `Func` is the heap address `Interpreter.Load` returns the `*types.Function` for. `Load` needs the interpreter open and not yet `Reset`.
+- The innermost frame's `IP` is the faulting instruction. An outer frame's `IP` is its return address, so its call is found at `IP-1`.
+- While a host function runs, its caller's frame names the `CALL` itself. A frame that a host function's call into the VM adds names no call site of its own, and a tail call (`return_call`) leaves no frame for the caller it replaced.
 
 ## Precision
 
 On optimized code (bytecode `optimize.O3` or native), locals are not program semantics (`pass-system.md`): `Local` and `SetLocal` from a hook do not observe or affect the program's computation, as they do on stack code. Debug the unoptimized program.
 
 `WithTick(1)` runs stack code alone, one handler per instruction. A larger tick runs register or native code (`jit-internals.md` Ticks).
-
-## Invariants
-
-Stop state is explicit, bytecode locations remain stable, mutable interpreter state stays unexposed, and debugger semantics do not depend on optimization details.
 
 ## Related
 
