@@ -63,13 +63,6 @@ type slot struct {
 	fn *types.Function
 }
 
-// anyKind is the verifier's top element over types.Kind: a slot whose concrete
-// kind could not be determined statically (a dynamic load, a host result, or a
-// control-flow merge of two different kinds). anyKind satisfies any required
-// kind and absorbs any merge, so the verifier never rejects on an unknown kind —
-// only on a definite disagreement between two concrete kinds.
-const anyKind = instr.KindAny
-
 var (
 	// ErrTruncated reports an instruction cut off by the end of its code.
 	ErrTruncated = errors.New("truncated instruction")
@@ -431,7 +424,7 @@ func (c *checker) flow(g *cfg.Graph) error {
 		operands := max(h.Depth-len(c.locals), 0)
 		seed := &stack{}
 		for range operands + 1 {
-			seed.push(slot{kind: anyKind})
+			seed.push(slot{kind: instr.KindAny})
 		}
 		idx, ok := g.At(h.Catch)
 		if !ok {
@@ -896,7 +889,7 @@ func (s *stack) clone() *stack {
 // merge folds other's slots into s at a control-flow join, reporting whether s
 // changed (so the successor must be re-evaluated) and whether the two states
 // agree on height. A height disagreement is a structural defect; differing
-// kinds widen to anyKind rather than failing.
+// kinds widen to instr.KindAny rather than failing.
 func (s *stack) merge(other *stack) (changed, balanced bool) {
 	if len(s.slots) != len(other.slots) {
 		return false, false
@@ -955,32 +948,32 @@ func acceptsType(got slot, want types.Type) bool {
 // when both operands share one narrow kind the result keeps it (i8&i8 → i8,
 // i1&i1 → i1, matching Rust/Swift), since the operation cannot escape that
 // kind's value range. A mixed pair widens to the i32 representation they
-// compute in; an unknown operand yields anyKind because narrowness cannot be
+// compute in; an unknown operand yields instr.KindAny because narrowness cannot be
 // proven.
 func bitwise(a, b types.Kind) types.Kind {
 	if a == b {
 		return a
 	}
-	if a == anyKind || b == anyKind {
-		return anyKind
+	if a == instr.KindAny || b == instr.KindAny {
+		return instr.KindAny
 	}
 	return types.KindI32
 }
 
 // accepts reports whether an actual stack slot of kind got satisfies a required
-// operand kind want. anyKind on either side unifies: the verifier stays
+// operand kind want. instr.KindAny on either side unifies: the verifier stays
 // permissive about unknowns and strict only about concrete disagreement.
 // Kinds are compared by representation (Repr), so a narrow integer (i1, i8)
 // satisfies an i32 operand — they share the i32 representation.
 func accepts(got, want types.Kind) bool {
-	return got == anyKind || want == anyKind || got.Repr() == want.Repr()
+	return got == instr.KindAny || want == instr.KindAny || got.Repr() == want.Repr()
 }
 
 // unify folds two slot kinds at a control-flow join: equal kinds survive,
-// anything else widens to anyKind.
+// anything else widens to instr.KindAny.
 func unify(a, b types.Kind) types.Kind {
 	if a == b {
 		return a
 	}
-	return anyKind
+	return instr.KindAny
 }

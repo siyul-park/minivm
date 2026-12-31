@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/instr"
-	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 	"github.com/siyul-park/minivm/types"
@@ -662,7 +661,7 @@ func placements(m *pass.Manager, function *ssa.Function, slots map[int]slot, ind
 		}
 	}
 
-	frontier := graph.Frontier(function, dominance)
+	frontier := dominance.Frontier(function)
 	params = make([][]int, function.Len())
 	for _, index := range indexes {
 		work := append([]int{0}, stored[index]...)

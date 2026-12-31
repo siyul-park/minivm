@@ -668,8 +668,8 @@ func (e *emitter) assign() bool {
 	slots := e.free()
 	holders := map[int][]ssa.Value{}
 	for _, v := range values {
-		t, ok := local(e.function.Type(v))
-		if !ok {
+		t := basic(e.function.Type(v).Kind())
+		if t == nil {
 			return false
 		}
 		if ref, ok := e.refs[v]; ok {
@@ -1683,25 +1683,4 @@ func widest(edges []ssa.Edge) (int, bool) {
 		}
 	}
 	return wide, true
-}
-
-func local(t ssa.Type) (types.Type, bool) {
-	switch t {
-	case ssa.TypeI1:
-		return types.TypeI1(), true
-	case ssa.TypeI8:
-		return types.TypeI8(), true
-	case ssa.TypeI32:
-		return types.TypeI32(), true
-	case ssa.TypeI64:
-		return types.TypeI64(), true
-	case ssa.TypeF32:
-		return types.TypeF32(), true
-	case ssa.TypeF64:
-		return types.TypeF64(), true
-	case ssa.TypeRef:
-		return types.TypeAny(), true
-	default:
-		return nil, false
-	}
 }

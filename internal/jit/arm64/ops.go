@@ -447,7 +447,7 @@ func (m *Machine) guardShape(op ssa.Operation) {
 // guardBounds lowers guard.bounds: it deopts unless the limit is at most the
 // length, signed.
 func (m *Machine) guardBounds(op ssa.Operation) {
-	m.Emit(target.CMP(m.Reg(op.Args[0]), m.Reg(op.Args[1])), target.BCondLabel(target.CondGT, m.Deopt(jit.ClassDeopt)))
+	m.bcmp(target.CondGT, m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Deopt(jit.ClassDeopt))
 }
 
 // guardValue lowers guard.value: Args[0] must equal the admitted word Args[1],
@@ -2526,8 +2526,7 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 	m.Emit(target.MOV(k.ptr, ptr), target.MOV(k.size, size), target.MOV(k.word, word))
 	m.Emit(target.MOV(k.base, m.hash(ptr, size)), target.BLabel(done))
 	m.Bind(other)
-	m.ldi(target.X17, uint64(jit.Itab(types.I64(0))))
-	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, ident))
+	m.bnei(uint64(jit.Itab(types.I64(0))), ident)
 	cell := m.heap(word)
 	m.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0))
 	m.Emit(target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.CondEQ, exit))
@@ -2781,9 +2780,7 @@ func itab(shape ssa.Shape) uintptr {
 // scratch.
 func (m *Machine) unbox(src, dst asm.Reg, k types.Kind) {
 	inline, done := m.Label(), m.Label()
-	m.Emit(target.LSRI(target.X16, src, types.VBits))
-	m.ldi(target.X17, types.Mark(types.KindRef)>>types.VBits)
-	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, inline))
+	m.bnref(src, inline)
 	heap := m.heap(src)
 	m.ldr(target.X16, heap, jit.OffsetData)
 	switch k {
@@ -2843,7 +2840,7 @@ func (m *Machine) tag(src asm.Reg, k types.Kind, hit asm.Label) {
 		return
 	}
 	m.ldi(target.X17, types.Mark(k)>>types.VBits)
-	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, hit))
+	m.bcmp(target.CondEQ, target.X16, target.X17, hit)
 }
 
 // text loads the bytes of the String ref refers to: its data pointer and its

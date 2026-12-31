@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"maps"
 	"slices"
-	"sync"
 
 	"github.com/siyul-park/minivm/types"
 )
@@ -52,17 +51,15 @@ type Source struct {
 	Python  string
 }
 
+// The benchmarks and the sources of their fixtures, by name. Only package init
+// writes them.
 var (
-	mu       sync.RWMutex
-	specs    = make(map[string]Spec)
-	sourceMu sync.RWMutex
-	sources  = map[string]Source{}
+	specs   = map[string]Spec{}
+	sources = map[string]Source{}
 )
 
 // Register adds one benchmark to the registry.
 func Register(spec Spec) {
-	mu.Lock()
-	defer mu.Unlock()
 	if _, ok := specs[spec.Name]; ok {
 		panic("duplicate benchmark: " + spec.Name)
 	}
@@ -71,48 +68,18 @@ func Register(spec Spec) {
 
 // SetSources supplies the runtime source fixtures.
 func SetSources(values map[string]Source) {
-	sourceMu.Lock()
-	defer sourceMu.Unlock()
 	clear(sources)
 	maps.Copy(sources, values)
 }
 
-// Get returns a benchmark by name.
-func Get(name string) (Spec, bool) {
-	mu.RLock()
-	spec, ok := specs[name]
-	mu.RUnlock()
-	if !ok {
-		return Spec{}, false
-	}
-	spec.Source = source(name, spec.Source)
-	return spec, true
-}
-
 // All returns benchmarks in name order.
 func All() []Spec {
-	mu.RLock()
-	out := make([]Spec, 0, len(specs))
-	for _, spec := range specs {
-		out = append(out, spec)
-	}
-	mu.RUnlock()
-
-	for index := range out {
-		out[index].Source = source(out[index].Name, out[index].Source)
+	out := slices.Collect(maps.Values(specs))
+	for i := range out {
+		out[i].Source = sources[out[i].Name]
 	}
 	slices.SortFunc(out, func(a, b Spec) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return out
-}
-
-func source(name string, value Source) Source {
-	if value.MVM != "" || value.Go != "" || value.Support != "" || value.Tengo != "" || value.Lua != "" || value.JS != "" || value.Python != "" {
-		return value
-	}
-	sourceMu.RLock()
-	value = sources[name]
-	sourceMu.RUnlock()
-	return value
 }
