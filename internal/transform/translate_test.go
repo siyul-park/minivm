@@ -2074,7 +2074,7 @@ blk0: ()
 				case op.Op == ssa.OpGuardShape:
 					got = append(got, fmt.Sprintf("guard map key %s elem %s", op.Shape.Key, op.Shape.Elem))
 					require.Equal(t, ssa.FormMap, op.Shape.Form)
-				case op.Reads()&ssa.EffectHeap != 0:
+				case op.Reads()&instr.Heap != 0:
 					got = append(got, op.Op.String())
 				}
 			}

@@ -371,7 +371,7 @@ func (e *emitter) loads() {
 	stores, uses := map[int]map[int][]int{}, map[ssa.Value][]site{}
 	for id, ops := range e.ops {
 		for at, operation := range ops {
-			if operation.Writes()&ssa.EffectLocal != 0 {
+			if operation.Writes()&instr.Local != 0 {
 				return
 			}
 			if operation.Op == ssa.OpStore && operation.Slot.Space == ssa.SpaceLocal {
@@ -725,7 +725,7 @@ func (e *emitter) free() []int {
 	for _, ops := range e.ops {
 		for _, operation := range ops {
 			switch {
-			case (operation.Reads()|operation.Writes())&ssa.EffectLocal != 0:
+			case (operation.Reads()|operation.Writes())&instr.Local != 0:
 				return nil
 			case operation.Op == ssa.OpStore && operation.Slot.Space == ssa.SpaceLocal,
 				operation.Op == ssa.OpLoad && operation.Slot.Space == ssa.SpaceLocal && e.uses[operation.Results[0]] > 0:
@@ -1342,7 +1342,7 @@ func (e *emitter) rooted(id int) map[int][]int {
 // tree does not enter a frame.
 func (e *emitter) tree(id, root int) int {
 	operation := e.ops[id][root]
-	if len(operation.Results) != 1 || operation.Writes()&ssa.EffectFrame != 0 {
+	if len(operation.Results) != 1 || operation.Writes()&instr.Frame != 0 {
 		return -1
 	}
 	start := root
@@ -1462,7 +1462,7 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 	// come, is duplicated rather than homed; a later use that is not next on
 	// the stack makes the walk fail and homes it. An operation that can trap
 	// or enter a frame keeps the stack its caller left, which a trap exposes.
-	if len(operation.Args) == 1 && len(operation.Results) == 0 && !operation.Traps() && operation.Writes()&ssa.EffectFrame == 0 && e.spare[operation.Args[0]] && e.used[operation.Args[0]] < e.uses[operation.Args[0]] {
+	if len(operation.Args) == 1 && len(operation.Results) == 0 && !operation.Traps() && operation.Writes()&instr.Frame == 0 && e.spare[operation.Args[0]] && e.used[operation.Args[0]] < e.uses[operation.Args[0]] {
 		e.write(instr.DUP)
 		e.stack = append(e.stack, operation.Args[0])
 	}

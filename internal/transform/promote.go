@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/graph"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
@@ -153,7 +154,7 @@ func (p *PromotePass) promotable(m *pass.Manager, function *ssa.Function, chain 
 			var held ssa.Value
 			switch operation.Op {
 			case ssa.OpExec:
-				if (operation.Reads()|operation.Writes())&ssa.EffectLocal != 0 {
+				if (operation.Reads()|operation.Writes())&instr.Local != 0 {
 					return nil
 				}
 				continue

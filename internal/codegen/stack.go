@@ -75,10 +75,7 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 		return !slices.Equal(o.owned(info.Pop), operations[0].owned(info.Pop))
 	})
 
-	at := -1
-	if len(operations) > 1 {
-		at = switched(operations)
-	}
+	at := switched(operations)
 	// An operand the handler releases or switches on is read once, into a
 	// variable; any other is read where the operation takes it.
 	args := make([]jen.Code, pops)

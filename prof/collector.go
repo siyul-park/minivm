@@ -180,9 +180,8 @@ func (c *Collector) merge(o *Collector) {
 }
 
 // grow ensures index fn and index ip within c.funcs[fn].ips are addressable,
-// growing each slice's capacity geometrically (doubling) while sizing its
-// length to exactly what's needed, so callers never scan padded trailing
-// zeros the way a length-doubling grow would leave behind.
+// with amortized growth of each slice's capacity while sizing its length to
+// exactly what's needed, so callers never scan padded trailing zeros.
 func (c *Collector) grow(fn, ip int) {
 	c.funcs = extend(c.funcs, fn+1)
 	c.funcs[fn].ips = extend(c.funcs[fn].ips, ip+1)
@@ -207,12 +206,7 @@ func extend[S ~[]E, E any](s S, need int) S {
 	if len(s) >= need {
 		return s
 	}
-	if cap(s) >= need {
-		return s[:need]
-	}
-	grown := make(S, need, max(need, 2*cap(s)))
-	copy(grown, s)
-	return grown
+	return append(s, make(S, need-len(s))...)
 }
 
 func opcodeLabel(op instr.Opcode) string {

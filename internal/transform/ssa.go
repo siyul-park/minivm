@@ -32,15 +32,7 @@ type pool struct {
 // module body.
 type change struct {
 	function      *types.Function
-	before, after original
-}
-
-// original is the code, locals, and source positions of a function before a
-// round trip.
-type original struct {
-	code      []byte
-	locals    []types.Type
-	positions []instr.Position
+	before, after emission
 }
 
 var _ pass.Pass[*program.Program] = (*SSAPass)(nil)
@@ -74,14 +66,14 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserved, e
 
 	var changes []change
 	root := prog.Module()
-	before := original{root.Code, root.Locals, root.Positions}
+	before := emission{root.Code, root.Locals, root.Positions}
 	changed, err := p.roundtrip(constants, 0, root)
 	if err != nil {
 		return pass.None, err
 	}
 	if changed {
 		prog.Code, prog.Locals, prog.Positions = root.Code, root.Locals, root.Positions
-		changes = append(changes, change{before: before, after: original{root.Code, root.Locals, root.Positions}})
+		changes = append(changes, change{before: before, after: emission{root.Code, root.Locals, root.Positions}})
 	}
 	seen := map[*types.Function]bool{}
 	for i, v := range prog.Constants {
@@ -90,13 +82,13 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserved, e
 			continue
 		}
 		seen[function] = true
-		before := original{function.Code, function.Locals, function.Positions}
+		before := emission{function.Code, function.Locals, function.Positions}
 		done, err := p.roundtrip(constants, i+1, function)
 		if err != nil {
 			return pass.None, err
 		}
 		if done {
-			changes = append(changes, change{function: function, before: before, after: original{function.Code, function.Locals, function.Positions}})
+			changes = append(changes, change{function: function, before: before, after: emission{function.Code, function.Locals, function.Positions}})
 		}
 	}
 
@@ -125,7 +117,7 @@ func (p *SSAPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserved, e
 }
 
 // use sets the code, locals, and positions of the changed function.
-func (c change) use(prog *program.Program, o original) {
+func (c change) use(prog *program.Program, o emission) {
 	if c.function == nil {
 		prog.Code, prog.Locals, prog.Positions = o.code, o.locals, o.positions
 		return
@@ -141,7 +133,7 @@ func newPool(prog *program.Program) *pool {
 		at:      map[types.Boxed]int{},
 	}
 	for i, v := range prog.Constants {
-		boxed, ok := box(v)
+		boxed, ok := types.BoxValue(v)
 		if !ok {
 			boxed = types.BoxRef(i + 1)
 			p.objects[i+1] = NewObject(v)
@@ -249,25 +241,4 @@ func expressible(function *types.Function) bool {
 		}
 	})
 	return ok
-}
-
-func box(v types.Value) (types.Boxed, bool) {
-	switch v := v.(type) {
-	case types.Boxed:
-		return v, v.Kind() != types.KindRef
-	case types.I1:
-		return types.BoxI1(bool(v)), true
-	case types.I8:
-		return types.BoxI8(int8(v)), true
-	case types.I32:
-		return types.BoxI32(int32(v)), true
-	case types.I64:
-		return types.BoxI64(int64(v)), types.IsBoxable(int64(v))
-	case types.F32:
-		return types.BoxF32(float32(v)), true
-	case types.F64:
-		return types.BoxF64(float64(v)), true
-	default:
-		return 0, false
-	}
 }

@@ -3,6 +3,7 @@ package transform
 import (
 	"maps"
 
+	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/pass"
 )
@@ -20,10 +21,10 @@ type ForwardPass struct {
 
 var _ pass.Pass[*ssa.Function] = (*ForwardPass)(nil)
 
-var effects = [...]ssa.Effect{
-	ssa.SpaceLocal:  ssa.EffectLocal,
-	ssa.SpaceGlobal: ssa.EffectGlobal,
-	ssa.SpaceUpval:  ssa.EffectUpval,
+var effects = [...]instr.Effect{
+	ssa.SpaceLocal:  instr.Local,
+	ssa.SpaceGlobal: instr.Global,
+	ssa.SpaceUpval:  instr.Upval,
 }
 
 // NewForwardPass returns the pass, which forwards stored references when refs

@@ -9,11 +9,6 @@ import (
 	"github.com/siyul-park/minivm/pass"
 )
 
-type position struct {
-	block int
-	index int
-}
-
 var (
 	// ErrForm reports malformed SSA structure.
 	ErrForm = errors.New("malformed function")
@@ -51,30 +46,30 @@ func Verify(m *pass.Manager, function *Function) error {
 			if err := operation(function, sites, o); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
-			if err := uses(sites, dominance, position{id, i}, o.Uses()); err != nil {
+			if err := uses(sites, dominance, Definition{id, i}, o.Uses()); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
 		}
 		if err := terminator(function, sites, block.Terminator); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
-		if err := uses(sites, dominance, position{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
+		if err := uses(sites, dominance, Definition{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
 	}
 	return nil
 }
 
-func define(function *Function) ([]position, error) {
-	sites := make([]position, function.Values())
+func define(function *Function) ([]Definition, error) {
+	sites := make([]Definition, function.Values())
 	for i := range sites {
-		sites[i] = position{-1, -1}
+		sites[i] = Definition{-1, -1}
 	}
-	claim := func(v Value, s position) error {
+	claim := func(v Value, s Definition) error {
 		if !v.valid(len(sites)) {
 			return fmt.Errorf("%w: v%d is not a value of this function", ErrDefine, v)
 		}
-		if sites[v].block >= 0 {
+		if sites[v].Block >= 0 {
 			return fmt.Errorf("%w: v%d is defined twice", ErrDefine, v)
 		}
 		sites[v] = s
@@ -82,21 +77,21 @@ func define(function *Function) ([]position, error) {
 	}
 	for id := range function.Len() {
 		block := function.Block(id)
-		for _, v := range block.Params {
-			if err := claim(v, position{id, -1}); err != nil {
+		for i, v := range block.Params {
+			if err := claim(v, Definition{id, ^i}); err != nil {
 				return nil, err
 			}
 		}
 		for i, o := range block.Operations {
 			for _, v := range o.Results {
-				if err := claim(v, position{id, i}); err != nil {
+				if err := claim(v, Definition{id, i}); err != nil {
 					return nil, err
 				}
 			}
 		}
 	}
 	for v := 1; v < len(sites); v++ {
-		if sites[v].block < 0 {
+		if sites[v].Block < 0 {
 			return nil, fmt.Errorf("%w: v%d is never defined", ErrDefine, v)
 		}
 	}
@@ -123,7 +118,7 @@ func params(function *Function, block int) error {
 	return nil
 }
 
-func operation(function *Function, sites []position, o Operation) error {
+func operation(function *Function, sites []Definition, o Operation) error {
 	if err := attributes(o); err != nil {
 		return err
 	}
@@ -493,7 +488,7 @@ func typed(function *Function, o Operation) error {
 	return nil
 }
 
-func terminator(function *Function, sites []position, t Terminator) error {
+func terminator(function *Function, sites []Definition, t Terminator) error {
 	args, edges := len(t.Args), len(t.Edges)
 	deopts := false
 	if t.Fallback && t.Term != TermExit {
@@ -541,7 +536,7 @@ func terminator(function *Function, sites []position, t Terminator) error {
 	return resume(function, sites, t.State, t.Term.String(), deopts)
 }
 
-func resume(function *Function, sites []position, v Value, name string, deopts bool) error {
+func resume(function *Function, sites []Definition, v Value, name string, deopts bool) error {
 	if !deopts {
 		if v != NoValue {
 			return fmt.Errorf("%w: %s cannot resume into v%d", ErrState, name, v)
@@ -552,7 +547,7 @@ func resume(function *Function, sites []position, v Value, name string, deopts b
 		return fmt.Errorf("%w: %s resumes into v%d", ErrState, name, v)
 	}
 	def := sites[v]
-	if def.index < 0 || function.Block(def.block).Operations[def.index].Op != OpState {
+	if def.Index < 0 || function.Block(def.Block).Operations[def.Index].Op != OpState {
 		return fmt.Errorf("%w: v%d is not a state", ErrState, v)
 	}
 	return nil
@@ -574,27 +569,27 @@ func canonical(function *Function, o Operation) error {
 	return nil
 }
 
-func constant(function *Function, sites []position, v Value) bool {
+func constant(function *Function, sites []Definition, v Value) bool {
 	if !v.valid(len(sites)) {
 		return false
 	}
 	def := sites[v]
-	return def.index >= 0 && function.Block(def.block).Operations[def.index].Op == OpConst
+	return def.Index >= 0 && function.Block(def.Block).Operations[def.Index].Op == OpConst
 }
 
-func uses(sites []position, dominance *graph.Dominance, at position, values []Value) error {
+func uses(sites []Definition, dominance *graph.Dominance, at Definition, values []Value) error {
 	for _, v := range values {
 		if !v.valid(len(sites)) {
 			return fmt.Errorf("%w: v%d is not a value of this function", ErrDefine, v)
 		}
 		def := sites[v]
-		if def.block == at.block {
-			if def.index >= at.index {
+		if def.Block == at.Block {
+			if def.Index >= at.Index {
 				return fmt.Errorf("%w: v%d", ErrDominate, v)
 			}
 			continue
 		}
-		if !dominance.Dominates(def.block, at.block) {
+		if !dominance.Dominates(def.Block, at.Block) {
 			return fmt.Errorf("%w: v%d", ErrDominate, v)
 		}
 	}

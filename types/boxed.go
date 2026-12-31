@@ -168,6 +168,29 @@ func Unbox(v Boxed) Value {
 	}
 }
 
+// BoxValue boxes a scalar value, the inverse of Unbox. It reports false for a
+// value that needs a heap cell: a wide i64, a reference, or any other value.
+func BoxValue(v Value) (Boxed, bool) {
+	switch v := v.(type) {
+	case Boxed:
+		return v, v.Kind() != KindRef
+	case I1:
+		return BoxI1(bool(v)), true
+	case I8:
+		return BoxI8(int8(v)), true
+	case I32:
+		return BoxI32(int32(v)), true
+	case I64:
+		return BoxI64(int64(v)), IsBoxable(int64(v))
+	case F32:
+		return BoxF32(float32(v)), true
+	case F64:
+		return BoxF64(float64(v)), true
+	default:
+		return 0, false
+	}
+}
+
 // I8 decodes an int8 value.
 func (v Boxed) I8() int8 {
 	return int8(v & VMask)

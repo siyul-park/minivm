@@ -131,10 +131,7 @@ func (f variant) key() jen.Code {
 func (f variant) handler(name string, operations []operation) jen.Code {
 	info := instr.TypeOf(f.op)
 	pops := len(info.Pop)
-	at := -1
-	if len(operations) > 1 {
-		at = switched(operations)
-	}
+	at := switched(operations)
 
 	var body []jen.Code
 	if pops > 0 || len(info.Push) > 0 {
