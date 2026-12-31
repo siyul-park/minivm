@@ -316,8 +316,8 @@ func (c *checker) structure() error {
 		if !instr.Valid(op) {
 			return c.fail(ip, op, instr.ErrUnknownOpcode)
 		}
-		width, ok := c.width(ip)
-		if !ok || ip+width > len(c.code) {
+		width := instr.Instruction(c.code[ip:]).Width()
+		if ip+width > len(c.code) {
 			return c.fail(ip, op, ErrTruncated)
 		}
 		if err := c.bounds(ip, op); err != nil {
@@ -514,7 +514,7 @@ func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err err
 		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
 			return false, nil, nil
 		}
-		width, _ := c.width(ip)
+		width := instr.Instruction(c.code[ip:]).Width()
 		ip += width
 	}
 	return false, nil, nil
@@ -849,23 +849,6 @@ func (c *checker) expect(st *stack, ip int, op instr.Opcode, want ...types.Type)
 		}
 	}
 	return nil
-}
-
-// width returns the bounds-checked byte length of the instruction at ip,
-// reporting ok=false when a variable-width count byte reaches past the code.
-func (c *checker) width(ip int) (int, bool) {
-	off := 1
-	for _, w := range instr.TypeOf(instr.Opcode(c.code[ip])).Widths {
-		if w > 0 {
-			off += w
-			continue
-		}
-		if ip+off >= len(c.code) {
-			return 0, false
-		}
-		off += 1 + int(c.code[ip+off])*(-w)
-	}
-	return off, true
 }
 
 func (c *checker) fail(ip int, op instr.Opcode, err error) error {

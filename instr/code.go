@@ -1,6 +1,7 @@
 package instr
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strings"
 )
@@ -50,7 +51,7 @@ func Format(code []byte) string {
 			sb.WriteString(":\n")
 		}
 		line := fmt.Sprintf("%04d:\t", ip)
-		if isBranch(inst.Opcode()) {
+		if branchStart(inst.Opcode(), 0) >= 0 {
 			line += formatBranch(inst, ip, labelAt) + "\n"
 		} else {
 			line += inst.String() + "\n"
@@ -75,20 +76,6 @@ func Unmarshal(code []byte) []Instruction {
 	return instrs
 }
 
-// Contains reports whether code contains an instruction with the given opcode.
-// Code must contain complete instructions.
-func Contains(code []byte, opcode Opcode) bool {
-	found := false
-	ForEach(code, func(_ int, inst Instruction) bool {
-		if inst.Opcode() == opcode {
-			found = true
-			return false
-		}
-		return true
-	})
-	return found
-}
-
 // ForEach visits each instruction in code, passing its byte offset and an
 // instruction slice that aliases only that instruction's bytes. It stops when
 // f returns false. Code must contain complete instructions.
@@ -101,6 +88,16 @@ func ForEach(code []byte, f func(ip int, inst Instruction) bool) {
 		}
 		ip += width
 	}
+}
+
+// ParseI16 reads a little-endian signed 16-bit value from code[offset:].
+func ParseI16(code []byte, offset int) int {
+	return int(int16(ParseU16(code, offset)))
+}
+
+// ParseU16 reads a little-endian unsigned 16-bit value from code[offset:].
+func ParseU16(code []byte, offset int) int {
+	return int(binary.LittleEndian.Uint16(code[offset:]))
 }
 
 // branchStart returns the index of the first branch operand of op, the rest

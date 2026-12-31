@@ -189,30 +189,6 @@ func TestUnmarshal(t *testing.T) {
 	require.Equal(t, insts, actual)
 }
 
-func TestContains(t *testing.T) {
-	code := instr.Marshal([]instr.Instruction{
-		instr.MustNew(instr.I32_CONST, 1),
-		instr.MustNew(instr.I32_CONST, 2),
-		instr.MustNew(instr.I32_ADD),
-	})
-
-	for _, tc := range []struct {
-		name   string
-		code   []byte
-		opcode instr.Opcode
-		want   bool
-	}{
-		{name: "first", code: code, opcode: instr.I32_CONST, want: true},
-		{name: "last", code: code, opcode: instr.I32_ADD, want: true},
-		{name: "absent", code: code, opcode: instr.I64_CONST},
-		{name: "empty", opcode: instr.I32_CONST},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, instr.Contains(tc.code, tc.opcode))
-		})
-	}
-}
-
 func TestForEach(t *testing.T) {
 	code := instr.Marshal([]instr.Instruction{
 		instr.MustNew(instr.I32_CONST, 1),
@@ -258,6 +234,21 @@ func TestForEach(t *testing.T) {
 			return false
 		})
 	})
+}
+
+func TestParseI16(t *testing.T) {
+	instruction := instr.MustNew(instr.BR, uint64(uint16(-9+1<<16)))
+	require.Equal(t, -9, instr.ParseI16(instruction, 1))
+
+	code := []byte{0x00, 0x80, 0xFF, 0x7F}
+	require.Equal(t, -32768, instr.ParseI16(code, 0))
+	require.Equal(t, 32767, instr.ParseI16(code, 2))
+}
+
+func TestParseU16(t *testing.T) {
+	code := []byte{0x34, 0x12, 0xFF, 0xFF}
+	require.Equal(t, 0x1234, instr.ParseU16(code, 0))
+	require.Equal(t, 0xFFFF, instr.ParseU16(code, 2))
 }
 
 func FuzzInstructionRoundTrip(f *testing.F) {

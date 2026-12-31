@@ -12,21 +12,6 @@ import (
 
 const parseLineLimit = 1 << 20
 
-func TestParseI16(t *testing.T) {
-	instruction := instr.MustNew(instr.BR, uint64(uint16(-9+1<<16)))
-	require.Equal(t, -9, instr.ParseI16(instruction, 1))
-
-	code := []byte{0x00, 0x80, 0xFF, 0x7F}
-	require.Equal(t, -32768, instr.ParseI16(code, 0))
-	require.Equal(t, 32767, instr.ParseI16(code, 2))
-}
-
-func TestParseU16(t *testing.T) {
-	code := []byte{0x34, 0x12, 0xFF, 0xFF}
-	require.Equal(t, 0x1234, instr.ParseU16(code, 0))
-	require.Equal(t, 0xFFFF, instr.ParseU16(code, 2))
-}
-
 func TestParseAll(t *testing.T) {
 	t.Run("multi-line basic", func(t *testing.T) {
 		got, err := instr.ParseAll(strings.NewReader("i32.const 1\ni32.const 2\ni32.add"))
@@ -102,9 +87,9 @@ func TestParseAll(t *testing.T) {
 
 	t.Run("invalid branch operand names its instruction operand", func(t *testing.T) {
 		_, err := instr.ParseAll(strings.NewReader("br_if @oops"))
-		require.EqualError(t, err, `line 1: br_if: operand 0: invalid branch operand "@oops"`)
+		require.EqualError(t, err, `line 1: br_if: absolute target "@oops" needs a branch operand at a known offset`)
 		_, err = instr.ParseAll(strings.NewReader("br_table 1 a @oops\na:"))
-		require.EqualError(t, err, `line 1: br_table: operand 2: invalid branch operand "@oops"`)
+		require.EqualError(t, err, `line 1: br_table: absolute target "@oops" needs a branch operand at a known offset`)
 	})
 
 	t.Run("br_if label", func(t *testing.T) {
