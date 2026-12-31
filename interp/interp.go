@@ -188,17 +188,6 @@ type option struct {
 	scheduler Scheduler
 }
 
-// copier copies the values of src that one root reaches into dst. seen maps a
-// copied address of src to the word dst holds for it, so a value shared or
-// cyclic in src is shared or cyclic in dst; made lists the addresses of src
-// that have a copy, in the order they are filled. The copier holds one
-// reference to each copy until it ends.
-type copier struct {
-	dst, src *Interpreter
-	seen     map[int]types.Boxed
-	made     []int
-}
-
 // overdraft names an Error allocated past the heap limit and its slot.
 type overdraft struct {
 	addr int
@@ -218,7 +207,7 @@ const grain = 16
 // spent: past any code, so the test the loop makes anyway finds it.
 const idle = 1 << 62
 
-// synthetic is the address of a frame enter runs its own code on. No function
+// synthetic is the address of a frame launch or nest runs its code on. No function
 // owns that code, so handler search, hooks, the profiler, call feedback, and
 // traces pass over the frame.
 const synthetic = -1
@@ -229,7 +218,7 @@ const minHints = 64
 // calls is the code of Invoke over operands already on the stack: one CALL,
 // one tick, under a prompt that takes every tag and owns no continuation until
 // a suspension reaches it (suspend). The callee frame's return pops the
-// prompt; a host callee's return leaves it for enter to pop. The CALL is built
+// prompt; a host callee's return leaves it for launch or nest to pop. The CALL is built
 // once with a throwaway stackCompiler at package initialization:
 // stackHandlers[instr.CALL] is set by its composite literal, the init that follows
 // fills only nil entries, and the handler reads nothing of the compiler.
@@ -1036,6 +1025,164 @@ func (i *Interpreter) resolve(val types.Value) (types.Value, int) {
 	return i.heap.At(boxed.Ref()), boxed.Ref()
 }
 
+// load fills an empty heap with the null slot and the constants, then takes
+// the constant region as the baseline. Mutable constants are copied so the
+// interpreter owns every object it mutates. Constants that do not fit the heap
+// limit are an error.
+func (i *Interpreter) load() (err error) {
+	defer guard(&err)
+	constants := i.snap.Constants
+	i.heap.Add(types.Null)
+
+	// Constants load into the heap through a queue, so nested values are
+	// allocated before the slot that holds them is filled.
+	queue := append([]types.Value(nil), constants...)
+	// A background compile reads the previous slice, so reloading builds a new one.
+	i.constants = make([]types.Boxed, len(constants))
+	i.pinned = 0
+	slots := make([]func(types.Boxed), len(queue))
+	for index := range queue {
+		slots[index] = func(value types.Boxed) {
+			i.constants[index] = value
+		}
+	}
+
+	// A map literal is filled once the counts are established, because the
+	// edges of an empty map are what Recount counts.
+	type literal struct {
+		m     *types.Map
+		words []types.Boxed
+	}
+	var literals []literal
+	dedup := make(map[string]types.Ref)
+	// An object reachable from several positions is copied once, so every
+	// position shares the interpreter-owned copy as the program shared the source.
+	copies := make(map[any]types.Boxed)
+	for head := 0; head < len(queue); head++ {
+		value := queue[head]
+		slot := slots[head]
+		key, keyed := types.Identity(value)
+		if keyed {
+			if shared, ok := copies[key]; ok {
+				slot(shared)
+				continue
+			}
+		}
+		var boxed types.Boxed
+		switch value := value.(type) {
+		case types.String:
+			ref, seen := dedup[string(value)]
+			if !seen {
+				ref = types.Ref(i.heap.Add(value))
+				dedup[string(value)] = ref
+			}
+			boxed = types.BoxRef(int(ref))
+		case *types.ArrayLiteral:
+			array := types.NewArray(&i.heap, value.Typ, len(value.Elems))
+			boxed = types.BoxRef(i.heap.Add(array))
+			for index, elem := range value.Elems {
+				queue = append(queue, elem)
+				slots = append(slots, func(value types.Boxed) {
+					array.SetIndex(index, value)
+				})
+			}
+		case *types.MapLiteral:
+			m := types.NewMap(&i.heap, value.Typ, len(value.Keys))
+			boxed = types.BoxRef(i.heap.Add(m))
+			words := make([]types.Boxed, 2*len(value.Keys))
+			literals = append(literals, literal{m, words})
+			for index, key := range value.Keys {
+				queue = append(queue, key)
+				slots = append(slots, func(value types.Boxed) {
+					words[2*index] = value
+				})
+				queue = append(queue, value.Values[index])
+				slots = append(slots, func(value types.Boxed) {
+					words[2*index+1] = value
+				})
+			}
+		case *types.StructLiteral:
+			structure := types.NewStruct(&i.heap, value.Typ)
+			boxed = types.BoxRef(i.heap.Add(structure))
+			for index, elem := range value.Fields {
+				queue = append(queue, elem)
+				slots = append(slots, func(value types.Boxed) {
+					structure.SetField(index, value)
+				})
+			}
+		default:
+			boxed = i.box(types.Clone(value))
+		}
+		if keyed {
+			copies[key] = boxed
+		}
+		slot(boxed)
+		if _, ok := value.(*types.Function); ok {
+			// The pool's own entries load before what they nest.
+			if head < len(constants) {
+				i.pinned = boxed.Ref() + 1
+			}
+		}
+	}
+
+	i.heap.Recount(i.constants)
+	// The load holds every word until each entry is stored: a repeated key may
+	// replace the only one that held a value a later entry names.
+	for _, l := range literals {
+		for _, word := range l.words {
+			i.heap.Retain(word)
+		}
+	}
+	for _, l := range literals {
+		for at := 0; at < len(l.words); at += 2 {
+			if !l.m.Accepts(l.words[at]) {
+				panic(ErrTypeMismatch)
+			}
+			l.m.Store(l.words[at], l.words[at+1])
+		}
+	}
+	for _, l := range literals {
+		for _, word := range l.words {
+			i.heap.Release(word)
+		}
+	}
+	return nil
+}
+
+// rewind puts the interpreter before the first instruction of the program, with
+// every global and local at its zero, whatever ran before.
+func (i *Interpreter) rewind() {
+	for idx, typ := range i.snap.Globals {
+		i.globals[idx] = types.Zero(typ.Kind())
+	}
+	for i.fp > 1 {
+		i.fp--
+		i.frames[i.fp] = frame{}
+	}
+	i.fp, i.fr = 1, &i.frames[0]
+	*i.fr = frame{fn: i.functions[0]}
+	i.sp = copy(i.stack, i.fr.fn.zeros)
+	i.prompts = i.prompts[:0]
+}
+
+// bind makes the record of fn, the function at addr.
+func (i *Interpreter) bind(addr int, fn *types.Function) {
+	if n := addr + 1 - len(i.functions); n > 0 {
+		i.functions = append(i.functions, make([]*function, n)...)
+	}
+	u := newFunction(addr, fn)
+	c := &stackCompiler{types: i.snap.Types, constants: i.constants}
+	c.compile(u)
+	i.functions[addr] = u
+	// A function without register code yet gets its native entries with it (translate).
+	if i.registers != nil && u.observe(len(c.edges) > 0) {
+		return
+	}
+	if i.jit != nil {
+		u.plant(i)
+	}
+}
+
 // root runs resumes, or throws when throw, over [args... cont] as the root
 // prompt. It refuses a cont that is not a live reference or names a
 // continuation without a type, and, leaving cont with the caller, one whose
@@ -1159,7 +1306,7 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 }
 
 // nest runs code over the operands pushed at base on a synthetic frame above
-// the running one and moves the values it leaves to results, as enter does.
+// the running one and moves the values it leaves to results, as launch does.
 // The floor keeps handler search, prompt search, and the dispatch recover
 // inside the call, so a fault comes back as err and the interpreter returns to
 // the state the host function saw.
@@ -1193,7 +1340,18 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	return n, err
 }
 
-// guarded runs the stack-code loop for bridgeCall until its stand-in frame's CALL
+// boundary is the record of the frame in slot fp that runs code, to which a host
+// call gives returns results.
+func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *function {
+	if i.roots == nil {
+		i.roots = make([]function, len(i.frames))
+	}
+	u := &i.roots[fp]
+	u.addr, u.returns, u.code = synthetic, returns, code
+	return u
+}
+
+// guarded runs the loop until the frame nest or bridgeCall stands on
 // completes, reporting a cancellation as err and any panic no handler above
 // the floor caught as fault.
 func (i *Interpreter) guarded() (fault any, err error) {
@@ -1264,13 +1422,6 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 	}
 }
 
-// execute runs register code from n until the running frame leaves it.
-func (i *Interpreter) execute(n *node) {
-	for n != nil {
-		n = n.run(n, i)
-	}
-}
-
 // complete ends the module code a Scheduler's root runs, which falls off its
 // end: its results are every value it left after its locals, as native module
 // completion defines them. Under the root prompt, more results than the
@@ -1281,6 +1432,13 @@ func (i *Interpreter) complete() {
 		panic(ErrStackOverflow)
 	}
 	i.retire(returns)
+}
+
+// execute runs register code from n until the running frame leaves it.
+func (i *Interpreter) execute(n *node) {
+	for n != nil {
+		n = n.run(n, i)
+	}
 }
 
 // refill grants the next share of work once left has run out: it ends a
@@ -1469,204 +1627,116 @@ func (i *Interpreter) spill(stack []types.Kind) {
 	i.claim(f)
 }
 
-// load fills an empty heap with the null slot and the constants, then takes
-// the constant region as the baseline. Mutable constants are copied so the
-// interpreter owns every object it mutates. Constants that do not fit the heap
-// limit are an error.
-func (i *Interpreter) load() (err error) {
-	defer guard(&err)
-	constants := i.snap.Constants
-	i.heap.Add(types.Null)
-
-	// Constants load into the heap through a queue, so nested values are
-	// allocated before the slot that holds them is filled.
-	queue := append([]types.Value(nil), constants...)
-	// A background compile reads the previous slice, so reloading builds a new one.
-	i.constants = make([]types.Boxed, len(constants))
-	i.pinned = 0
-	slots := make([]func(types.Boxed), len(queue))
-	for index := range queue {
-		slots[index] = func(value types.Boxed) {
-			i.constants[index] = value
-		}
-	}
-
-	// A map literal is filled once the counts are established, because the
-	// edges of an empty map are what Recount counts.
-	type literal struct {
-		m     *types.Map
-		words []types.Boxed
-	}
-	var literals []literal
-	dedup := make(map[string]types.Ref)
-	// An object reachable from several positions is copied once, so every
-	// position shares the interpreter-owned copy as the program shared the source.
-	copies := make(map[any]types.Boxed)
-	for head := 0; head < len(queue); head++ {
-		value := queue[head]
-		slot := slots[head]
-		key, keyed := types.Identity(value)
-		if keyed {
-			if shared, ok := copies[key]; ok {
-				slot(shared)
-				continue
-			}
-		}
-		var boxed types.Boxed
-		switch value := value.(type) {
-		case types.String:
-			ref, seen := dedup[string(value)]
-			if !seen {
-				ref = types.Ref(i.heap.Add(value))
-				dedup[string(value)] = ref
-			}
-			boxed = types.BoxRef(int(ref))
-		case *types.ArrayLiteral:
-			array := types.NewArray(&i.heap, value.Typ, len(value.Elems))
-			boxed = types.BoxRef(i.heap.Add(array))
-			for index, elem := range value.Elems {
-				queue = append(queue, elem)
-				slots = append(slots, func(value types.Boxed) {
-					array.SetIndex(index, value)
-				})
-			}
-		case *types.MapLiteral:
-			m := types.NewMap(&i.heap, value.Typ, len(value.Keys))
-			boxed = types.BoxRef(i.heap.Add(m))
-			words := make([]types.Boxed, 2*len(value.Keys))
-			literals = append(literals, literal{m, words})
-			for index, key := range value.Keys {
-				queue = append(queue, key)
-				slots = append(slots, func(value types.Boxed) {
-					words[2*index] = value
-				})
-				queue = append(queue, value.Values[index])
-				slots = append(slots, func(value types.Boxed) {
-					words[2*index+1] = value
-				})
-			}
-		case *types.StructLiteral:
-			structure := types.NewStruct(&i.heap, value.Typ)
-			boxed = types.BoxRef(i.heap.Add(structure))
-			for index, elem := range value.Fields {
-				queue = append(queue, elem)
-				slots = append(slots, func(value types.Boxed) {
-					structure.SetField(index, value)
-				})
-			}
-		default:
-			boxed = i.box(types.Clone(value))
-		}
-		if keyed {
-			copies[key] = boxed
-		}
-		slot(boxed)
-		if _, ok := value.(*types.Function); ok {
-			// The pool's own entries load before what they nest.
-			if head < len(constants) {
-				i.pinned = boxed.Ref() + 1
-			}
-		}
-	}
-
-	i.heap.Recount(i.constants)
-	// The load holds every word until each entry is stored: a repeated key may
-	// replace the only one that held a value a later entry names.
-	for _, l := range literals {
-		for _, word := range l.words {
-			i.heap.Retain(word)
-		}
-	}
-	for _, l := range literals {
-		for at := 0; at < len(l.words); at += 2 {
-			if !l.m.Accepts(l.words[at]) {
-				panic(ErrTypeMismatch)
-			}
-			l.m.Store(l.words[at], l.words[at+1])
-		}
-	}
-	for _, l := range literals {
-		for _, word := range l.words {
-			i.heap.Release(word)
-		}
-	}
-	return nil
-}
-
-// rewind puts the interpreter before the first instruction of the program, with
-// every global and local at its zero, whatever ran before.
-func (i *Interpreter) rewind() {
-	for idx, typ := range i.snap.Globals {
-		i.globals[idx] = types.Zero(typ.Kind())
-	}
-	for i.fp > 1 {
-		i.fp--
-		i.frames[i.fp] = frame{}
-	}
-	i.fp, i.fr = 1, &i.frames[0]
-	*i.fr = frame{fn: i.functions[0]}
-	i.sp = copy(i.stack, i.fr.fn.zeros)
-	i.prompts = i.prompts[:0]
-}
-
-// bind makes the record of fn, the function at addr.
-func (i *Interpreter) bind(addr int, fn *types.Function) {
-	if n := addr + 1 - len(i.functions); n > 0 {
-		i.functions = append(i.functions, make([]*function, n)...)
-	}
-	u := newFunction(addr, fn)
-	c := &stackCompiler{types: i.snap.Types, constants: i.constants}
-	c.compile(u)
-	i.functions[addr] = u
-	// A function without register code yet gets its native entries with it (translate).
-	if i.registers != nil && u.observe(len(c.edges) > 0) {
+// invoke calls the host function fn on the params below the callee on top. A
+// tail call then retires the frame.
+func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
+	if i.ended() {
+		i.spend(0)
 		return
 	}
-	if i.jit != nil {
-		u.plant(i)
+	params, returns := len(fn.Typ.Params), len(fn.Typ.Returns)
+	if i.depth() < params+1 {
+		panic(ErrStackUnderflow)
+	}
+	room := max(returns, i.breadth)
+	top := i.sp
+	if top+room > len(i.stack) {
+		panic(ErrStackOverflow)
+	}
+	args := i.stack[top-params-1 : top-1]
+	results := i.stack[top : top+room]
+	clear(results)
+	i.sp = top + room
+	i.hosts++
+	n, tag, err := fn.Fn(i, args, results)
+	i.hosts--
+	i.hosted()
+	base := top - params - 1
+	if n != returns || tag != nil || err != nil {
+		i.pause(fn, tag, n, err, base, top, tail)
+		return
+	}
+	i.drop(args)
+	callee := i.stack[top-1]
+	i.stack[top-1] = types.BoxedNull
+	i.heap.Release(callee)
+	copy(i.stack[base:], results)
+	i.sp = base + returns
+	i.fr.ip++
+	if tail && i.fp > 1 {
+		i.retire(i.fr.fn.returns)
 	}
 }
 
-// boundary is the record of the frame in slot fp that runs code, to which a host
-// call gives returns results.
-func (i *Interpreter) boundary(fp int, code []func(*Interpreter), returns int) *function {
-	if i.roots == nil {
-		i.roots = make([]function, len(i.frames))
+// retire finishes the current frame exactly as stack-code RETURN does: results
+// at bp, sp, frame pop, and the frame's release of its callee ref. Generated
+// RETURN and native's own OSR return path share it so the two never diverge.
+func (i *Interpreter) retire(returns int) {
+	f := i.fr
+	if i.depth() < returns {
+		panic(ErrStackUnderflow)
 	}
-	u := &i.roots[fp]
-	u.addr, u.returns, u.code = synthetic, returns, code
-	return u
+	// drop, spelled out: calling it costs a call in stack code 4 %.
+	words := i.stack[f.bp : i.sp-returns]
+	for k, w := range words {
+		if w.IsRef() && w != types.BoxedNull {
+			words[k] = types.BoxedNull
+			i.heap.Dec(w.Ref())
+		}
+	}
+	switch returns {
+	case 0:
+	case 1:
+		i.stack[f.bp] = i.stack[i.sp-1]
+	default:
+		copy(i.stack[f.bp:f.bp+returns], i.stack[i.sp-returns:i.sp])
+	}
+	i.leave(f, f.bp+returns)
 }
 
-// releaseThree releases the references of a, b and c as releaseTwo does.
-func (i *Interpreter) releaseThree(a, b, c types.Boxed) {
-	defer i.heap.Release(c)
-	defer i.heap.Release(b)
-	i.heap.Release(a)
+// leave pops f once its results already sit at f.bp..sp and the rest of its
+// operand stack is accounted for, releasing the frame's own callee ref.
+// retire calls it after its copy; native's OSR return path, whose compiled
+// RETURN already writes results at f.bp itself, needs no copy and calls it
+// directly.
+func (i *Interpreter) leave(f *frame, sp int) {
+	i.sp = sp
+	if f.release {
+		i.heap.Dec(f.ref)
+	}
+	f.fn = nil
+	i.fp--
+	i.fr = &i.frames[i.fp-1]
+	if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
+		i.finish()
+	}
 }
 
-// releaseTwo releases the references of a and then b, b also when a's Close
-// panics.
-func (i *Interpreter) releaseTwo(a, b types.Boxed) {
-	defer i.heap.Release(b)
-	i.heap.Release(a)
-}
-
-// yield replaces the n operands on top of the stack with a reference to addr,
-// then releases each: a Close that panics finds the result in place.
-func (i *Interpreter) yield(n, addr int) {
-	base := i.sp - n
-	rest := i.stack[base:i.sp]
-	var first types.Boxed
-	if n > 0 {
-		first, rest = rest[0], rest[1:]
+// pause ends the call of fn at a CALL whose Fn returned anything but its
+// returns, the one cold exit of the generated call: it raises err at the CALL;
+// with k values written to the results at top and tag, it suspends with tag
+// when the values are tag's params and tag returns fn's returns, which a
+// resume delivers as the call's own; and otherwise it releases them and raises
+// ErrTypeMismatch at the CALL, as a wrong count ends a continuation body. base is where the call's arguments and callee start. A
+// tail call's frame leaves as its return would once the suspension cannot
+// fail (suspend), so that the resume delivers to its caller, past that
+// caller's CALL; a frame that is a root's leaves its prompt nothing to resume
+// but the delivered values.
+func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, base, top int, tail bool) {
+	if err != nil {
+		i.sp = top
+		panic(err)
 	}
-	i.stack[base] = types.BoxRef(addr)
-	i.sp = base + 1
-	i.heap.Release(first)
-	for _, w := range rest {
-		i.heap.Release(w)
+	room := i.sp - top
+	if tag == nil || k != len(tag.Type.Params) || k > room || !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
+		i.drop(reported(i.stack[top:i.sp], k))
+		i.sp = top
+		panic(ErrTypeMismatch)
 	}
+	i.drop(i.stack[base:top])
+	copy(i.stack[base:], i.stack[top:top+k])
+	i.sp = base + k
+	i.suspend(tag, 1, tail)
 }
 
 // resume runs the continuation on top of the operand stack, [args... cont] or
@@ -1732,6 +1802,12 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	default:
 		i.restore(c, cl, addr, base, n, width, throw)
 	}
+}
+
+// ended reports whether host code cancelled the run before a host call, which
+// then does not happen.
+func (i *Interpreter) ended() bool {
+	return i.left <= 0 && i.cancelled()
 }
 
 // step runs the built-in walker c, whose handle addr is on top of the stack,
@@ -1890,125 +1966,6 @@ func (i *Interpreter) restore(c *Continuation, cl *clause, addr, base, n, width 
 	}
 }
 
-// splice puts the image of the suspended c back at base under a prompt of cl,
-// which holds the handle at addr. It reports whether a register frame does not
-// fit on the stack there.
-func (i *Interpreter) splice(c *Continuation, cl *clause, addr, base int) bool {
-	copy(i.stack[base:], c.stack)
-	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
-	for _, p := range c.prompts {
-		p.fp += i.fp
-		p.sp += base
-		i.prompts = append(i.prompts, p)
-	}
-	count := len(c.frames)
-	copy(i.frames[i.fp:], c.frames)
-	short := false
-	for idx := range count {
-		f := &i.frames[i.fp+idx]
-		f.bp += base
-		short = short || f.phase != stacked && f.bp+f.fn.size > len(i.stack)
-	}
-	// The image is spent. Native code may write the next one over its frames,
-	// which states no phase: that one is a stack image.
-	for idx := range c.frames {
-		c.frames[idx].phase = stacked
-	}
-	i.fp += count
-	return short
-}
-
-// invoke calls the host function fn on the params below the callee on top. A
-// tail call then retires the frame.
-func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
-	if i.ended() {
-		i.spend(0)
-		return
-	}
-	params, returns := len(fn.Typ.Params), len(fn.Typ.Returns)
-	if i.depth() < params+1 {
-		panic(ErrStackUnderflow)
-	}
-	room := max(returns, i.breadth)
-	top := i.sp
-	if top+room > len(i.stack) {
-		panic(ErrStackOverflow)
-	}
-	args := i.stack[top-params-1 : top-1]
-	results := i.stack[top : top+room]
-	clear(results)
-	i.sp = top + room
-	i.hosts++
-	n, tag, err := fn.Fn(i, args, results)
-	i.hosts--
-	i.hosted()
-	base := top - params - 1
-	if n != returns || tag != nil || err != nil {
-		i.pause(fn, tag, n, err, base, top, tail)
-		return
-	}
-	i.drop(args)
-	callee := i.stack[top-1]
-	i.stack[top-1] = types.BoxedNull
-	i.heap.Release(callee)
-	copy(i.stack[base:], results)
-	i.sp = base + returns
-	i.fr.ip++
-	if tail && i.fp > 1 {
-		i.retire(i.fr.fn.returns)
-	}
-}
-
-// retire finishes the current frame exactly as stack-code RETURN does: results
-// at bp, sp, frame pop, and the frame's release of its callee ref. Generated
-// RETURN and native's own OSR return path share it so the two never diverge.
-func (i *Interpreter) retire(returns int) {
-	f := i.fr
-	if i.depth() < returns {
-		panic(ErrStackUnderflow)
-	}
-	// drop, spelled out: calling it costs a call in stack code 4 %.
-	words := i.stack[f.bp : i.sp-returns]
-	for k, w := range words {
-		if w.IsRef() && w != types.BoxedNull {
-			words[k] = types.BoxedNull
-			i.heap.Dec(w.Ref())
-		}
-	}
-	switch returns {
-	case 0:
-	case 1:
-		i.stack[f.bp] = i.stack[i.sp-1]
-	default:
-		copy(i.stack[f.bp:f.bp+returns], i.stack[i.sp-returns:i.sp])
-	}
-	i.leave(f, f.bp+returns)
-}
-
-// leave pops f once its results already sit at f.bp..sp and the rest of its
-// operand stack is accounted for, releasing the frame's own callee ref.
-// retire calls it after its copy; native's OSR return path, whose compiled
-// RETURN already writes results at f.bp itself, needs no copy and calls it
-// directly.
-func (i *Interpreter) leave(f *frame, sp int) {
-	i.sp = sp
-	if f.release {
-		i.heap.Dec(f.ref)
-	}
-	f.fn = nil
-	i.fp--
-	i.fr = &i.frames[i.fp-1]
-	if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
-		i.finish()
-	}
-}
-
-// ended reports whether host code cancelled the run before a host call, which
-// then does not happen.
-func (i *Interpreter) ended() bool {
-	return i.left <= 0 && i.cancelled()
-}
-
 // call runs the Fn of c, whose prompt is the innermost and above every frame,
 // over the n values at the prompt's sp, with the resumer at its RESUME of
 // width. Fn's results sit above the values, max(c's returns, breadth) of them
@@ -2056,31 +2013,32 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 	i.fr.ip += width
 }
 
-// pause ends the call of fn at a CALL whose Fn returned anything but its
-// returns, the one cold exit of the generated call: it raises err at the CALL;
-// with k values written to the results at top and tag, it suspends with tag
-// when the values are tag's params and tag returns fn's returns, which a
-// resume delivers as the call's own; and otherwise it releases them and raises
-// ErrTypeMismatch at the CALL, as a wrong count ends a continuation body. base is where the call's arguments and callee start. A
-// tail call's frame leaves as its return would once the suspension cannot
-// fail (suspend), so that the resume delivers to its caller, past that
-// caller's CALL; a frame that is a root's leaves its prompt nothing to resume
-// but the delivered values.
-func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, base, top int, tail bool) {
-	if err != nil {
-		i.sp = top
-		panic(err)
+// splice puts the image of the suspended c back at base under a prompt of cl,
+// which holds the handle at addr. It reports whether a register frame does not
+// fit on the stack there.
+func (i *Interpreter) splice(c *Continuation, cl *clause, addr, base int) bool {
+	copy(i.stack[base:], c.stack)
+	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
+	for _, p := range c.prompts {
+		p.fp += i.fp
+		p.sp += base
+		i.prompts = append(i.prompts, p)
 	}
-	room := i.sp - top
-	if tag == nil || k != len(tag.Type.Params) || k > room || !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
-		i.drop(reported(i.stack[top:i.sp], k))
-		i.sp = top
-		panic(ErrTypeMismatch)
+	count := len(c.frames)
+	copy(i.frames[i.fp:], c.frames)
+	short := false
+	for idx := range count {
+		f := &i.frames[i.fp+idx]
+		f.bp += base
+		short = short || f.phase != stacked && f.bp+f.fn.size > len(i.stack)
 	}
-	i.drop(i.stack[base:top])
-	copy(i.stack[base:], i.stack[top:top+k])
-	i.sp = base + k
-	i.suspend(tag, 1, tail)
+	// The image is spent. Native code may write the next one over its frames,
+	// which states no phase: that one is a stack image.
+	for idx := range c.frames {
+		c.frames[idx].phase = stacked
+	}
+	i.fp += count
+	return short
 }
 
 // suspend suspends with tag the running frame at an instruction of width, its
@@ -2183,17 +2141,6 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	i.stack[i.sp] = types.BoxRef(ref)
 	i.sp++
 	i.deliver(p.clause, tag)
-}
-
-// drop releases the references of words. Each word goes before its count, so a
-// Close that panics leaves none without one.
-func (i *Interpreter) drop(words []types.Boxed) {
-	for k, w := range words {
-		if w.IsRef() && w != types.BoxedNull {
-			words[k] = types.BoxedNull
-			i.heap.Dec(w.Ref())
-		}
-	}
 }
 
 // depth is the number of operands of the running frame: what lies below is its
@@ -2422,26 +2369,6 @@ func (i *Interpreter) claim(f *frame) {
 	f.kept, f.phase = 0, stacked
 }
 
-// wrap allocates a heap Error wrapping a Go failure so a recovered trap or
-// host error becomes a catchable guest value while staying errors.Is/As aware.
-// The Error may pass the heap limit, so that exhaustion reaches its handler,
-// unless an earlier Error that passed it is still in use. It panics when the
-// Error finds no room.
-func (i *Interpreter) wrap(err error) types.Boxed {
-	value := types.WrapError(ErrorCode(err), err)
-	limit := i.heap.Limit()
-	lifted := limit > 0 && !i.holds(i.overdraft.addr, i.overdraft.err)
-	if lifted {
-		i.heap.SetLimit(0)
-		defer i.heap.SetLimit(limit)
-	}
-	addr := i.heap.Add(value)
-	if lifted && i.heap.Live() > limit {
-		i.overdraft = overdraft{addr: addr, err: value}
-	}
-	return types.BoxRef(addr)
-}
-
 // land unwinds to the handler frame, discarding the frames and operand values
 // above the protected region's entry depth, then delivers exc as the sole
 // operand and resumes at the catch IP. exc keeps the single reference it already
@@ -2520,6 +2447,26 @@ func (i *Interpreter) finish() {
 		i.heap.At(cont).(*Continuation).consume(&i.heap)
 		i.heap.Dec(cont)
 	}
+}
+
+// wrap allocates a heap Error wrapping a Go failure so a recovered trap or
+// host error becomes a catchable guest value while staying errors.Is/As aware.
+// The Error may pass the heap limit, so that exhaustion reaches its handler,
+// unless an earlier Error that passed it is still in use. It panics when the
+// Error finds no room.
+func (i *Interpreter) wrap(err error) types.Boxed {
+	value := types.WrapError(ErrorCode(err), err)
+	limit := i.heap.Limit()
+	lifted := limit > 0 && !i.holds(i.overdraft.addr, i.overdraft.err)
+	if lifted {
+		i.heap.SetLimit(0)
+		defer i.heap.SetLimit(limit)
+	}
+	addr := i.heap.Add(value)
+	if lifted && i.heap.Live() > limit {
+		i.overdraft = overdraft{addr: addr, err: value}
+	}
+	return types.BoxRef(addr)
 }
 
 func (i *Interpreter) fault(r any) (err error) {
@@ -2685,6 +2632,64 @@ func (i *Interpreter) raw(w types.Boxed, kind types.Kind) (types.Boxed, bool) {
 	}
 }
 
+// yield replaces the n operands on top of the stack with a reference to addr,
+// then releases each: a Close that panics finds the result in place.
+func (i *Interpreter) yield(n, addr int) {
+	base := i.sp - n
+	rest := i.stack[base:i.sp]
+	var first types.Boxed
+	if n > 0 {
+		first, rest = rest[0], rest[1:]
+	}
+	i.stack[base] = types.BoxRef(addr)
+	i.sp = base + 1
+	i.heap.Release(first)
+	i.drop(rest)
+}
+
+// releaseTwo releases the references of a and then b, b also when a's Close
+// panics.
+func (i *Interpreter) releaseTwo(a, b types.Boxed) {
+	defer i.heap.Release(b)
+	i.heap.Release(a)
+}
+
+// releaseThree releases the references of a, b and c as releaseTwo does.
+func (i *Interpreter) releaseThree(a, b, c types.Boxed) {
+	defer i.heap.Release(c)
+	defer i.heap.Release(b)
+	i.heap.Release(a)
+}
+
+// drop releases the references of words. Each word goes before its count, so a
+// Close that panics leaves none without one.
+func (i *Interpreter) drop(words []types.Boxed) {
+	for k, w := range words {
+		if w.IsRef() && w != types.BoxedNull {
+			words[k] = types.BoxedNull
+			i.heap.Dec(w.Ref())
+		}
+	}
+}
+
+// owner returns the slot that already holds val, or -1 when val is unowned.
+// Only a pointer value can be aliased into two slots; every other kind is
+// copied into its slot, so unowned is the answer for them by construction.
+//
+// owners only hints at the answer. The heap is the authority, so a hint left
+// behind by a freed or overwritten slot is discarded here instead of being
+// tracked on the interpreter's allocation path.
+func (i *Interpreter) owner(val types.Value) int {
+	if !aliasable(val) {
+		return -1
+	}
+	addr, ok := i.owners[val]
+	if !ok || !i.holds(addr, val) {
+		return -1
+	}
+	return addr
+}
+
 // foreign reports whether val is a container of another heap.
 func (i *Interpreter) foreign(val types.Value) bool {
 	c, ok := val.(interface{ Heap() *types.Heap })
@@ -2705,6 +2710,12 @@ func (i *Interpreter) own(addr int, val types.Value) {
 		maps.DeleteFunc(i.owners, func(val types.Value, addr int) bool { return !i.holds(addr, val) })
 	}
 	i.owners[val] = addr
+}
+
+// holds reports whether addr still stores val. The heap decides ownership, so
+// every hint is confirmed against it before it is trusted or kept.
+func (i *Interpreter) holds(addr int, val types.Value) bool {
+	return i.heap.Alive(addr) && i.heap.At(addr) == val
 }
 
 func (i *Interpreter) finalize(addr int, v types.Value) {
@@ -2751,138 +2762,6 @@ func (i *Interpreter) cancelled() bool {
 	}
 }
 
-// fill copies what the container at addr of src holds into its copy.
-func (c *copier) fill(addr int) {
-	h := &c.dst.heap
-	d := h.At(c.seen[addr].Ref())
-	switch v := c.src.heap.At(addr).(type) {
-	case *types.Array:
-		a := d.(*types.Array)
-		for k := range v.Len() {
-			a.SetIndex(k, c.word(v.Index(k)))
-		}
-	case *types.Struct:
-		s := d.(*types.Struct)
-		for k, f := range v.Typ.Fields {
-			if f.Kind == types.KindRef {
-				s.SetField(k, c.word(types.Boxed(v.Raw(k))))
-			} else {
-				s.SetRaw(k, v.Raw(k))
-			}
-		}
-	case *types.Map:
-		m := d.(*types.Map)
-		v.Range(func(key, value types.Boxed) bool {
-			m.Store(c.word(key), c.word(value))
-			return true
-		})
-	case *types.Closure:
-		cl := d.(*types.Closure)
-		fn := c.word(types.BoxRef(int(v.Fn)))
-		h.Retain(fn)
-		cl.Fn = types.Ref(fn.Ref())
-		for k, u := range v.Upvals {
-			u = c.word(u)
-			h.Retain(u)
-			cl.Upvals[k] = u
-		}
-	}
-}
-
-// word returns the word dst holds for w, a word of src: a scalar and null
-// are the same word, a reference is one to the copy, lent: the copier holds one
-// to each until the copy ends.
-func (c *copier) word(w types.Boxed) types.Boxed {
-	if w.Kind() != types.KindRef || w.Ref() == 0 {
-		return w
-	}
-	addr := w.Ref()
-	if d, ok := c.seen[addr]; ok {
-		return d
-	}
-	if !c.src.heap.Alive(addr) {
-		panic(ErrSegmentationFault)
-	}
-	h := &c.dst.heap
-	var d int
-	switch v := c.src.heap.At(addr).(type) {
-	case types.String, types.I64, types.TypedArray[bool], types.TypedArray[int8], types.TypedArray[int32], types.TypedArray[int64], types.TypedArray[float32], types.TypedArray[float64]:
-		d = h.Add(types.Clone(v))
-	case *types.Array:
-		d = h.Add(types.NewArray(h, v.Typ, v.Len()))
-	case *types.Struct:
-		d = h.Add(types.NewStruct(h, v.Typ))
-	case *types.Map:
-		d = h.Add(types.NewMap(h, v.Typ, v.Len()))
-	case *types.Closure:
-		d = h.Add(types.NewClosure(h, v.Typ, 0, make([]types.Boxed, len(v.Upvals))...))
-	case *Continuation:
-		d = c.cont(v)
-	case *types.Error, *HostArray, *HostStruct, *HostMap, types.Traceable, io.Closer:
-		panic(ErrTypeMismatch)
-	default:
-		// An immutable or opaque value is shared as the same Go value: the
-		// slot of dst that holds it, such as the constant of a function, else
-		// a new slot over it.
-		if aliasable(v) && h.Alive(addr) && h.At(addr) == v {
-			h.Inc(addr, 1)
-			d = addr
-		} else if owner := c.dst.owner(v); owner >= 0 {
-			h.Inc(owner, 1)
-			d = owner
-		} else {
-			var err error
-			if d, err = c.dst.Alloc(v); err != nil {
-				panic(err)
-			}
-		}
-	}
-	out := types.BoxRef(d)
-	c.seen[addr] = out
-	c.made = append(c.made, addr)
-	return out
-}
-
-// cont returns dst's address of a fresh continuation over a copy of v's
-// callee. A continuation that has run, a walker, and a host body are not
-// copied.
-func (c *copier) cont(v *Continuation) int {
-	if v.state != fresh || v.held == 0 || v.cursor != nil {
-		panic(ErrTypeMismatch)
-	}
-	return c.dst.heap.Add(over(c.dst, c.word(types.BoxRef(v.held))))
-}
-
-// owner returns the slot that already holds val, or -1 when val is unowned.
-// Only a pointer value can be aliased into two slots; every other kind is
-// copied into its slot, so unowned is the answer for them by construction.
-//
-// owners only hints at the answer. The heap is the authority, so a hint left
-// behind by a freed or overwritten slot is discarded here instead of being
-// tracked on the interpreter's allocation path.
-func (i *Interpreter) owner(val types.Value) int {
-	if !aliasable(val) {
-		return -1
-	}
-	addr, ok := i.owners[val]
-	if !ok || !i.holds(addr, val) {
-		return -1
-	}
-	return addr
-}
-
-// holds reports whether addr still stores val. The heap decides ownership, so
-// every hint is confirmed against it before it is trusted or kept.
-func (i *Interpreter) holds(addr int, val types.Value) bool {
-	return i.heap.Alive(addr) && i.heap.At(addr) == val
-}
-
-// reported is the part of results that a host body's count n names. A word past
-// it was never handed over, so no reference of it is the VM's to release.
-func reported(results []types.Boxed, n int) []types.Boxed {
-	return results[:min(max(n, 0), len(results))]
-}
-
 // signature is the type of v as a function, nil when it is none.
 func signature(v types.Value) *types.FunctionType {
 	switch fn := v.(type) {
@@ -2918,6 +2797,24 @@ func cause(r any) error {
 	}
 }
 
+// deref is the T val references, keeping val's reference.
+func deref[T types.Value](i *Interpreter, val types.Boxed) T {
+	if val.Kind() != types.KindRef {
+		panic(ErrTypeMismatch)
+	}
+	v, ok := i.heap.At(val.Ref()).(T)
+	if !ok {
+		panic(ErrTypeMismatch)
+	}
+	return v
+}
+
+// reported is the part of results that a host body's count n names. A word past
+// it was never handed over, so no reference of it is the VM's to release.
+func reported(results []types.Boxed, n int) []types.Boxed {
+	return results[:min(max(n, 0), len(results))]
+}
+
 // aliasable reports whether val is a pointer, the only shape two slots can
 // share. A pointer is stored directly in the interface word and is comparable,
 // so the interface itself keys the index.
@@ -2946,16 +2843,4 @@ func detach(val types.Value) types.Value {
 		return v
 	}
 	return val
-}
-
-// deref is the T val references, keeping val's reference.
-func deref[T types.Value](i *Interpreter, val types.Boxed) T {
-	if val.Kind() != types.KindRef {
-		panic(ErrTypeMismatch)
-	}
-	v, ok := i.heap.At(val.Ref()).(T)
-	if !ok {
-		panic(ErrTypeMismatch)
-	}
-	return v
 }

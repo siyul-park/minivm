@@ -272,9 +272,7 @@ func (n *node) skip(i *Interpreter, results ...types.Boxed) *node {
 	f.ip = int(n.ip) + int(n.width)
 	copy(i.stack[base:], results)
 	i.sp = base + len(results)
-	for _, w := range held {
-		i.heap.Release(w)
-	}
+	i.drop(held)
 	return nil
 }
 

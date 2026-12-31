@@ -403,9 +403,7 @@ func (e *engine) enter(i *Interpreter, s *nativeEntry, code *jit.Code) bool {
 			return true
 		}
 	}
-	for _, v := range owned {
-		i.heap.Release(v)
-	}
+	i.drop(owned)
 	e.leaveOSR(i, code)
 	return true
 }
@@ -1213,9 +1211,7 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 		return nil, true
 	}
 
-	for _, v := range kept {
-		i.heap.Release(v)
-	}
+	i.drop(kept)
 
 	ip, live := i.frames[at].ip, [...]int{i.fp, i.sp}
 	inner := i.fr
@@ -1321,9 +1317,7 @@ func (e *engine) replay(i *Interpreter, exit *jit.Exit, ref int) {
 // effect and does not run again.
 func (e *engine) skip(i *Interpreter, exit *jit.Exit, results []types.Boxed) {
 	i.sp -= exit.Pops
-	for _, v := range i.stack[i.sp : i.sp+exit.Pops] {
-		i.heap.Release(v)
-	}
+	i.drop(i.stack[i.sp : i.sp+exit.Pops])
 	i.sp += copy(i.stack[i.sp:], results)
 	i.fr.ip = exit.Frame.IP + instr.Instruction(i.fr.fn.Code[exit.Frame.IP:]).Width()
 }
@@ -1521,7 +1515,7 @@ func base[T any](s []T) uintptr {
 
 // newModule builds the program data compile.Unit reads: the interpreter's
 // own loaded constants and their real heap addresses, never the live heap
-// (L11), so it is built once per program.
+// (L11). The register compiler and the JIT each build one, once.
 func newModule(i *Interpreter) transform.Module {
 	objects := transform.Objects{}
 	for _, c := range i.constants {
