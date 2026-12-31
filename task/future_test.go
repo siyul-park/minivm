@@ -41,6 +41,24 @@ func TestAwait(t *testing.T) {
 		require.Equal(t, types.I32(7), got)
 	})
 
+	t.Run("keeps the value of a done future whose awaiter held the last reference", func(t *testing.T) {
+		producer := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.RETURN)
+		})
+		root := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild)
+			sleep(b, 0)
+			b.Emit(instr.SUSPEND, tAwait)
+			// A new error would take a cell the await had freed.
+			b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 9).Emit(instr.ERROR_NEW).Emit(instr.DROP)
+			b.Emit(instr.ERROR_CODE).Emit(instr.RETURN)
+		})
+
+		got, _, err := play(t, context.Background(), nil, root, producer)
+		require.NoError(t, err)
+		require.Equal(t, types.I32(7), got)
+	})
+
 	t.Run("rethrows a failed task's error", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			spawn(b, cChild)
