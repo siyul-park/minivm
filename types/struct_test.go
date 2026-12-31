@@ -234,17 +234,6 @@ func TestStruct_SetRaw(t *testing.T) {
 	})
 }
 
-func TestStructType_FieldByName(t *testing.T) {
-	typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("foo")))
-
-	field, ok := typ.FieldByName("foo")
-	require.True(t, ok)
-	require.Equal(t, types.TypeI32(), field.Type)
-
-	_, ok = typ.FieldByName("missing")
-	require.False(t, ok)
-}
-
 func TestStructType_FieldIndex(t *testing.T) {
 	typ := types.NewStructType(types.NewStructField(types.TypeI32(), types.WithName("foo")))
 

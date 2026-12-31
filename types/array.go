@@ -236,7 +236,7 @@ func (a TypedArray[T]) Clone() TypedArray[T] {
 }
 
 func (a TypedArray[T]) String() string {
-	return formatSlice(a.Type(), len(a), func(i int) string { return formatElem(a[i]) })
+	return formatSlice(a.Type(), len(a), func(i int) string { return fmt.Sprint(a[i]) })
 }
 
 func (a *Array) Kind() Kind {
@@ -313,21 +313,6 @@ func (a *Array) clone() Value {
 // the array's length rather than its backing storage.
 func (a *Array) window(from, n int) []Boxed {
 	return a.elems[:a.Len():a.Len()][from : from+n]
-}
-
-func formatElem[T Scalar](v T) string {
-	switch x := any(v).(type) {
-	case bool:
-		return I1(x).String()
-	case int8:
-		return fmt.Sprintf("%d", x)
-	case int32:
-		return fmt.Sprintf("%d", x)
-	case int64:
-		return fmt.Sprintf("%d", x)
-	default:
-		return fmt.Sprintf("%g", x)
-	}
 }
 
 func formatSlice(typ Type, n int, elem func(int) string) string {

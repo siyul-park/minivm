@@ -1,7 +1,6 @@
 package types
 
 import (
-	"fmt"
 	"math"
 )
 
@@ -266,23 +265,9 @@ func (v Boxed) Kind() Kind {
 }
 
 func (v Boxed) String() string {
-	switch v.Kind() {
-	case KindI32, KindI8:
-		return fmt.Sprintf("%d", v.I32())
-	case KindI1:
-		if v.Bool() {
-			return "true"
-		}
-		return "false"
-	case KindI64:
-		return fmt.Sprintf("%d", v.I64())
-	case KindF32:
-		return fmt.Sprintf("%g", v.F32())
-	case KindF64:
-		return fmt.Sprintf("%g", v.F64())
-	case KindRef:
-		return fmt.Sprintf("%d", v.Ref())
-	default:
+	val := Unbox(v)
+	if val == nil {
 		return "<invalid>"
 	}
+	return val.String()
 }

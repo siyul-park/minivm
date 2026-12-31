@@ -17,7 +17,6 @@ func TestHashkey(t *testing.T) {
 
 func TestNewStringIterator(t *testing.T) {
 	it := types.NewStringIterator(types.String("a"))
-	require.True(t, it.Done())
 	require.Zero(t, it.Current())
 }
 
@@ -51,15 +50,6 @@ func TestStringIterator_Current(t *testing.T) {
 	require.Zero(t, it.Current())
 	require.True(t, it.Next())
 	require.Equal(t, 'a', it.Current())
-}
-
-func TestStringIterator_Done(t *testing.T) {
-	it := types.NewStringIterator("a")
-	require.True(t, it.Done())
-	require.True(t, it.Next())
-	require.False(t, it.Done())
-	require.False(t, it.Next())
-	require.True(t, it.Done())
 }
 
 func TestString_Hash(t *testing.T) {

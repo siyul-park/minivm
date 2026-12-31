@@ -28,8 +28,6 @@ type Frame struct {
 // ErrorCode is the numeric code of an Error.
 type ErrorCode int32
 
-type errorType struct{}
-
 const (
 	// ErrorCodeNone is the code of an error with no code.
 	ErrorCodeNone ErrorCode = 0
@@ -37,11 +35,8 @@ const (
 	ErrorCodeUserBase ErrorCode = 1 << 20
 )
 
-var typeError Type = errorType{}
-
 var (
 	_ Traceable = (*Error)(nil)
-	_ Type      = errorType{}
 	_ error     = (*Error)(nil)
 )
 
@@ -117,22 +112,6 @@ func (e *Error) Unwrap() error {
 
 func (e *Error) String() string {
 	return fmt.Sprintf("error(%q)", e.message)
-}
-
-func (errorType) Kind() Kind {
-	return KindRef
-}
-
-func (errorType) Cast(other Type) bool {
-	return other == TypeError()
-}
-
-func (errorType) Equals(other Type) bool {
-	return other == TypeError()
-}
-
-func (errorType) String() string {
-	return "error"
 }
 
 func (e *Error) clone() Value {

@@ -320,12 +320,6 @@ func TestMapLiteral(t *testing.T) {
 	require.Len(t, value.Values, 1)
 }
 
-func TestNewMapIterator(t *testing.T) {
-	m := types.NewMap(filledHeap(), types.NewMapType(types.TypeI64(), types.TypeI32()), 0)
-	it := types.NewMapIterator(m)
-	require.True(t, it.Done())
-}
-
 func TestNewMap(t *testing.T) {
 	typ := types.NewMapType(types.TypeI32(), types.TypeI32())
 
@@ -404,7 +398,6 @@ func TestMapIterator_Next(t *testing.T) {
 		m.Clear()
 		require.Zero(t, m.Len())
 		require.False(t, it.Next())
-		require.True(t, it.Done())
 		require.Equal(t, types.BoxedNull, current(it))
 		require.False(t, it.Next())
 	})
@@ -420,7 +413,6 @@ func TestMapIterator_Next(t *testing.T) {
 		m.Store(types.BoxF64(100), 1)
 		m.Store(types.BoxF64(101), 1)
 		require.False(t, it.Next())
-		require.True(t, it.Done())
 	})
 
 	t.Run("float keys survive a rehash mid-walk", func(t *testing.T) {
@@ -675,17 +667,6 @@ func TestMapIterator_Value(t *testing.T) {
 		require.Equal(t, want, it.Value())
 	}
 	require.False(t, it.Next())
-}
-
-func TestMapIterator_Done(t *testing.T) {
-	m := types.NewMap(filledHeap(), types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
-	m.Store(types.BoxI32(3), types.BoxI32(4))
-	it := types.NewMapIterator(m)
-	require.True(t, it.Done())
-	require.True(t, it.Next())
-	require.False(t, it.Done())
-	require.False(t, it.Next())
-	require.True(t, it.Done())
 }
 
 func TestMap_Accepts(t *testing.T) {

@@ -207,11 +207,6 @@ func (it *MapIterator) Value() Boxed {
 	return it.value
 }
 
-// Done reports whether the walk has ended.
-func (it *MapIterator) Done() bool {
-	return it.done
-}
-
 // Accepts reports whether key is a valid key of m. A scalar is valid unless m
 // is keyed by a reference type; the verifier checks its kind. For a map keyed
 // by any a scalar or any reference is valid, by string a String, by another
@@ -411,7 +406,7 @@ func (m *Map) accepts(key Boxed) bool {
 	case KindAny:
 		return true
 	case KindRef:
-		if _, ok := m.Typ.Key.(stringType); ok {
+		if m.Typ.Key == typeString {
 			if isRef {
 				_, ok := m.heap.At(key.Ref()).(String)
 				return ok

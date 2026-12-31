@@ -61,18 +61,6 @@ func NewFunction(typ *FunctionType, locals []Type, instrs []instr.Instruction) *
 	}
 }
 
-// Params appends parameter types.
-func (b *FunctionBuilder) Params(ps ...Type) *FunctionBuilder {
-	b.typ.Params = append(b.typ.Params, ps...)
-	return b
-}
-
-// Returns appends result types.
-func (b *FunctionBuilder) Returns(rs ...Type) *FunctionBuilder {
-	b.typ.Returns = append(b.typ.Returns, rs...)
-	return b
-}
-
 // Locals appends local slot types.
 func (b *FunctionBuilder) Locals(ls ...Type) *FunctionBuilder {
 	b.locals = append(b.locals, ls...)
@@ -254,23 +242,7 @@ func (t *FunctionType) Equals(other Type) bool {
 		return true
 	}
 	o, ok := other.(*FunctionType)
-	if !ok {
-		return false
-	}
-	if len(t.Params) != len(o.Params) || len(t.Returns) != len(o.Returns) {
-		return false
-	}
-	for i := range t.Params {
-		if !t.Params[i].Equals(o.Params[i]) {
-			return false
-		}
-	}
-	for i := range t.Returns {
-		if !t.Returns[i].Equals(o.Returns[i]) {
-			return false
-		}
-	}
-	return true
+	return ok && slices.EqualFunc(t.Params, o.Params, Type.Equals) && slices.EqualFunc(t.Returns, o.Returns, Type.Equals)
 }
 
 func (t *FunctionType) String() string {

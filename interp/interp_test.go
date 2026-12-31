@@ -10010,8 +10010,7 @@ func structSumTree(depth, repeats int32) *program.Program {
 		types.NewStructField(types.TypeAny(), types.WithName("right")),
 	)
 
-	buildBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).
-		Params(types.TypeI32()).
+	buildBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeAny()}}).
 		Locals(types.TypeAny())
 	buildDone := buildBuilder.Label()
 	buildFn := buildBuilder.
@@ -10037,8 +10036,7 @@ func structSumTree(depth, repeats int32) *program.Program {
 		Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN)).
 		MustBuild()
 
-	sumBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-		Params(nodeType)
+	sumBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{nodeType}, Returns: []types.Type{types.TypeI32()}})
 	nullCase := sumBuilder.Label()
 	sumFn := sumBuilder.
 		Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL)).
