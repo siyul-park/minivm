@@ -119,6 +119,11 @@ func NewArrayType(elem Type) *ArrayType {
 }
 
 // Len returns the number of elements.
+func (a TypedArray[T]) Len() int {
+	return len(a)
+}
+
+// Len returns the number of elements.
 //
 //gcassert:inline
 func (a *Array) Len() int {

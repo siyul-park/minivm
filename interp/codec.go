@@ -251,7 +251,7 @@ func NewRegistry(opts ...RegistryOption) *Registry {
 // no refs, such as a scalar, a string, a slice, a map, or a function, needs
 // nothing. A panic in a conversion returns as an error.
 func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
-	defer i.guard(&err)
+	defer guard(&err)
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
 		return types.Null, nil
@@ -283,7 +283,7 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 // sees the value it names. A container resolves its own elements, because a
 // container holds slots however it was reached.
 func (r *Registry) Unmarshal(i *Interpreter, val types.Value, dst any) (err error) {
-	defer i.guard(&err)
+	defer guard(&err)
 	rv := reflect.ValueOf(dst)
 	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return fmt.Errorf("%w: destination must be non-nil pointer", ErrInvalidUnmarshalTarget)
@@ -516,8 +516,8 @@ func (r *Registry) function(t reflect.Type, seen map[reflect.Type]*conversion) (
 func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) UnmarshalerFunc {
 	failing := t.NumOut() > 0 && t.Out(t.NumOut()-1).Implements(typeError)
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
-		target, ok := d.interp.callable(val)
-		if !ok || target.Type() == nil || !target.Type().Equals(fn) {
+		target, _ := d.interp.resolve(val)
+		if typ := signature(target); typ == nil || !typ.Equals(fn) {
 			return fmt.Errorf("%w: source=%T target=%s", ErrTypeMismatch, val, t)
 		}
 		// The conversion's decoder is scratch a later conversion resets, so the

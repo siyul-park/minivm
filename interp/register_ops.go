@@ -6918,7 +6918,10 @@ func regArraySlice(n *node, i *Interpreter) *node {
 	x1 := r.get(n.b)
 	x2 := r.get(n.c)
 	n.record(i)
-	out := arraySlice(i, x0, x1.I32(), x2.I32())
+	out, err := arraySlice(i, x0, x1.I32(), x2.I32())
+	if err != nil {
+		n.trap(i, err)
+	}
 	result := types.BoxRef(i.heap.Add(out))
 	r.set(n.dst, result)
 	return n.next

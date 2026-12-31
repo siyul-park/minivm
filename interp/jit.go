@@ -199,7 +199,11 @@ var callouts = [256]callout{
 		if view(i.heap.At(args[0].Ref())) {
 			panic(ErrTypeMismatch)
 		}
-		return i.box(i.slice(args[0], int(args[1].I32()), int(args[2].I32())))
+		v, err := arraySlice(i, args[0], args[1].I32(), args[2].I32())
+		if err != nil {
+			panic(err)
+		}
+		return i.box(v)
 	}},
 	instr.REF_TEST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 		return types.BoxI1(refTest(i, i.types[instr.ParseU16(code, 1)], args[0]))
@@ -1474,16 +1478,14 @@ func target(i *Interpreter, exit *jit.Exit, ref int) (addr int, ok bool) {
 	if ref <= 0 || ref >= i.heap.Len() {
 		return 0, false
 	}
-	var typ *types.FunctionType
-	switch callee := i.heap.At(ref).(type) {
-	case *types.Function:
-		addr, typ = ref, callee.Typ
-	case *types.Closure:
-		addr, typ = int(callee.Fn), callee.Typ
-	case *HostFunction:
-		addr, typ = ref, callee.Typ
-	default:
+	v := i.heap.At(ref)
+	typ := signature(v)
+	if typ == nil {
 		return 0, false
+	}
+	addr = ref
+	if fn, ok := v.(*types.Closure); ok {
+		addr = int(fn.Fn)
 	}
 	if len(typ.Params) != exit.Args || len(typ.Returns) != len(exit.Returns) {
 		return 0, false
@@ -1524,7 +1526,7 @@ func newModule(i *Interpreter) transform.Module {
 	}
 	module := transform.Module{
 		Constants:     i.constants,
-		Globals:       i.globalTypes,
+		Globals:       i.snap.Globals,
 		Objects:       objects,
 		Types:         i.types,
 		Tags:          i.tags,

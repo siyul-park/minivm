@@ -496,7 +496,7 @@ func stackContNew(c *stackCompiler) func(*Interpreter) {
 		if ref.Kind() != types.KindRef {
 			panic(ErrTypeMismatch)
 		}
-		i.stack[i.sp-1] = types.BoxRef(i.heap.Add(i.over(ref)))
+		i.stack[i.sp-1] = types.BoxRef(i.heap.Add(over(i, ref)))
 		i.heap.Release(ref)
 		i.fr.ip++
 	}
@@ -604,10 +604,7 @@ func regSuspend(n *node, i *Interpreter) *node {
 	}
 	f.at, f.phase = n, waiting
 	f.ip = int(n.ip) + int(n.width)
-	i.capture(c, p, k, n.base(i))
-	i.prompts = i.prompts[:k]
-	i.fp = p.fp
-	c.state, c.tag, c.mark = suspended, i.tags[n.k], 0
+	i.capture(c, i.tags[n.k], k, n.base(i))
 
 	window := newWindow(i.stack, resumer.bp)
 	for j := range takes {
@@ -1997,29 +1994,6 @@ func arrayLenHost(a *HostArray) int32 {
 	return int32(a.Len())
 }
 
-//op:array.get
-func arrayGet[T types.Scalar](a types.TypedArray[T], at int32) (v T, err error) {
-	if n := int(at); uint(n) < uint(len(a)) {
-		return a[n], nil
-	}
-	return v, ErrIndexOutOfRange
-}
-
-//op:array.get
-func arrayGetRef(i *Interpreter, a *types.Array, at int32) (types.Boxed, error) {
-	if n := int(at); uint(n) < uint(a.Len()) {
-		v := a.Index(n)
-		i.heap.Retain(v)
-		return v, nil
-	}
-	return 0, ErrIndexOutOfRange
-}
-
-//op:array.get
-func arrayGetHost(i *Interpreter, a *HostArray, at int32) (types.Boxed, error) {
-	return a.Index(i, int(at))
-}
-
 //op:array.set
 func arraySet[T types.Scalar](a types.TypedArray[T], at int32, v T) error {
 	if n := int(at); uint(n) < uint(len(a)) {
@@ -2104,7 +2078,7 @@ func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, fr
 	if src.Kind() != types.KindRef {
 		return ErrTypeMismatch
 	}
-	return i.lend(src.Ref(), int(from), int(n), func(vals []types.Boxed) error {
+	return lend(i, src.Ref(), int(from), int(n), func(vals []types.Boxed) error {
 		return dst.write(i, int(at), vals)
 	})
 }
@@ -2114,58 +2088,178 @@ func arrayDelete(i *Interpreter, a types.Boxed, at int32) (types.Boxed, error) {
 	if a.Kind() != types.KindRef {
 		return 0, ErrTypeMismatch
 	}
-	addr := a.Ref()
-	switch arr := i.heap.At(addr).(type) {
+	addr, n := a.Ref(), int(at)
+	array := i.heap.At(addr)
+	// The element is boxed before anything changes.
+	v, err := element(i, array, n)
+	if err != nil {
+		return 0, err
+	}
+	switch array := array.(type) {
 	case types.TypedArray[bool]:
-		return remove(i, addr, arr, at, types.BoxI1)
+		i.heap.Set(addr, slices.Delete(array, n, n+1))
 	case types.TypedArray[int8]:
-		return remove(i, addr, arr, at, types.BoxI8)
+		i.heap.Set(addr, slices.Delete(array, n, n+1))
 	case types.TypedArray[int32]:
-		return remove(i, addr, arr, at, types.BoxI32)
+		i.heap.Set(addr, slices.Delete(array, n, n+1))
 	case types.TypedArray[int64]:
-		return remove(i, addr, arr, at, i.boxI64)
+		i.heap.Set(addr, slices.Delete(array, n, n+1))
 	case types.TypedArray[float32]:
-		return remove(i, addr, arr, at, types.BoxF32)
+		i.heap.Set(addr, slices.Delete(array, n, n+1))
 	case types.TypedArray[float64]:
-		return remove(i, addr, arr, at, types.BoxF64)
+		i.heap.Set(addr, slices.Delete(array, n, n+1))
 	case *types.Array:
-		if err := within(arr.Len(), at, 1); err != nil {
-			return 0, err
-		}
-		v := arr.Index(int(at))
-		i.heap.Retain(v)
-		arr.Delete(int(at))
-		return v, nil
+		array.Delete(n)
 	case *HostArray:
-		v, err := arr.Index(i, int(at))
-		if err != nil {
-			return 0, err
-		}
-		if err := arr.Delete(int(at)); err != nil {
+		if err := array.Delete(n); err != nil {
 			i.heap.Release(v)
 			return 0, err
 		}
-		return v, nil
+	}
+	return v, nil
+}
+
+//op:array.slice
+func arraySlice(i *Interpreter, a types.Boxed, start, end int32) (types.Value, error) {
+	if a.Kind() != types.KindRef {
+		return nil, ErrTypeMismatch
+	}
+	from, n := int(start), int(end)-int(start)
+	source := i.heap.At(a.Ref())
+	if view, ok := source.(*HostArray); ok {
+		if view.typ.ElemKind == types.KindRef {
+			if from < 0 || n < 0 || int(end) > view.Len() {
+				return nil, ErrIndexOutOfRange
+			}
+			out := types.NewArray(&i.heap, view.typ, 0)
+			err := lend(i, a.Ref(), from, n, func(vals []types.Boxed) error {
+				out.Append(vals...)
+				return nil
+			})
+			return out, err
+		}
+		var err error
+		if source, err = view.Clone(i); err != nil {
+			return nil, err
+		}
+	}
+	switch source := source.(type) {
+	case types.TypedArray[bool]:
+		return cut(source, start, end)
+	case types.TypedArray[int8]:
+		return cut(source, start, end)
+	case types.TypedArray[int32]:
+		return cut(source, start, end)
+	case types.TypedArray[int64]:
+		return cut(source, start, end)
+	case types.TypedArray[float32]:
+		return cut(source, start, end)
+	case types.TypedArray[float64]:
+		return cut(source, start, end)
+	case *types.Array:
+		if from < 0 || n < 0 || int(end) > source.Len() {
+			return nil, ErrIndexOutOfRange
+		}
+		out := types.NewArray(&i.heap, source.Typ, n)
+		out.Copy(0, source, from, n)
+		return out, nil
+	default:
+		return nil, ErrTypeMismatch
+	}
+}
+
+// cut is a copy of the elements start through end of a.
+func cut[T types.Scalar](a types.TypedArray[T], start, end int32) (types.Value, error) {
+	if start < 0 || start > end || int(end) > len(a) {
+		return nil, ErrIndexOutOfRange
+	}
+	return append(make(types.TypedArray[T], 0, end-start), a[start:end]...), nil
+}
+
+// lend calls use with the n elements from from of the array at addr, each
+// lent until use returns.
+func lend(i *Interpreter, addr, from, n int, use func(vals []types.Boxed) error) error {
+	array := i.heap.At(addr)
+	vals := make([]types.Boxed, 0, min(n, length(array)))
+	defer func() {
+		for _, v := range vals {
+			i.heap.Release(v)
+		}
+	}()
+	for k := range n {
+		v, err := element(i, array, from+k)
+		if err != nil {
+			return err
+		}
+		vals = append(vals, v)
+	}
+	return use(vals)
+}
+
+// element is element at of the array v, with a reference of its own.
+func element(i *Interpreter, v types.Value, at int) (types.Boxed, error) {
+	n := int32(at)
+	switch a := v.(type) {
+	case types.TypedArray[bool]:
+		x, err := arrayGet(a, n)
+		return types.BoxI1(x), err
+	case types.TypedArray[int8]:
+		x, err := arrayGet(a, n)
+		return types.BoxI8(x), err
+	case types.TypedArray[int32]:
+		x, err := arrayGet(a, n)
+		return types.BoxI32(x), err
+	case types.TypedArray[int64]:
+		x, err := arrayGet(a, n)
+		if err != nil {
+			return 0, err
+		}
+		return i.boxI64(x), nil
+	case types.TypedArray[float32]:
+		x, err := arrayGet(a, n)
+		return types.BoxF32(x), err
+	case types.TypedArray[float64]:
+		x, err := arrayGet(a, n)
+		return types.BoxF64(x), err
+	case *types.Array:
+		return arrayGetRef(i, a, n)
+	case *HostArray:
+		return arrayGetHost(i, a, n)
 	default:
 		return 0, ErrTypeMismatch
 	}
 }
 
-// remove takes the element at at out of the typed array at addr and returns it
-// boxed, before anything changes.
-func remove[T types.Scalar](i *Interpreter, addr int, a types.TypedArray[T], at int32, box func(T) types.Boxed) (types.Boxed, error) {
-	if err := within(len(a), at, 1); err != nil {
-		return 0, err
+//op:array.get
+func arrayGet[T types.Scalar](a types.TypedArray[T], at int32) (v T, err error) {
+	if n := int(at); uint(n) < uint(len(a)) {
+		return a[n], nil
 	}
-	out := box(a[at])
-	copy(a[at:], a[at+1:])
-	i.heap.Set(addr, a[:len(a)-1])
-	return out, nil
+	return v, ErrIndexOutOfRange
 }
 
-//op:array.slice
-func arraySlice(i *Interpreter, a types.Boxed, start, end int32) types.Value {
-	return i.slice(a, int(start), int(end))
+//op:array.get
+func arrayGetRef(i *Interpreter, a *types.Array, at int32) (types.Boxed, error) {
+	if n := int(at); uint(n) < uint(a.Len()) {
+		v := a.Index(n)
+		i.heap.Retain(v)
+		return v, nil
+	}
+	return 0, ErrIndexOutOfRange
+}
+
+//op:array.get
+func arrayGetHost(i *Interpreter, a *HostArray, at int32) (types.Boxed, error) {
+	return a.Index(i, int(at))
+}
+
+// length is the number of elements of the array v.
+func length(v types.Value) int {
+	a, ok := v.(interface{ Len() int })
+	if !ok {
+		panic(ErrTypeMismatch)
+	}
+	return a.Len()
 }
 
 //op:array.new
@@ -2520,7 +2614,11 @@ func count(i *Interpreter, width int) int {
 	return size
 }
 
-// stackIter pushes the continuation that walks the container on top.
+// stackIter replaces the container on top of the stack with a walker over it, a
+// continuation that retains the container and suspends with the tag once per
+// element: a map's entries in insertion order, a host map's from a snapshot
+// copy; an array's elements, reading the length at every step so an element
+// appended during the walk is walked too; a string's runes.
 //
 //op:string.iter
 //op:array.iter
@@ -2530,9 +2628,84 @@ func stackIter(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
 	c.ip += 3
 	return func(i *Interpreter) {
-		i.iter(op, idx)
+		if i.depth() < 1 {
+			panic(ErrStackUnderflow)
+		}
+		ref, tag := i.stack[i.sp-1], i.tags[idx]
+		if ref.Kind() != types.KindRef || i.heap.At(ref.Ref()) == nil || len(tag.Type.Returns) != 0 {
+			panic(ErrTypeMismatch)
+		}
+		addr, pair := ref.Ref(), len(tag.Type.Params) == 2
+		cur := &cursor{pair: pair}
+		switch v := i.heap.At(addr); op {
+		case instr.MAP_ITER:
+			typ, ok := v.Type().(*types.MapType)
+			if !ok || !accepts(tag, []types.Type{typ.Key}, []types.Type{typ.Key, typ.Elem}) {
+				panic(ErrTypeMismatch)
+			}
+			m, ok := v.(*types.Map)
+			if !ok {
+				host, ok := v.(*HostMap)
+				if !ok {
+					panic(ErrTypeMismatch)
+				}
+				// The walk is over a VM copy, which the walker alone holds.
+				copied, err := host.Clone(i)
+				if err != nil {
+					panic(err)
+				}
+				addr, m = i.heap.Add(copied), copied
+			}
+			cur.family, cur.m = walkMap, *types.NewMapIterator(m)
+		case instr.ARRAY_ITER:
+			typ, ok := v.Type().(*types.ArrayType)
+			if !ok || !accepts(tag, []types.Type{typ.Elem}, []types.Type{types.TypeI32(), typ.Elem}) {
+				panic(ErrTypeMismatch)
+			}
+			_, cur.host = v.(*HostArray)
+			cur.family = walkArray
+		default:
+			text, ok := v.(types.String)
+			if !ok || !accepts(tag, []types.Type{types.TypeI32()}, []types.Type{types.TypeString()}) {
+				panic(ErrTypeMismatch)
+			}
+			cur.family, cur.s = walkString, *types.NewStringIterator(text)
+			if tag.Type.Params[0].Kind() == types.KindI32 {
+				cur.family = walkRune
+			}
+		}
+		cur.addr = addr
+		fn := func(i *Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			values, ok := cur.next(i, results[:0])
+			if !ok {
+				return len(values), nil, nil
+			}
+			return len(values), tag, nil
+		}
+		if addr == ref.Ref() {
+			i.heap.Retain(ref)
+		}
+		i.stack[i.sp-1] = types.BoxRef(i.heap.Add(&Continuation{Typ: walked, Fn: fn, held: addr, tag: tag, cursor: cur}))
+		i.heap.Release(ref)
 		i.fr.ip += 3
 	}
+}
+
+// accepts reports whether the params of tag match one of the shapes.
+func accepts(tag *types.Tag, shapes ...[]types.Type) bool {
+	for _, shape := range shapes {
+		if len(shape) != len(tag.Type.Params) {
+			continue
+		}
+		match := true
+		for idx, want := range tag.Type.Params {
+			match = match && want.Cast(shape[idx])
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 //op:error.new
@@ -2540,7 +2713,13 @@ func errorNew(i *Interpreter, payload, code types.Boxed) (types.Boxed, error) {
 	if code.Kind() != types.KindI32 {
 		return 0, ErrTypeMismatch
 	}
-	e := types.NewError(&i.heap, types.ErrorCode(code.I32()), i.errorMessage(payload), payload)
+	// The text of a string is not quoted.
+	v := i.value(payload)
+	message := v.String()
+	if s, ok := v.(types.String); ok {
+		message = string(s)
+	}
+	e := types.NewError(&i.heap, types.ErrorCode(code.I32()), message, payload)
 	return types.BoxRef(i.heap.Add(e)), nil
 }
 
