@@ -191,7 +191,7 @@ func (a *allocator) liveness() liveness {
 				n = len(lv.values)
 				numbers[v], lv.values = n, append(lv.values, v)
 			}
-			if _, mem := (*op).(MemOperand); !mem && written && i == 0 {
+			if _, mem := (*op).(Mem); !mem && written && i == 0 {
 				r.write, r.writes = n, true
 			} else {
 				r.reads[r.n] = n
@@ -273,8 +273,8 @@ func (a *allocator) blocks() ([][2]int, [][]int) {
 			succs[b] = append(succs[b], at[blk[1]])
 		}
 		if flow == FlowJump || flow == FlowBranch {
-			if lbl, ok := last.Src2.(LabelOperand); ok {
-				if pos, bound := a.labels[lbl.ID]; bound {
+			if lbl, ok := last.Src2.(Label); ok {
+				if pos, bound := a.labels[lbl]; bound {
 					succs[b] = append(succs[b], at[pos])
 				}
 			}
@@ -433,7 +433,7 @@ func (a *allocator) rewrite(spilled []value) {
 				fresh[v] = t
 			}
 			*op = replace(*op, t)
-			if _, mem := (*op).(MemOperand); !mem && written && i == 0 {
+			if _, mem := (*op).(Mem); !mem && written && i == 0 {
 				if !parked[v] {
 					after = append(after, a.arch.Spill(t, n))
 					parked[v] = true
@@ -572,17 +572,11 @@ func (iv *interval) overlaps(o *interval) bool {
 
 // replace returns op with its register - or its memory base - swapped for r.
 func replace(op Operand, r Reg) Operand {
-	var wrapped Operand
-	switch r := r.(type) {
-	case VReg:
-		wrapped = Virtual(r)
-	case PReg:
-		wrapped = Physical(r)
+	if mem, ok := op.(Mem); ok {
+		mem.Base = r
+		return mem
 	}
-	if mem, ok := op.(MemOperand); ok {
-		return Mem(wrapped, mem.Offset)
-	}
-	return wrapped
+	return r
 }
 
 func isVirtual(r Reg) bool {
@@ -602,17 +596,11 @@ func vreg(v value) VReg {
 // register returns the register an operand names, looking through a memory
 // operand to its base, or nil.
 func register(op Operand) Reg {
-	if m, ok := op.(MemOperand); ok {
-		op = m.Base
+	if m, ok := op.(Mem); ok {
+		return m.Base
 	}
-	switch op := op.(type) {
-	case VRegOperand:
-		return op.Reg
-	case PRegOperand:
-		return op.Reg
-	default:
-		return nil
-	}
+	r, _ := op.(Reg)
+	return r
 }
 
 // use and def are the positions of row at which it reads and writes: a row

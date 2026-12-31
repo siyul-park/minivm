@@ -78,17 +78,6 @@ const Ctx = target.X26
 // imm12 is the largest immediate the lowerings place in one 12-bit field.
 const imm12 = 0xFFF
 
-// jumps is the conditional branch taken under each condition code.
-var jumps = [...]target.Op{
-	target.CondEQ: target.OpBEQ, target.CondNE: target.OpBNE,
-	target.CondCS: target.OpBCS, target.CondCC: target.OpBCC,
-	target.CondMI: target.OpBMI, target.CondPL: target.OpBPL,
-	target.CondVS: target.OpBVS, target.CondVC: target.OpBVC,
-	target.CondHI: target.OpBHI, target.CondLS: target.OpBLS,
-	target.CondGE: target.OpBGE, target.CondLT: target.OpBLT,
-	target.CondGT: target.OpBGT, target.CondLE: target.OpBLE,
-}
-
 // cells are the itabs of the heap cells of each scalar kind: the value a
 // host allocation or a wide i64 promotion stores.
 var cells = map[types.Kind]uintptr{
@@ -187,7 +176,7 @@ func (m *Machine) Budget(safepoint asm.Label, units int64) {
 		m.ldi(target.X16, uint64(units))
 		m.Emit(target.SUBS(target.X24, target.X24, target.X16))
 	}
-	m.Emit(target.BCondLabel(target.OpBLE, safepoint))
+	m.Emit(target.BCondLabel(target.CondLE, safepoint))
 }
 
 func (m *Machine) Prologue(a *asm.Assembler, s compile.Driver, l compile.Layout, args []asm.VReg) {
@@ -348,9 +337,9 @@ func (m *Machine) brIf(v ssa.Value, yes, no, next asm.Label) asm.Label {
 	}
 	switch {
 	case v == m.flag && invert:
-		m.bc(jumps[m.cond^1], yes)
+		m.bc(m.cond^1, yes)
 	case v == m.flag:
-		m.bc(jumps[m.cond], yes)
+		m.bc(m.cond, yes)
 	case invert:
 		m.cbz(m.Reg(v), yes)
 	default:
@@ -395,7 +384,7 @@ func (m *Machine) releaseBorrows() {
 	}
 	skip := m.Label()
 	m.Emit(target.ADDI(target.X16, Ctx, uint16(jit.OffsetRecords+jit.SizeofRecord)))
-	m.bcmp(target.OpBNE, target.X27, target.X16, skip)
+	m.bcmp(target.CondNE, target.X27, target.X16, skip)
 	for i, borrowed := range m.fn.Borrows {
 		if borrowed {
 			m.releaseAt(target.X25, uintptr(i*8))
@@ -414,7 +403,7 @@ func (m *Machine) switchOn(index asm.VReg, labels []asm.Label) {
 			m.ldi(scratch, uint64(i))
 			m.Emit(target.CMP(index, scratch))
 		}
-		m.Emit(target.BCondLabel(target.OpBEQ, label))
+		m.Emit(target.BCondLabel(target.CondEQ, label))
 	}
 }
 
@@ -521,7 +510,7 @@ func (m *Machine) ret() {
 func (m *Machine) leave() {
 	m.Emit(
 		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-		asm.Instruction{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		asm.Instruction{Op: uint16(target.OpADDI), Dst: target.SP, Src1: target.SP, Src2: asm.Slots{}},
 		target.LDR(target.LR, target.SP, 8),
 		target.ADDI(target.SP, target.SP, 16),
 	)
@@ -584,7 +573,7 @@ func (m *Machine) use(r asm.Reg) {
 }
 
 // bc branches to l when cond holds of the flags.
-func (m *Machine) bc(cond target.Op, l asm.Label) {
+func (m *Machine) bc(cond uint8, l asm.Label) {
 	m.Emit(target.BCondLabel(cond, l))
 }
 
@@ -633,7 +622,7 @@ func (p address) row(imm func(r, base asm.Reg, offset int16) asm.Instruction, re
 // bit 49, so the inline path tests that bit and branches past the ref path.
 func (m *Machine) borrowI64(word, dst asm.Reg, miss asm.Label) {
 	inline, done := m.Label(), m.Label()
-	m.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline))
+	m.Emit(target.LSRI(target.X16, word, types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.CondEQ, inline))
 	m.bnei(types.Mark(types.KindRef)>>types.VBits, inline)
 	m.loadI64(word, dst, miss)
 	m.b(done)
@@ -662,7 +651,7 @@ func (m *Machine) bnitab(addr asm.Reg, itab uintptr, miss asm.Label) {
 // btop branches to miss when X16 lies above Context.Top; X17 is scratch.
 func (m *Machine) btop(miss asm.Label) {
 	m.ldr(target.X17, Ctx, jit.OffsetTop)
-	m.bcmp(target.OpBHI, target.X16, target.X17, miss)
+	m.bcmp(target.CondHI, target.X16, target.X17, miss)
 }
 
 // elems moves header, the heap data word of an array of elem, to its slice
@@ -817,7 +806,7 @@ func (m *Machine) unwindOn(c compile.Call, u unwound) {
 	m.releaseBit(c.Owned)
 	unwind := m.leaves()
 	m.Emit(target.STRB(target.X16, u.frame, int16(m.layout.Frame.Size+m.layout.Frame.Release)))
-	m.bcmp(target.OpBEQ, target.X27, u.next, m.completes())
+	m.bcmp(target.CondEQ, target.X27, u.next, m.completes())
 	m.b(unwind)
 	m.Bind(u.resume)
 	m.b(u.check)
@@ -857,7 +846,7 @@ func (m *Machine) activate() {
 		target.ADDI(target.X16, target.SP, 0),
 		target.SUBI(target.SP, target.SP, 16),
 		target.STR(target.LR, target.SP, 8),
-		asm.Instruction{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		asm.Instruction{Op: uint16(target.OpSUBI), Dst: target.SP, Src1: target.SP, Src2: asm.Slots{}},
 		target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
 		target.STR(target.LR, target.X27, int16(jit.RecordPC)),
 		target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
@@ -1003,7 +992,7 @@ func (m *Machine) copy(n, from, to asm.Reg) {
 func (m *Machine) clearTo(at, end asm.VReg) {
 	cleared, clearing := m.Label(), m.Label()
 	m.Bind(clearing)
-	m.bcmp(target.OpBCS, at, end, cleared)
+	m.bcmp(target.CondCS, at, end, cleared)
 	m.str(target.XZR, at, 0)
 	m.add(at, at, 8)
 	m.b(clearing)
@@ -1047,7 +1036,7 @@ func (m *Machine) leaves() asm.Label {
 // activation, and records the prompt and the number above it, the image's
 // inner prompts.
 func (m *Machine) skippedPrompts(c compile.Suspend, s suspension) {
-	m.bcmp(target.OpBHI, s.next, target.X27, c.Fallback)
+	m.bcmp(target.CondHI, s.next, target.X27, c.Fallback)
 	m.str(s.prompt, Ctx, jit.OffsetUnwind+jit.UnwindPrompt)
 	m.ldr(target.X16, Ctx, jit.OffsetPrompt)
 	m.promptsAbove(target.X16, s.prompt)
@@ -1068,15 +1057,15 @@ func (m *Machine) promptsAbove(hi, lo asm.Reg) {
 func (m *Machine) roomInImage(s suspension, j asm.VReg) {
 	m.sole(s.prepare)
 	m.ldr(target.X16, s.cont, m.layout.Frames+jit.OffsetSliceCap)
-	m.bcmp(target.OpBLS, target.X16, j, s.prepare)
+	m.bcmp(target.CondLS, target.X16, j, s.prepare)
 	m.ldr(target.X16, s.cont, m.layout.Prompts+jit.OffsetSliceCap)
 	m.ldr(target.X17, Ctx, jit.OffsetUnwind+jit.UnwindPrompts)
-	m.bcmp(target.OpBCC, target.X16, target.X17, s.prepare)
+	m.bcmp(target.CondCC, target.X16, target.X17, s.prepare)
 }
 
 // sole branches to miss unless the reference count just loaded into X17 is one.
 func (m *Machine) sole(miss asm.Label) {
-	m.bcmpi(target.OpBNE, target.X17, 1, miss)
+	m.bcmpi(target.CondNE, target.X17, 1, miss)
 }
 
 // roomInStack leaves for the interpreter unless the image of s has room for the
@@ -1085,7 +1074,7 @@ func (m *Machine) roomInStack(s suspension, root asm.VReg) {
 	m.ldr(target.X16, Ctx, jit.OffsetUnwind+jit.UnwindEnd)
 	m.slotsBetween(target.X16, root)
 	m.ldr(target.X17, s.cont, m.layout.Stack+jit.OffsetSliceCap)
-	m.bcmp(target.OpBCC, target.X17, target.X16, s.prepare)
+	m.bcmp(target.CondCC, target.X17, target.X16, s.prepare)
 }
 
 // spillParams boxes each param of c into its operand slot, the wide ones being
@@ -1105,7 +1094,7 @@ func (m *Machine) pads(next asm.VReg, fallback asm.Label) {
 	at := m.vreg()
 	m.mov(at, next)
 	m.Bind(walk)
-	m.bcmp(target.OpBEQ, at, target.X27, walked)
+	m.bcmp(target.CondEQ, at, target.X27, walked)
 	m.ldr(target.X16, at, jit.RecordPC)
 	m.ldr(target.W16, target.X16, 0)
 	m.ldi(target.X17, target.MarkMask)
@@ -1213,7 +1202,7 @@ func (m *Machine) releaseAt(base asm.Reg, offset uintptr) {
 func (m *Machine) release(ref asm.VReg) {
 	last, resume := m.Release(ref)
 	m.count(ref, resume)
-	m.bcmpi(target.OpBLE, target.X17, 1, last)
+	m.bcmpi(target.CondLE, target.X17, 1, last)
 	m.Emit(target.SUBI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0))
 	m.Bind(resume)
 }
@@ -1237,7 +1226,7 @@ func (m *Machine) cbz(r asm.Reg, l asm.Label) {
 }
 
 // bcmpi is bcmp of x with the immediate n.
-func (m *Machine) bcmpi(cond target.Op, x asm.Reg, n uint16, l asm.Label) {
+func (m *Machine) bcmpi(cond uint8, x asm.Reg, n uint16, l asm.Label) {
 	m.Emit(target.CMPI(x, n), target.BCondLabel(cond, l))
 }
 
@@ -1316,7 +1305,7 @@ func (m *Machine) owned(frame asm.VReg, miss asm.Label) {
 // bnei branches to miss unless X16 holds word; X17 is scratch.
 func (m *Machine) bnei(word uint64, miss asm.Label) {
 	m.ldi(target.X17, word)
-	m.bcmp(target.OpBNE, target.X16, target.X17, miss)
+	m.bcmp(target.CondNE, target.X16, target.X17, miss)
 }
 
 // ldr loads dst from offset past base.
@@ -1325,7 +1314,7 @@ func (m *Machine) ldr(dst, base asm.Reg, offset uintptr) {
 }
 
 // bcmp branches to l when cond holds of x compared with y.
-func (m *Machine) bcmp(cond target.Op, x, y asm.Reg, l asm.Label) {
+func (m *Machine) bcmp(cond uint8, x, y asm.Reg, l asm.Label) {
 	m.Emit(target.CMP(x, y), target.BCondLabel(cond, l))
 }
 

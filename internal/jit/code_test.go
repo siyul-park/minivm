@@ -39,12 +39,6 @@ func TestNewCode(t *testing.T) {
 		require.NotZero(t, c.Native())
 	})
 
-	t.Run("rejects a missing architecture", func(t *testing.T) {
-		c, err := jit.NewCode(nil, 0, 0, false, jit.Assembly{Bytes: ret()})
-		require.ErrorIs(t, err, asm.ErrInvalidArgs)
-		require.Nil(t, c)
-	})
-
 	t.Run("rejects a negative entry offset", func(t *testing.T) {
 		c, err := jit.NewCode(arm64.New(), 0, 0, false, jit.Assembly{Bytes: ret(), Start: -1})
 		require.ErrorIs(t, err, asm.ErrInvalidArgs)

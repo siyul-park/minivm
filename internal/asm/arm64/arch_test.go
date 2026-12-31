@@ -19,10 +19,6 @@ func TestArch(t *testing.T) {
 	})
 }
 
-func TestArch_Encoder(t *testing.T) {
-	require.IsType(t, arm64.Encoder{}, arm64.Arch{}.Encoder())
-}
-
 func TestArch_Writes(t *testing.T) {
 	arch := arm64.Arch{}
 	tests := []struct {
@@ -104,7 +100,7 @@ func TestArch_Flow(t *testing.T) {
 		{"BRK", arm64.BRK(0), asm.FlowEnd},
 		{"CBZ", arm64.CBZLabel(arm64.X0, 0), asm.FlowBranch},
 		{"CBNZ", arm64.CBNZLabel(arm64.X0, 0), asm.FlowBranch},
-		{"B.NE", arm64.BCondLabel(arm64.OpBNE, 0), asm.FlowBranch},
+		{"B.NE", arm64.BCondLabel(arm64.CondNE, 0), asm.FlowBranch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -182,11 +178,11 @@ func TestArch_Relax(t *testing.T) {
 	arch := arm64.Arch{}
 
 	label := asm.Label(7)
-	target := asm.LabelOperand{ID: label}
+	target := label
 	skip := asm.Imm(8)
 
 	t.Run("in-range branch is left alone", func(t *testing.T) {
-		_, relaxed := arch.Relax(arm64.BCondLabel(arm64.OpBEQ, label), 1<<10)
+		_, relaxed := arch.Relax(arm64.BCondLabel(arm64.CondEQ, label), 1<<10)
 		require.False(t, relaxed)
 
 		_, relaxed = arch.Relax(arm64.CBZLabel(arm64.X1, label), 1<<10)
@@ -194,20 +190,20 @@ func TestArch_Relax(t *testing.T) {
 	})
 
 	t.Run("out-of-range B.cond inverts condition and preserves target", func(t *testing.T) {
-		pairs := [][2]arm64.Op{
-			{arm64.OpBEQ, arm64.OpBNE}, {arm64.OpBNE, arm64.OpBEQ},
-			{arm64.OpBCS, arm64.OpBCC}, {arm64.OpBCC, arm64.OpBCS},
-			{arm64.OpBMI, arm64.OpBPL}, {arm64.OpBPL, arm64.OpBMI},
-			{arm64.OpBVS, arm64.OpBVC}, {arm64.OpBVC, arm64.OpBVS},
-			{arm64.OpBHI, arm64.OpBLS}, {arm64.OpBLS, arm64.OpBHI},
-			{arm64.OpBGE, arm64.OpBLT}, {arm64.OpBLT, arm64.OpBGE},
-			{arm64.OpBGT, arm64.OpBLE}, {arm64.OpBLE, arm64.OpBGT},
+		pairs := [][2]uint8{
+			{arm64.CondEQ, arm64.CondNE}, {arm64.CondNE, arm64.CondEQ},
+			{arm64.CondCS, arm64.CondCC}, {arm64.CondCC, arm64.CondCS},
+			{arm64.CondMI, arm64.CondPL}, {arm64.CondPL, arm64.CondMI},
+			{arm64.CondVS, arm64.CondVC}, {arm64.CondVC, arm64.CondVS},
+			{arm64.CondHI, arm64.CondLS}, {arm64.CondLS, arm64.CondHI},
+			{arm64.CondGE, arm64.CondLT}, {arm64.CondLT, arm64.CondGE},
+			{arm64.CondGT, arm64.CondLE}, {arm64.CondLE, arm64.CondGT},
 		}
 		for _, pair := range pairs {
 			repl, relaxed := arch.Relax(arm64.BCondLabel(pair[0], label), 1<<20)
 			require.True(t, relaxed)
 			require.Len(t, repl, 2)
-			require.Equal(t, uint16(pair[1]), repl[0].Op)
+			require.Equal(t, asm.Imm(pair[1]), repl[0].Src1)
 			require.Equal(t, skip, repl[0].Src2)
 			require.Equal(t, uint16(arm64.OpB), repl[1].Op)
 			require.Equal(t, target, repl[1].Src2)
@@ -219,7 +215,7 @@ func TestArch_Relax(t *testing.T) {
 		require.True(t, relaxed)
 		require.Len(t, repl, 2)
 		require.Equal(t, uint16(arm64.OpCBNZ), repl[0].Op)
-		require.Equal(t, asm.Physical(arm64.X3), repl[0].Src1)
+		require.Equal(t, arm64.X3, repl[0].Src1)
 		require.Equal(t, skip, repl[0].Src2)
 		require.Equal(t, uint16(arm64.OpB), repl[1].Op)
 		require.Equal(t, target, repl[1].Src2)
@@ -227,26 +223,26 @@ func TestArch_Relax(t *testing.T) {
 		repl, relaxed = arch.Relax(arm64.CBNZLabel(arm64.X3, label), -(1 << 21))
 		require.True(t, relaxed)
 		require.Equal(t, uint16(arm64.OpCBZ), repl[0].Op)
-		require.Equal(t, asm.Physical(arm64.X3), repl[0].Src1)
+		require.Equal(t, arm64.X3, repl[0].Src1)
 		require.Equal(t, skip, repl[0].Src2)
 	})
 
 	t.Run("target beyond the B range is rejected", func(t *testing.T) {
-		_, relaxed := arch.Relax(arm64.BCondLabel(arm64.OpBEQ, label), 1<<28)
+		_, relaxed := arch.Relax(arm64.BCondLabel(arm64.CondEQ, label), 1<<28)
 		require.False(t, relaxed)
 	})
 
 	t.Run("replacement B observes exact directional imm26 boundaries", func(t *testing.T) {
-		_, relaxed := arch.Relax(arm64.BCondLabel(arm64.OpBEQ, label), (1<<27)-4)
+		_, relaxed := arch.Relax(arm64.BCondLabel(arm64.CondEQ, label), (1<<27)-4)
 		require.True(t, relaxed)
 
-		_, relaxed = arch.Relax(arm64.BCondLabel(arm64.OpBEQ, label), 1<<27)
+		_, relaxed = arch.Relax(arm64.BCondLabel(arm64.CondEQ, label), 1<<27)
 		require.False(t, relaxed)
 
-		_, relaxed = arch.Relax(arm64.BCondLabel(arm64.OpBEQ, label), -(1<<27)+4)
+		_, relaxed = arch.Relax(arm64.BCondLabel(arm64.CondEQ, label), -(1<<27)+4)
 		require.True(t, relaxed)
 
-		_, relaxed = arch.Relax(arm64.BCondLabel(arm64.OpBEQ, label), -(1 << 27))
+		_, relaxed = arch.Relax(arm64.BCondLabel(arm64.CondEQ, label), -(1 << 27))
 		require.False(t, relaxed)
 	})
 

@@ -2,11 +2,11 @@ package asm
 
 import "fmt"
 
-// Reg is implemented by both physical and virtual registers.
+// Reg is an operand that is a physical or a virtual register.
 type Reg interface {
+	Operand
 	Type() RegType
 	Width() RegWidth
-	String() string
 }
 
 // PReg is a physical register selected by the architecture. It packs the

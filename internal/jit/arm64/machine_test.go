@@ -189,11 +189,11 @@ func lowers(m *arm64.Machine, a *asm.Assembler, op ssa.Operation, s compile.Driv
 func relabel(rows []asm.Instruction) []asm.Instruction {
 	numbers, out := map[asm.Label]asm.Label{exit: exit, resume: resume}, slices.Clone(rows)
 	for i, row := range out {
-		if l, ok := row.Src2.(asm.LabelOperand); ok {
-			if _, ok := numbers[l.ID]; !ok {
-				numbers[l.ID] = asm.Label(len(numbers))
+		if l, ok := row.Src2.(asm.Label); ok {
+			if _, ok := numbers[l]; !ok {
+				numbers[l] = asm.Label(len(numbers))
 			}
-			out[i].Src2 = asm.LabelOperand{ID: numbers[l.ID]}
+			out[i].Src2 = numbers[l]
 		}
 	}
 	return out
@@ -291,7 +291,7 @@ func retainRows(ref asm.VReg) []asm.Instruction {
 	rows := []asm.Instruction{target.LSRI(target.X16, ref, 49)}
 	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
 	rows = append(rows,
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(2)),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, asm.Label(2)),
 		target.SBFX(target.X17, ref, 0, 32), target.CBZLabel(target.X17, asm.Label(2)),
 		target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
 		target.LSLI(target.X17, target.X17, 3),
@@ -310,14 +310,14 @@ func releaseRows(ref asm.VReg) []asm.Instruction {
 	rows := []asm.Instruction{target.LSRI(target.X16, ref, 49)}
 	rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
 	rows = append(rows,
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, resume),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, resume),
 		target.SBFX(target.X17, ref, 0, 32),
 		target.CBZLabel(target.X17, resume),
 		target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
 		target.LSLI(target.X17, target.X17, 3),
 		target.ADD(target.X16, target.X16, target.X17),
 		target.LDR(target.X17, target.X16, 0),
-		target.CMPI(target.X17, 1), target.BCondLabel(target.OpBLE, exit),
+		target.CMPI(target.X17, 1), target.BCondLabel(target.CondLE, exit),
 		target.SUBI(target.X17, target.X17, 1), target.STR(target.X17, target.X16, 0),
 	)
 	return rows
@@ -557,11 +557,10 @@ func TestNew(t *testing.T) {
 		require.NoError(t, err)
 		assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fib, Module: transform.Module{Objects: module.Objects}}, arm64.New())
 		require.NoError(t, err)
-		buffer, err := asm.NewBuffer(target.New(), len(assembly.Bytes))
+		buffer, err := asm.NewBuffer(target.New(), assembly.Bytes)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, buffer.Free()) })
-		code, err := buffer.Link(assembly.Bytes)
-		require.NoError(t, err)
+		code := buffer.Address()
 
 		natives := []uintptr{0, 0, code}
 		rc := []int{0, 0, 1}
@@ -677,11 +676,10 @@ func TestNew(t *testing.T) {
 		// natives[address] holds the body, not the Go entry stub.
 		calleeAssembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: callee, Address: 7}, arm64.New())
 		require.NoError(t, err)
-		calleeBuffer, err := asm.NewBuffer(target.New(), len(calleeAssembly.Bytes))
+		calleeBuffer, err := asm.NewBuffer(target.New(), calleeAssembly.Bytes)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, calleeBuffer.Free()) })
-		calleeBody, err := calleeBuffer.Link(calleeAssembly.Bytes)
-		require.NoError(t, err)
+		calleeBody := calleeBuffer.Address()
 
 		// exit() reads the caller's own bytecode to find the CALL's width
 		// for the exit map's IP, even though the CALL op below is built
@@ -1134,7 +1132,7 @@ func TestMachine_Branch(t *testing.T) {
 		require.True(t, lowers(m, a, ssa.Operation{Op: ssa.OpIntCmp, Cond: ssa.CondSLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
 		m.Assembler, m.Driver = a, s
 		m.Branch(br, []asm.Label{yes, no}, no)
-		require.Equal(t, []asm.Instruction{target.CMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.OpBLT, yes)}, a.Rows())
+		require.Equal(t, []asm.Instruction{target.CMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.CondLT, yes)}, a.Rows())
 
 		m, a = arm64.New(), asm.New(target.New())
 		s = fused{regs{1: ssa.TypeI1, 2: ssa.TypeF64, 3: ssa.TypeF64}}
@@ -1142,7 +1140,7 @@ func TestMachine_Branch(t *testing.T) {
 		require.True(t, lowers(m, a, ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondOLT, Args: []ssa.Value{2, 3}, Results: []ssa.Value{1}}, s))
 		m.Assembler, m.Driver = a, s
 		m.Branch(br, []asm.Label{yes, no}, yes)
-		require.Equal(t, []asm.Instruction{target.FCMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.OpBPL, no)}, a.Rows())
+		require.Equal(t, []asm.Instruction{target.FCMP(s.Reg(2), s.Reg(3)), target.BCondLabel(target.CondPL, no)}, a.Rows())
 	})
 
 	t.Run("takes the last label for an index out of range, falling through when it is next", func(t *testing.T) {
@@ -1150,15 +1148,15 @@ func TestMachine_Branch(t *testing.T) {
 		first, second, rest, next := a.Label(), a.Label(), a.Label(), a.Label()
 		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, second, rest}, next)
 		require.Equal(t, []asm.Instruction{
-			target.CMPI(index, 0), target.BCondLabel(target.OpBEQ, first),
-			target.CMPI(index, 1), target.BCondLabel(target.OpBEQ, second),
+			target.CMPI(index, 0), target.BCondLabel(target.CondEQ, first),
+			target.CMPI(index, 1), target.BCondLabel(target.CondEQ, second),
 			target.BLabel(rest),
 		}, a.Rows())
 
 		a = asm.New(target.New())
 		first, rest = a.Label(), a.Label()
 		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, []asm.Label{first, rest}, rest)
-		require.Equal(t, []asm.Instruction{target.CMPI(index, 0), target.BCondLabel(target.OpBEQ, first)}, a.Rows())
+		require.Equal(t, []asm.Instruction{target.CMPI(index, 0), target.BCondLabel(target.CondEQ, first)}, a.Rows())
 	})
 
 	t.Run("loads a case index through a register past CMPI's imm12 range", func(t *testing.T) {
@@ -1170,7 +1168,7 @@ func TestMachine_Branch(t *testing.T) {
 		(&arm64.Machine{Assembler: a, Driver: r}).Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, labels, a.Label())
 		rows := a.Rows()
 		want := append([]asm.Instruction{target.MOVZ(target.W16, 0x1000, 0)},
-			target.CMP(index, target.W16), target.BCondLabel(target.OpBEQ, labels[0x1000]),
+			target.CMP(index, target.W16), target.BCondLabel(target.CondEQ, labels[0x1000]),
 			target.BLabel(labels[len(labels)-1]))
 		require.Equal(t, want, rows[len(rows)-len(want):])
 	})
@@ -1186,7 +1184,7 @@ func TestMachine_Branch(t *testing.T) {
 
 		m.Branch(ssa.Terminator{Term: ssa.TermBrTable, Args: []ssa.Value{1}}, labels, labels[len(labels)-1])
 
-		ordered(t, a.Rows()[start:], rows(target.LDI(target.W16, 4096), target.CMP(r.Reg(1), target.W16), target.BCondLabel(target.OpBEQ, labels[4096])))
+		ordered(t, a.Rows()[start:], rows(target.LDI(target.W16, 4096), target.CMP(r.Reg(1), target.W16), target.BCondLabel(target.CondEQ, labels[4096])))
 	})
 }
 
@@ -1227,7 +1225,7 @@ func TestMachine_Return(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
+					target.BCondLabel(target.CondNE, resume),
 					target.SBFX(target.X17, word, 0, 32),
 					target.CBZLabel(target.X17, resume),
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
@@ -1235,7 +1233,7 @@ func TestMachine_Return(t *testing.T) {
 					target.ADD(target.X16, target.X16, target.X17),
 					target.LDR(target.X17, target.X16, 0),
 					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
+					target.BCondLabel(target.CondLE, exit),
 					target.SUBI(target.X17, target.X17, 1),
 					target.STR(target.X17, target.X16, 0),
 					target.STR(target.XZR, target.X25, slot),
@@ -1263,7 +1261,7 @@ func TestMachine_Return(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
+					target.BCondLabel(target.CondNE, resume),
 					target.SBFX(target.X17, word, 0, 32),
 					target.CBZLabel(target.X17, resume),
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetRC)),
@@ -1271,7 +1269,7 @@ func TestMachine_Return(t *testing.T) {
 					target.ADD(target.X16, target.X16, target.X17),
 					target.LDR(target.X17, target.X16, 0),
 					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
+					target.BCondLabel(target.CondLE, exit),
 					target.SUBI(target.X17, target.X17, 1),
 					target.STR(target.X17, target.X16, 0),
 				},
@@ -1287,7 +1285,7 @@ func TestMachine_Return(t *testing.T) {
 		m.Driver = r
 		m.Return(ssa.Terminator{Term: ssa.TermReturn})
 		require.Equal(t, slices.Concat(
-			[]asm.Instruction{target.ADDI(target.X16, arm64.Ctx, uint16(jit.OffsetRecords+jit.SizeofRecord)), target.CMP(target.X27, target.X16), target.BCondLabel(target.OpBNE, skip)},
+			[]asm.Instruction{target.ADDI(target.X16, arm64.Ctx, uint16(jit.OffsetRecords+jit.SizeofRecord)), target.CMP(target.X27, target.X16), target.BCondLabel(target.CondNE, skip)},
 			[]asm.Instruction{target.LDR(word2, target.X25, 0)},
 			release(word2),
 			[]asm.Instruction{target.STR(target.XZR, target.X25, 0)},
@@ -1365,7 +1363,7 @@ func TestMachine_Budget(t *testing.T) {
 			m.Prologue(a, regs{}, compile.Layout{}, nil)
 			start := len(a.Rows())
 			m.Budget(exit, tt.units)
-			require.Equal(t, append(tt.rows, target.BCondLabel(target.OpBLE, exit)), a.Rows()[start:])
+			require.Equal(t, append(tt.rows, target.BCondLabel(target.CondLE, exit)), a.Rows()[start:])
 		})
 	}
 }
@@ -1378,7 +1376,7 @@ func TestMachine_Prologue(t *testing.T) {
 			target.ADDI(target.X16, target.SP, 0),
 			target.SUBI(target.SP, target.SP, 16),
 			target.STR(target.LR, target.SP, 8),
-			{Op: uint16(target.OpSUBI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+			{Op: uint16(target.OpSUBI), Dst: target.SP, Src1: target.SP, Src2: asm.Slots{}},
 			target.STP(target.X25, target.X16, target.X27, int16(jit.RecordFB)),
 			target.STR(target.LR, target.X27, int16(jit.RecordPC)),
 			target.ADDI(target.X27, target.X27, uint16(jit.SizeofRecord)),
@@ -1460,7 +1458,7 @@ func TestMachine_Prologue(t *testing.T) {
 func TestMachine_Epilogue(t *testing.T) {
 	pop := []asm.Instruction{
 		target.SUBI(target.X27, target.X27, uint16(jit.SizeofRecord)),
-		{Op: uint16(target.OpADDI), Dst: asm.Physical(target.SP), Src1: asm.Physical(target.SP), Src2: asm.Slots()},
+		{Op: uint16(target.OpADDI), Dst: target.SP, Src1: target.SP, Src2: asm.Slots{}},
 		target.LDR(target.LR, target.SP, 8),
 		target.ADDI(target.SP, target.SP, 16),
 		target.RET(),
@@ -1601,12 +1599,12 @@ func TestMachine_Lower(t *testing.T) {
 		room := func(k marks) []asm.Instruction {
 			return rows(
 				target.ADDI(target.X16, target.X25, 56), target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetTop)),
-				target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, k.stub),
-				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)), target.CMP(target.X27, target.X17), target.BCondLabel(target.OpBCS, k.stub),
-				target.SUBSI(target.X24, target.X24, 1), target.BCondLabel(target.OpBLE, exit),
+				target.CMP(target.X16, target.X17), target.BCondLabel(target.CondHI, k.stub),
+				target.LDR(target.X17, arm64.Ctx, int16(jit.OffsetEdge)), target.CMP(target.X27, target.X17), target.BCondLabel(target.CondCS, k.stub),
+				target.SUBSI(target.X24, target.X24, 1), target.BCondLabel(target.CondLE, exit),
 			)
 		}
-		released := rows(target.CMPI(target.X17, 1), target.BCondLabel(target.OpBLE, exit))
+		released := rows(target.CMPI(target.X17, 1), target.BCondLabel(target.CondLE, exit))
 
 		for _, c := range []struct {
 			name   string
@@ -1719,7 +1717,7 @@ func TestMachine_Lower(t *testing.T) {
 				},
 				want: func(marks) [][]asm.Instruction {
 					return [][]asm.Instruction{
-						rows(state(continuation.Fresh), target.BCondLabel(target.OpBNE, exit)),
+						rows(state(continuation.Fresh), target.BCondLabel(target.CondNE, exit)),
 						rows(target.LDI(target.X16, uint64(continuation.Running)), target.STRB(target.X16, vr(2), int16(continuation.State)), target.STR(target.XZR, vr(2), int16(continuation.Held))),
 						rows(target.LDI(target.X16, uint64(continuation.Consumed)), target.STRB(target.X16, vr(6), int16(continuation.State))),
 					}
@@ -1735,7 +1733,7 @@ func TestMachine_Lower(t *testing.T) {
 				},
 				want: func(k marks) [][]asm.Instruction {
 					return [][]asm.Instruction{
-						rows(state(continuation.Suspended), target.BCondLabel(target.OpBNE, exit)),
+						rows(state(continuation.Suspended), target.BCondLabel(target.CondNE, exit)),
 						// The image's mark is in its rewind entry's slot.
 						rows(target.ANDI(target.X16, target.X17, jit.Rewinds-1)),
 						rows(target.STR(target.XZR, vr(2), int16(continuation.Stack+jit.OffsetSliceLen))),
@@ -1765,15 +1763,15 @@ func TestMachine_Lower(t *testing.T) {
 				},
 				want: func(k marks) [][]asm.Instruction {
 					return [][]asm.Instruction{
-						rows(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, k.overflow)),
+						rows(target.CMP(target.X16, target.X17), target.BCondLabel(target.CondHI, k.overflow)),
 						rows(target.TSTI(target.X16, 1<<1)),
 						rows(target.CMPI(target.X17, 1)),
 						// The body root: the whole image, then back to the resumer.
 						rows(target.LDI(target.X16, 2), target.STR(target.X16, vr(5), int16(continuation.Mark))),
 						rows(target.LDI(target.X16, uint64(continuation.Suspended)), target.STRB(target.X16, vr(5), int16(continuation.State))),
 						// Deeper: every activation above the prompt must have a pad.
-						rows(target.LDI(target.X17, target.MarkBits), target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, k.fallback)),
-						rows(target.LDR(target.X16, vr(1), int16(jit.PromptTakes)), target.TSTI(target.X16, 1<<1), target.BCondLabel(target.OpBNE, k.fallback)),
+						rows(target.LDI(target.X17, target.MarkBits), target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, k.fallback)),
+						rows(target.LDR(target.X16, vr(1), int16(jit.PromptTakes)), target.TSTI(target.X16, 1<<1), target.BCondLabel(target.CondNE, k.fallback)),
 						rows(target.MARKImm(7), target.MARKImm(2)),
 						rows(target.LDR(r.Reg(1), target.X25, 24), target.BLabel(k.back)),
 					}
@@ -1896,7 +1894,7 @@ func TestMachine_Lower(t *testing.T) {
 			{
 				name: "a closure of more upvals than an immediate",
 				op:   ssa.Operation{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormClosure, Captures: 4096}, Results: []ssa.Value{4}},
-				want: [][]asm.Instruction{rows(target.LDI(target.X17, 4096), target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBCC, exit))},
+				want: [][]asm.Instruction{rows(target.LDI(target.X17, 4096), target.CMP(target.X16, target.X17), target.BCondLabel(target.CondCC, exit))},
 			},
 			{
 				name: "a bin past an immediate offset",
@@ -1913,7 +1911,7 @@ func TestMachine_Lower(t *testing.T) {
 				word:   4096,
 				before: []ssa.Operation{{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Results: []ssa.Value{4}}},
 				op:     ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{4, 3}, Results: []ssa.Value{2}},
-				want:   [][]asm.Instruction{rows(target.BCondLabel(target.OpBCS, exit))},
+				want:   [][]asm.Instruction{rows(target.BCondLabel(target.CondCS, exit))},
 			},
 			{
 				name:   "a constant field past an immediate is addressed by register",
@@ -1981,13 +1979,13 @@ func TestMachine_Lower(t *testing.T) {
 	// match must refer to a heap cell of value's type, else it misses.
 	cell := func(value types.Value, miss asm.Label) []asm.Instruction {
 		rows := target.LDI(target.X17, types.Mark(types.KindRef)>>49)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss),
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, miss),
 			target.SBFX(vr(1), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(1), vr(1), 4),
 			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 			target.ADD(vr(1), target.X16, vr(1)),
 			target.LDR(target.X16, vr(1), 0))
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(value)))...)
-		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss))
+		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, miss))
 	}
 	// admit is a representation a reference type admits, as the machine reads
 	// it: the itab, and the offset of the declared type, noType when none.
@@ -2002,21 +2000,21 @@ func TestMachine_Lower(t *testing.T) {
 	chain := func(admits []repr, typ uintptr, miss, hit, slow asm.Label, next asm.Label) []asm.Instruction {
 		rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss),
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, miss),
 			target.SBFX(vr(1), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(1), vr(1), 4),
 			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 			target.ADD(vr(1), target.X16, vr(1)),
 			target.LDR(target.X16, vr(1), 0))
 		for i, kind := range admits {
 			rows = append(rows, target.LDI(target.X17, uint64(kind.itab))...)
-			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, next+asm.Label(i)))
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, next+asm.Label(i)))
 			if kind.typ == noType {
 				rows = append(rows, target.BLabel(hit))
 				continue
 			}
 			rows = append(rows, target.LDR(target.X16, vr(1), int16(jit.OffsetData)), target.LDR(target.X16, target.X16, int16(kind.typ)))
 			rows = append(rows, target.LDI(target.X17, uint64(typ))...)
-			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit), target.BLabel(slow))
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, hit), target.BLabel(slow))
 		}
 		return rows
 	}
@@ -2063,21 +2061,21 @@ func TestMachine_Lower(t *testing.T) {
 	strcmp := func(size, ptr [2]asm.VReg, rest asm.VReg, out, tail, step, words, bytes asm.Label, eq bool) []asm.Instruction {
 		rows := []asm.Instruction{target.CMP(size[0], size[1])}
 		if eq {
-			rows = append(rows, target.BCondLabel(target.OpBNE, out))
+			rows = append(rows, target.BCondLabel(target.CondNE, out))
 		}
 		return append(rows,
 			target.CSEL(rest, size[0], size[1], target.CondCC),
-			target.CMP(ptr[0], ptr[1]), target.BCondLabel(target.OpBEQ, tail),
-			target.CMPI(rest, 8), target.BCondLabel(target.OpBCC, bytes),
+			target.CMP(ptr[0], ptr[1]), target.BCondLabel(target.CondEQ, tail),
+			target.CMPI(rest, 8), target.BCondLabel(target.CondCC, bytes),
 			target.LDR(target.X16, ptr[0], 0), target.LDR(target.X17, ptr[1], 0),
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, step),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, step),
 			target.REV(target.X16, target.X16), target.REV(target.X17, target.X17),
 			target.CMP(target.X16, target.X17), target.BLabel(out),
 			target.ADDI(ptr[0], ptr[0], 8), target.ADDI(ptr[1], ptr[1], 8),
 			target.SUBI(rest, rest, 8), target.BLabel(words),
 			target.CBZLabel(rest, tail),
 			target.LDRB(target.X16, ptr[0], 0), target.LDRB(target.X17, ptr[1], 0),
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, out),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, out),
 			target.ADDI(ptr[0], ptr[0], 1), target.ADDI(ptr[1], ptr[1], 1),
 			target.SUBI(rest, rest, 1), target.BLabel(bytes),
 			target.CMP(size[0], size[1]),
@@ -2095,7 +2093,7 @@ func TestMachine_Lower(t *testing.T) {
 		}
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.String(""))))...)
 		return append(rows,
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, miss),
 			target.LDR(data, addr, int16(jit.OffsetData)),
 			target.LDR(size, data, int16(jit.OffsetStringLen)),
 			target.LDR(ptr, data, 0),
@@ -2541,12 +2539,12 @@ func TestMachine_Lower(t *testing.T) {
 				[]asm.Instruction{
 					target.LSRI(target.X16, x(1), 49),
 					target.TSTI(target.X16, 1),
-					target.BCondLabel(target.OpBEQ, 2),
+					target.BCondLabel(target.CondEQ, 2),
 				},
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, 2),
+					target.BCondLabel(target.CondNE, 2),
 					target.SBFX(heap, x(1), 0, 32),
 					target.LSLI(heap, heap, 4),
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
@@ -2556,7 +2554,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDI(target.X17, uint64(jit.Itab(types.I64(0)))),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, exit),
+					target.BCondLabel(target.CondNE, exit),
 					target.LDR(x(2), heap, int16(jit.OffsetData)),
 					target.LDR(x(2), x(2), 0),
 					target.BLabel(3),
@@ -2570,7 +2568,7 @@ func TestMachine_Lower(t *testing.T) {
 			op:   ssa.Operation{Op: ssa.OpGuardValue, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}},
 			rows: []asm.Instruction{
 				target.CMP(x(1), x(2)),
-				target.BCondLabel(target.OpBNE, exit),
+				target.BCondLabel(target.CondNE, exit),
 				target.MOV(x(3), x(1)),
 			}, lower: true,
 		},
@@ -2583,7 +2581,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, 2),
+					target.BCondLabel(target.CondNE, 2),
 					target.SBFX(target.X17, x(1), 0, 32),
 					target.CBZLabel(target.X17, 2),
 				},
@@ -2600,14 +2598,14 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
+					target.BCondLabel(target.CondNE, resume),
 					target.SBFX(target.X17, x(1), 0, 32),
 					target.CBZLabel(target.X17, resume),
 				},
 				counter,
 				[]asm.Instruction{
 					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
+					target.BCondLabel(target.CondLE, exit),
 					target.SUBI(target.X17, target.X17, 1),
 					target.STR(target.X17, target.X16, 0),
 				},
@@ -2697,14 +2695,14 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
+					target.BCondLabel(target.CondNE, resume),
 					target.SBFX(target.X17, old, 0, 32),
 					target.CBZLabel(target.X17, resume),
 				},
 				counter,
 				[]asm.Instruction{
 					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
+					target.BCondLabel(target.CondLE, exit),
 					target.SUBI(target.X17, target.X17, 1),
 					target.STR(target.X17, target.X16, 0),
 					target.STR(x(1), globals, 8),
@@ -2731,14 +2729,14 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
+					target.BCondLabel(target.CondNE, resume),
 					target.SBFX(target.X17, prior, 0, 32),
 					target.CBZLabel(target.X17, resume),
 				},
 				counter,
 				[]asm.Instruction{
 					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
+					target.BCondLabel(target.CondLE, exit),
 					target.SUBI(target.X17, target.X17, 1),
 					target.STR(target.X17, target.X16, 0),
 					target.STR(word, globals, 8),
@@ -2765,14 +2763,14 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
 					target.CMP(target.X16, target.X17),
-					target.BCondLabel(target.OpBNE, resume),
+					target.BCondLabel(target.CondNE, resume),
 					target.SBFX(target.X17, vr(2), 0, 32),
 					target.CBZLabel(target.X17, resume),
 				},
 				counter,
 				[]asm.Instruction{
 					target.CMPI(target.X17, 1),
-					target.BCondLabel(target.OpBLE, exit),
+					target.BCondLabel(target.CondLE, exit),
 					target.SUBI(target.X17, target.X17, 1),
 					target.STR(target.X17, target.X16, 0),
 					target.STR(x(1), vr(1), 8),
@@ -2836,7 +2834,7 @@ func TestMachine_Lower(t *testing.T) {
 				}
 				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.TypedArray[int32](nil))))...)
 				return append(rows,
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
 				)
 			}(),
@@ -2854,7 +2852,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, vr(1), 0),
 				}
 				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab((*types.Map)(nil))))...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit))
 				rows = append(rows,
 					target.LDR(target.X16, vr(1), int16(jit.OffsetData)),
 					target.LDR(target.X16, target.X16, int16(jit.OffsetMapTyp)),
@@ -2862,7 +2860,7 @@ func TestMachine_Lower(t *testing.T) {
 				)
 				rows = append(rows, target.LDI(target.X17, uint64(types.KindI32)|uint64(types.KindRef)<<8)...)
 				return append(rows,
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
 				)
 			}(),
@@ -2880,14 +2878,14 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, vr(1), 0),
 				}
 				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab((*types.Struct)(nil))))...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit))
 				rows = append(rows,
 					target.LDR(target.X16, vr(1), int16(jit.OffsetData)),
 					target.LDR(target.X16, target.X16, int16(jit.OffsetStructTyp)),
 				)
 				rows = append(rows, target.LDI(target.X17, uint64(0x2a))...)
 				return append(rows,
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
 				)
 			}(),
@@ -2906,7 +2904,7 @@ func TestMachine_Lower(t *testing.T) {
 				}
 				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab((*types.Struct)(nil))))...)
 				return append(rows,
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
 				)
 			}(),
@@ -2920,7 +2918,7 @@ func TestMachine_Lower(t *testing.T) {
 				[]asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)},
 				target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 				[]asm.Instruction{
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.SBFX(vr(1), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(1), vr(1), 4),
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 					target.ADD(vr(1), target.X16, vr(1)),
@@ -2928,20 +2926,20 @@ func TestMachine_Lower(t *testing.T) {
 				},
 				target.LDI(target.X17, uint64(jit.Itab((*types.Closure)(nil)))),
 				[]asm.Instruction{
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.LDR(vr(2), vr(1), int16(jit.OffsetData)),
 					target.LDR(target.W16, vr(2), int16(jit.OffsetClosureFn)),
 				},
 				target.LDI(target.X17, 3),
 				[]asm.Instruction{
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.LDR(target.X16, vr(2), int16(jit.OffsetClosureTyp)),
 				},
 				target.LDI(target.X17, 0x2a),
 				[]asm.Instruction{
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.LDR(target.X16, vr(2), int16(jit.OffsetClosureUpvals+jit.OffsetSliceLen)),
-					target.CMPI(target.X16, 1), target.BCondLabel(target.OpBCC, exit),
+					target.CMPI(target.X16, 1), target.BCondLabel(target.CondCC, exit),
 					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
 				},
 			),
@@ -2981,7 +2979,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.LDRR(reg(i32, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -2999,7 +2997,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.LDRSBR(reg(ssa.TypeI8, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -3019,7 +3017,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(vr(4), vr(3), 0),
 					target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
-					target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+					target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 					target.LDRR(reg(ssa.TypeRef, 4), vr(4), vr(6)),
 				}
 				return append(rows, retainRows(reg(ssa.TypeRef, 4))...)
@@ -3041,7 +3039,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(vr(4), vr(3), 0),
 					target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
-					target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+					target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 					target.LDRR(vr(7), vr(4), vr(6)),
 					target.STRR(reg(ssa.TypeRef, 4), vr(4), vr(6)),
 				}
@@ -3064,7 +3062,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(vr(4), vr(3), 0),
 					target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
-					target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+					target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 					target.UXTW(target.X16, reg(i32, 4)),
 				}
 				rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI32))...)
@@ -3090,7 +3088,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.STRWR(reg(i32, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -3108,7 +3106,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.STRBR(reg(ssa.TypeI8, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -3126,7 +3124,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.CMPI(reg(i32, 4), 0), target.CSET(vr(7), target.CondNE),
 				target.STRBR(vr(7), vr(4), vr(6)),
 			},
@@ -3161,7 +3159,7 @@ func TestMachine_Lower(t *testing.T) {
 			op:    ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{5, 3}, Results: []ssa.Value{4}},
 			rows: []asm.Instruction{
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.LDRR(reg(i32, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -3222,7 +3220,7 @@ func TestMachine_Lower(t *testing.T) {
 				}
 				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.String(""))))...)
 				return append(rows,
-					target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.LDR(vr(2), vr(1), int16(jit.OffsetData)),
 					target.LDR(reg(i32, 2), vr(2), int16(jit.OffsetStringLen)),
 				)
@@ -3276,7 +3274,7 @@ func TestMachine_Lower(t *testing.T) {
 			regs: regs{1: i32, 2: i32},
 			op:   ssa.Operation{Op: ssa.OpGuardBounds, Args: []ssa.Value{1, 2}},
 			rows: []asm.Instruction{
-				target.CMP(reg(i32, 1), reg(i32, 2)), target.BCondLabel(target.OpBGT, exit),
+				target.CMP(reg(i32, 1), reg(i32, 2)), target.BCondLabel(target.CondGT, exit),
 			},
 			lower: true,
 		},
@@ -3293,7 +3291,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(3), vr(2), int16(jit.OffsetData)),
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
-				target.CMPI(vr(5), 4095), target.BCondLabel(target.OpBLS, exit),
+				target.CMPI(vr(5), 4095), target.BCondLabel(target.CondLS, exit),
 				target.LDR(reg(i32, 4), vr(4), 4*4095),
 			},
 			lower: true,
@@ -3312,7 +3310,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.STRWR(reg(i32, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -3331,7 +3329,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.LDR(vr(4), vr(3), 0),
 				target.LDR(vr(5), vr(3), int16(jit.OffsetSliceLen)),
 				target.SXTW(vr(6), reg(i32, 3)),
-				target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+				target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 				target.STRBR(reg(ssa.TypeI8, 4), vr(4), vr(6)),
 			},
 			lower: true,
@@ -3407,7 +3405,7 @@ func TestMachine_Lower(t *testing.T) {
 				target.CBZLabel(vr(2), exit),
 				target.LDR(vr(5), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinLen))),
 				target.CMP(vr(4), vr(5)),
-				target.BCondLabel(target.OpBNE, exit),
+				target.BCondLabel(target.CondNE, exit),
 				target.SUBI(vr(2), vr(2), 1),
 				target.STR(vr(2), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin)+int(jit.OffsetBinN))),
 				target.LDR(vr(3), vr(1), int16(3*jit.Sizes*int(jit.SizeofBin))),
@@ -3433,7 +3431,7 @@ func TestMachine_Lower(t *testing.T) {
 					target.CBZLabel(vr(2), exit),
 					target.LDR(vr(5), vr(1), int16(jit.OffsetBinLen)),
 					target.CMP(vr(4), vr(5)),
-					target.BCondLabel(target.OpBNE, exit),
+					target.BCondLabel(target.CondNE, exit),
 					target.SUBI(vr(2), vr(2), 1),
 					target.STR(vr(2), vr(1), int16(jit.OffsetBinN)),
 					target.LDR(vr(3), vr(1), 0),
@@ -3494,14 +3492,14 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(vr(4), vr(3), int16(jit.OffsetStructTyp)),
 					target.LDR(vr(5), vr(4), int16(jit.OffsetStructTypeFields+jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
-					target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+					target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 					target.LDR(vr(7), vr(4), int16(jit.OffsetStructTypeFields)),
 				}
 				rows = append(rows, target.LDI(target.X16, uint64(jit.SizeofStructField))...)
 				return append(rows,
 					target.MUL(vr(8), vr(6), target.X16), target.ADD(vr(8), vr(7), vr(8)),
 					target.LDRB(target.X16, vr(8), int16(jit.OffsetStructFieldKind)),
-					target.CMPI(target.X16, uint16(types.KindI32)), target.BCondLabel(target.OpBNE, exit),
+					target.CMPI(target.X16, uint16(types.KindI32)), target.BCondLabel(target.CondNE, exit),
 					target.LDR(vr(9), vr(3), int16(jit.OffsetStructData)),
 					target.LSLI(vr(10), vr(6), 3), target.ADD(vr(10), vr(9), vr(10)),
 					target.UXTW(target.X16, reg(i32, 4)),
@@ -3524,14 +3522,14 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(vr(4), vr(3), int16(jit.OffsetStructTyp)),
 					target.LDR(vr(5), vr(4), int16(jit.OffsetStructTypeFields+jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
-					target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+					target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 					target.LDR(vr(7), vr(4), int16(jit.OffsetStructTypeFields)),
 				}
 				rows = append(rows, target.LDI(target.X16, uint64(jit.SizeofStructField))...)
 				return append(rows,
 					target.MUL(vr(8), vr(6), target.X16), target.ADD(vr(8), vr(7), vr(8)),
 					target.LDRB(target.X16, vr(8), int16(jit.OffsetStructFieldKind)),
-					target.CMPI(target.X16, uint16(types.KindI8)), target.BCondLabel(target.OpBNE, exit),
+					target.CMPI(target.X16, uint16(types.KindI8)), target.BCondLabel(target.CondNE, exit),
 					target.LDR(vr(9), vr(3), int16(jit.OffsetStructData)),
 					target.LSLI(vr(10), vr(6), 3), target.ADD(vr(10), vr(9), vr(10)),
 					target.SBFX(target.W16, reg(ssa.TypeI8, 4), 0, 8),
@@ -3554,14 +3552,14 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(vr(4), vr(3), int16(jit.OffsetStructTyp)),
 					target.LDR(vr(5), vr(4), int16(jit.OffsetStructTypeFields+jit.OffsetSliceLen)),
 					target.SXTW(vr(6), reg(i32, 3)),
-					target.CMP(vr(6), vr(5)), target.BCondLabel(target.OpBCS, exit),
+					target.CMP(vr(6), vr(5)), target.BCondLabel(target.CondCS, exit),
 					target.LDR(vr(7), vr(4), int16(jit.OffsetStructTypeFields)),
 				}
 				rows = append(rows, target.LDI(target.X16, uint64(jit.SizeofStructField))...)
 				rows = append(rows,
 					target.MUL(vr(8), vr(6), target.X16), target.ADD(vr(8), vr(7), vr(8)),
 					target.LDRB(target.X16, vr(8), int16(jit.OffsetStructFieldKind)),
-					target.CMPI(target.X16, uint16(types.KindRef)), target.BCondLabel(target.OpBNE, exit),
+					target.CMPI(target.X16, uint16(types.KindRef)), target.BCondLabel(target.CondNE, exit),
 					target.LDR(vr(9), vr(3), int16(jit.OffsetStructData)),
 					target.LSLI(vr(10), vr(6), 3), target.ADD(vr(10), vr(9), vr(10)),
 					target.LDR(vr(11), vr(10), 0),
@@ -3588,7 +3586,7 @@ func TestMachine_Lower(t *testing.T) {
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 				rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI32)>>49)...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(4)))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(4)))
 				rows = append(rows, cell(types.I32(0), asm.Label(2))...)
 				return append(rows, target.LDI(reg(ssa.TypeI1, 2), 1)[0], target.BLabel(asm.Label(3)),
 					target.LDI(reg(ssa.TypeI1, 2), 0)[0])
@@ -3602,7 +3600,7 @@ func TestMachine_Lower(t *testing.T) {
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 				rows = append(rows, target.LDI(target.X17, 0x3FF9)...)
-				rows = append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, asm.Label(4)),
+				rows = append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.CondHI, asm.Label(4)),
 					target.ADD(target.X16, target.X16, target.X17))
 				rows = append(rows, cell(types.F64(0), asm.Label(2))...)
 				return append(rows, target.LDI(reg(ssa.TypeI1, 2), 1)[0], target.BLabel(asm.Label(3)),
@@ -3617,7 +3615,7 @@ func TestMachine_Lower(t *testing.T) {
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 				rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI64)>>49)...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(4)))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(4)))
 				rows = append(rows, cell(types.I64(0), asm.Label(2))...)
 				return append(rows, target.LDI(reg(ssa.TypeI1, 2), 1)[0], target.BLabel(asm.Label(3)),
 					target.LDI(reg(ssa.TypeI1, 2), 0)[0])
@@ -3631,7 +3629,7 @@ func TestMachine_Lower(t *testing.T) {
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 				rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI8)>>49)...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(2)))
 				rows = append(rows, cell(types.I8(0), exit)...)
 				return append(rows, target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)))
 			}(),
@@ -3779,11 +3777,11 @@ func TestMachine_Lower(t *testing.T) {
 				dst := reg(c.typ, 2)
 				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 				rows = append(rows, target.LDI(target.X17, types.Mark(c.kind)>>49)...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(2)))
 				rows = append(rows, cell(c.cell, exit)...)
 				rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49))
 				rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(3)),
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, asm.Label(3)),
 					target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
 					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 					target.ADD(vr(2), target.X16, vr(2)),
@@ -3801,12 +3799,12 @@ func TestMachine_Lower(t *testing.T) {
 		rows: func() []asm.Instruction {
 			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 			rows = append(rows, target.LDI(target.X17, 0x3FF9)...)
-			rows = append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, asm.Label(2)),
+			rows = append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.CondHI, asm.Label(2)),
 				target.ADD(target.X16, target.X16, target.X17))
 			rows = append(rows, cell(types.F64(0), exit)...)
 			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49))
 			rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
-			return append(append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(3)),
+			return append(append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, asm.Label(3)),
 				target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
 				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 				target.ADD(vr(2), target.X16, vr(2)),
@@ -3823,17 +3821,17 @@ func TestMachine_Lower(t *testing.T) {
 		rows: func() []asm.Instruction {
 			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 			rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI64)>>49)...)
-			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)))
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(2)))
 			rows = append(rows, cell(types.I64(0), exit)...)
-			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, asm.Label(3)))
+			rows = append(rows, target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49), target.TSTI(target.X16, 1), target.BCondLabel(target.CondEQ, asm.Label(3)))
 			rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
-			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, asm.Label(3)),
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, asm.Label(3)),
 				target.SBFX(vr(2), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(2), vr(2), 4),
 				target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
 				target.ADD(vr(2), target.X16, vr(2)),
 				target.LDR(target.X16, vr(2), 0))
 			rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
-			return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 				target.LDR(reg(i64, 2), vr(2), int16(jit.OffsetData)), target.LDR(reg(i64, 2), reg(i64, 2), 0), target.BLabel(asm.Label(4)),
 				target.SBFX(reg(i64, 2), reg(ssa.TypeRef, 1), 0, 49))
 		}(),
@@ -3867,7 +3865,7 @@ func TestMachine_Lower(t *testing.T) {
 			rows: func() []asm.Instruction {
 				rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 				rows = append(rows, target.LDI(target.X17, types.Mark(c.kind)>>49)...)
-				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)), target.BLabel(exit))
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(2)), target.BLabel(exit))
 				return append(rows, c.more(reg(c.typ, 2))...)
 			}(),
 			lower: true,
@@ -3880,7 +3878,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows: func() []asm.Instruction {
 			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 			rows = append(rows, target.LDI(target.X17, 0x3FF9)...)
-			return append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, asm.Label(2)), target.ADD(target.X16, target.X16, target.X17), target.BLabel(exit),
+			return append(rows, target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.CondHI, asm.Label(2)), target.ADD(target.X16, target.X16, target.X17), target.BLabel(exit),
 				target.FMOV(reg(f64, 2), reg(ssa.TypeRef, 1)))
 		}(),
 		lower: true,
@@ -3892,7 +3890,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows: func() []asm.Instruction {
 			rows := []asm.Instruction{target.LSRI(target.X16, reg(ssa.TypeRef, 1), 49)}
 			rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI64)>>49)...)
-			return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, asm.Label(2)), target.BLabel(exit),
+			return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, asm.Label(2)), target.BLabel(exit),
 				target.SBFX(reg(i64, 2), reg(ssa.TypeRef, 1), 0, 49))
 		}(),
 		lower: true,
@@ -4054,7 +4052,7 @@ func TestMachine_Lower(t *testing.T) {
 		return []asm.Instruction{
 			target.LDR(vr(used), vr(w.data), offset(jit.OffsetMapUsed)), target.ADDI(vr(want), vr(used), 1), target.LSLI(vr(want), vr(want), 2),
 			target.ADDI(vr(limit), vr(w.mask), 1), target.LSLI(target.X16, vr(limit), 1), target.ADD(vr(limit), vr(limit), target.X16),
-			target.CMP(vr(want), vr(limit)), target.BCondLabel(target.OpBGT, exit),
+			target.CMP(vr(want), vr(limit)), target.BCondLabel(target.CondGT, exit),
 			target.CMPI(vr(w.free), 0), target.CSEL(vr(w.index), vr(w.free), vr(w.index), target.CondGE),
 			target.STRBR(vr(w.tag), vr(w.ctrl), vr(w.index)),
 			target.LSLI(vr(w.slot), vr(w.index), 4), target.ADD(vr(w.slot), vr(w.slots), vr(w.slot)),
@@ -4089,9 +4087,9 @@ func TestMachine_Lower(t *testing.T) {
 	probe := func(w walk, key asm.Reg, loop, next, hit, miss asm.Label, content ...asm.Instruction) []asm.Instruction {
 		rows := []asm.Instruction{
 			target.LDRBR(vr(w.state), vr(w.ctrl), vr(w.index)), target.CBZLabel(vr(w.state), miss),
-			target.CMP(vr(w.state), vr(w.tag)), target.BCondLabel(target.OpBNE, next),
+			target.CMP(vr(w.state), vr(w.tag)), target.BCondLabel(target.CondNE, next),
 			target.LSLI(vr(w.slot), vr(w.index), 4), target.ADD(vr(w.slot), vr(w.slots), vr(w.slot)),
-			target.LDR(vr(w.word), vr(w.slot), 0), target.CMP(vr(w.word), key), target.BCondLabel(target.OpBEQ, hit),
+			target.LDR(vr(w.word), vr(w.slot), 0), target.CMP(vr(w.word), key), target.BCondLabel(target.CondEQ, hit),
 		}
 		rows = append(rows, content...)
 		if w.free != 0 {
@@ -4100,8 +4098,8 @@ func TestMachine_Lower(t *testing.T) {
 				step = w.step
 			}
 			rows = append(rows,
-				target.CMPI(vr(w.state), jit.SlotDead), target.BCondLabel(target.OpBNE, step),
-				target.CMPI(vr(w.free), 0), target.BCondLabel(target.OpBGE, step),
+				target.CMPI(vr(w.state), jit.SlotDead), target.BCondLabel(target.CondNE, step),
+				target.CMPI(vr(w.free), 0), target.BCondLabel(target.CondGE, step),
 				target.MOV(vr(w.free), vr(w.index)),
 			)
 		}
@@ -4113,7 +4111,7 @@ func TestMachine_Lower(t *testing.T) {
 			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 			[]asm.Instruction{
 				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, skip),
+				target.BCondLabel(target.CondNE, skip),
 				target.SBFX(target.X17, ref, 0, 32),
 				target.CBZLabel(target.X17, skip),
 			},
@@ -4127,14 +4125,14 @@ func TestMachine_Lower(t *testing.T) {
 			target.LDI(target.X17, types.Mark(types.KindRef)>>49),
 			[]asm.Instruction{
 				target.CMP(target.X16, target.X17),
-				target.BCondLabel(target.OpBNE, resume),
+				target.BCondLabel(target.CondNE, resume),
 				target.SBFX(target.X17, old, 0, 32),
 				target.CBZLabel(target.X17, resume),
 			},
 			counter,
 			[]asm.Instruction{
 				target.CMPI(target.X17, 1),
-				target.BCondLabel(target.OpBLE, exit),
+				target.BCondLabel(target.CondLE, exit),
 				target.SUBI(target.X17, target.X17, 1),
 				target.STR(target.X17, target.X16, 0),
 			},
@@ -4194,7 +4192,7 @@ func TestMachine_Lower(t *testing.T) {
 	// the size -2 and the word the reserved tag 111, which no table holds.
 	longKey := func(raw asm.VReg, from int, tagged bool, big, done asm.Label) []asm.Instruction {
 		word, base, size := vr(from), vr(from+1), vr(from+2)
-		rows := []asm.Instruction{target.SBFX(target.X16, raw, 0, types.VBits), target.CMP(target.X16, raw), target.BCondLabel(target.OpBNE, big)}
+		rows := []asm.Instruction{target.SBFX(target.X16, raw, 0, types.VBits), target.CMP(target.X16, raw), target.BCondLabel(target.CondNE, big)}
 		if tagged {
 			rows = append(rows, target.ANDI(word, raw, types.VMask))
 			rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI64))...)
@@ -4216,7 +4214,7 @@ func TestMachine_Lower(t *testing.T) {
 			move, mask = target.FMOV(target.W16, key), 1<<31-1
 		}
 		return []asm.Instruction{
-			target.FCMP(key, key), target.BCondLabel(target.OpBVS, nan), move,
+			target.FCMP(key, key), target.BCondLabel(target.CondVS, nan), move,
 			target.TSTI(target.X16, mask), target.CSEL(vr(into), target.XZR, target.X16, target.CondEQ),
 		}
 	}
@@ -4227,7 +4225,7 @@ func TestMachine_Lower(t *testing.T) {
 	checkRef := func(ref asm.Reg, miss asm.Label) []asm.Instruction {
 		rows := []asm.Instruction{target.LSRI(target.X16, ref, types.VBits)}
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>types.VBits)...)
-		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, miss))
+		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, miss))
 	}
 	// hashRows is String.Hash of the size n bytes at ptr, through the eleven
 	// registers from from on, the last of them the hash: a loop of 16-byte mixes
@@ -4239,13 +4237,13 @@ func TestMachine_Lower(t *testing.T) {
 		rows := slices.Concat(target.LDI(k0, types.HashMix0), target.LDI(k1, types.HashMix1), target.LDI(target.X17, types.Hashkey()))
 		return append(rows,
 			target.EOR(h, target.X17, n), target.MOVZ(a, 0, 0), target.MOVZ(b, 0, 0),
-			target.CMPI(n, 8), target.BCondLabel(target.OpBCC, short),
+			target.CMPI(n, 8), target.BCondLabel(target.CondCC, short),
 			target.ADD(e, ptr, n), target.SUBI(e, e, 8), target.MOV(q, ptr),
-			target.CMP(q, e), target.BCondLabel(target.OpBCS, last),
+			target.CMP(q, e), target.BCondLabel(target.CondCS, last),
 			target.LDR(t, q, 0), target.EOR(t, t, k1), target.EOR(u, h, k0), target.MUL(v, t, u), target.UMULH(h, t, u), target.EOR(h, h, v),
 			target.ADDI(q, q, 8), target.BLabel(loop),
 			target.LDR(a, e, 0), target.BLabel(fold),
-			target.CMPI(n, 4), target.BCondLabel(target.OpBCC, tiny),
+			target.CMPI(n, 4), target.BCondLabel(target.CondCC, tiny),
 			target.LDR(target.W16, ptr, 0), target.MOV(a, target.X16),
 			target.ADD(t, ptr, n), target.SUBI(t, t, 4), target.LDR(target.W16, t, 0), target.MOV(b, target.X16), target.BLabel(fold),
 			target.CBZLabel(n, fold),
@@ -4289,7 +4287,7 @@ func TestMachine_Lower(t *testing.T) {
 			text(word, vr(from), vr(from+1), vr(from+2), vr(from+3), next),
 			[]asm.Instruction{target.MOV(vr(from+4), ptr)},
 			strcmp([2]asm.VReg{vr(from + 2), size}, [2]asm.VReg{vr(from + 3), vr(from + 4)}, vr(from+5), labels[0], labels[1], labels[2], labels[3], labels[4], true),
-			[]asm.Instruction{target.BCondLabel(target.OpBEQ, hit)},
+			[]asm.Instruction{target.BCondLabel(target.CondEQ, hit)},
 		)
 	}
 	// stringGet is map.get or map.lookup of a String key in a map of i32
@@ -4402,16 +4400,16 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI32)>>49)...)
 		rows = append(rows,
 			target.SUB(target.X16, target.X16, target.X17),
-			target.CMPI(target.X16, 1), target.BCondLabel(target.OpBLS, small),
-			target.CMNI(target.X16, 1), target.BCondLabel(target.OpBEQ, refer),
-			target.CMNI(target.X16, 2), target.BCondLabel(target.OpBEQ, same),
-			target.CMNI(target.X16, 3), target.BCondLabel(target.OpBEQ, exit),
-			target.CMPI(target.X16, 2), target.BCondLabel(target.OpBEQ, flag),
+			target.CMPI(target.X16, 1), target.BCondLabel(target.CondLS, small),
+			target.CMNI(target.X16, 1), target.BCondLabel(target.CondEQ, refer),
+			target.CMNI(target.X16, 2), target.BCondLabel(target.CondEQ, same),
+			target.CMNI(target.X16, 3), target.BCondLabel(target.CondEQ, exit),
+			target.CMPI(target.X16, 2), target.BCondLabel(target.CondEQ, flag),
 			target.LSLI(target.X16, ref, 1),
 		)
 		rows = append(rows, target.LDI(target.X17, 0xFFE0<<48)...)
 		rows = append(rows,
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, nan),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondHI, nan),
 			target.CMPI(target.X16, 0), target.CSEL(word, target.XZR, ref, target.CondEQ),
 			target.MOV(base, word), target.BLabel(done),
 			// small
@@ -4436,11 +4434,11 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, hashRows(vr(from+7), vr(from+6), from+8, hashLabels[0], hashLabels[1], hashLabels[2], hashLabels[3], hashLabels[4])...)
 		rows = append(rows, target.MOV(base, vr(from+18)), target.BLabel(done))
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, ident))
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, ident))
 		rows = append(rows, heapOf(ref, cell)...)
 		rows = append(rows,
 			target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0),
-			target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.OpBEQ, exit),
+			target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.CondEQ, exit),
 			target.MOV(word, ref), target.MOV(base, cell), target.MOV(ptr, cell), target.MOVN(size, 1, 0), target.BLabel(done),
 			// identity
 			target.MOV(word, ref), target.MOV(base, ref),
@@ -4450,13 +4448,13 @@ func TestMachine_Lower(t *testing.T) {
 	// longContent is the probe's check of a tag hit whose word differs from a wide
 	// key's: a slot holding an I64 cell of the key's value (ptr) is a hit.
 	longContent := func(word, got, heap asm.VReg, ptr asm.Reg, size asm.VReg, next, hit asm.Label) []asm.Instruction {
-		rows := slices.Concat([]asm.Instruction{target.CMNI(size, 2), target.BCondLabel(target.OpBNE, next)},
+		rows := slices.Concat([]asm.Instruction{target.CMNI(size, 2), target.BCondLabel(target.CondNE, next)},
 			checkRef(word, next), heapOf(word, heap), []asm.Instruction{target.LDR(target.X16, heap, 0)})
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
 		return append(rows,
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, next),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, next),
 			target.LDR(got, heap, int16(jit.OffsetData)), target.LDR(got, got, 0),
-			target.CMP(got, ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next),
+			target.CMP(got, ptr), target.BCondLabel(target.CondEQ, hit), target.BLabel(next),
 		)
 	}
 	// anyContent is the probe's content check of an any map: a key of size -1
@@ -4464,7 +4462,7 @@ func TestMachine_Lower(t *testing.T) {
 	// longContent), and any other by a String's content, through the registers
 	// after the cell's.
 	anyContent := func(word asm.VReg, from int, ptr, size asm.VReg, next, hit, text asm.Label, labels [5]asm.Label) []asm.Instruction {
-		rows := []asm.Instruction{target.CMPI(size, 0), target.BCondLabel(target.OpBGE, text)}
+		rows := []asm.Instruction{target.CMPI(size, 0), target.BCondLabel(target.CondGE, text)}
 		rows = append(rows, longContent(word, vr(from), vr(from+1), ptr, size, next, hit)...)
 		return append(rows, content(word, from+2, ptr, size, next, hit, labels)...)
 	}
@@ -4495,7 +4493,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows := slices.Concat(box32(reg(i32, 4)), tableOf(ref, 2), longKey(raw, 4, false, 4, 5), words(w), home(w, vr(5)),
 			[]asm.Instruction{target.MOVN(vr(w.free), 0, 0)},
 			probe(w, vr(4), 6, 7, 2, 3, longContent(vr(w.word), vr(w.word+1), vr(w.word+2), raw, vr(6), 7, 2)...))
-		rows = append(rows, target.CMNI(vr(6), 2), target.BCondLabel(target.OpBEQ, exit))
+		rows = append(rows, target.CMNI(vr(6), 2), target.BCondLabel(target.CondEQ, exit))
 		rows = append(rows, insert(w, w.word+3, vr(4), value)...)
 		return append(rows, target.BLabel(resume), target.STR(value, vr(w.slot), 8))
 	}
@@ -4545,7 +4543,7 @@ func TestMachine_Lower(t *testing.T) {
 		rows := slices.Concat(box32(reg(i32, 4)), tableOf(ref, 2), anyKey(key, 4, [7]asm.Label{4, 5, 6, 7, 8, 9, 10}, [5]asm.Label{11, 12, 13, 14, 15}, exit), words(w), home(w, vr(5)),
 			[]asm.Instruction{target.MOVN(vr(w.free), 0, 0)},
 			probe(w, vr(4), 16, 17, 2, 3, anyContent(vr(w.word), w.word+1, vr(6), vr(7), 17, 2, 18, [5]asm.Label{19, 20, 21, 22, 23})...))
-		rows = append(rows, target.CMNI(vr(7), 2), target.BCondLabel(target.OpBEQ, exit))
+		rows = append(rows, target.CMNI(vr(7), 2), target.BCondLabel(target.CondEQ, exit))
 		rows = append(rows, insert(w, w.word+9, vr(4), value)...)
 		rows = append(rows, retained(vr(4), 25)...)
 		return append(rows, target.BLabel(resume), target.STR(value, vr(w.slot), 8))
@@ -4857,23 +4855,23 @@ func TestMachine_Lower(t *testing.T) {
 		handle := reg(ref, 1)
 		rows := []asm.Instruction{target.LSRI(target.X16, handle, 49)}
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>49)...)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit), target.SBFX(target.X17, handle, 0, 32), target.CBZLabel(target.X17, exit))
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit), target.SBFX(target.X17, handle, 0, 32), target.CBZLabel(target.X17, exit))
 		rows = append(rows, counter...)
 		rows = append(rows,
-			target.CMPI(target.X17, 1), target.BCondLabel(target.OpBNE, exit),
+			target.CMPI(target.X17, 1), target.BCondLabel(target.CondNE, exit),
 			target.SBFX(vr(1), handle, 0, 32), target.LSLI(vr(1), vr(1), 4),
 			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(1), target.X16, vr(1)),
 			target.LDR(target.X16, vr(1), 0),
 		)
 		rows = append(rows, target.LDI(target.X17, uint64(continuation.Itab))...)
 		rows = append(rows,
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 			target.LDR(vr(2), vr(1), int16(jit.OffsetData)),
 			target.LDRB(target.X16, vr(2), int16(continuation.State)),
-			target.CMPI(target.X16, uint16(continuation.Fresh)), target.BCondLabel(target.OpBEQ, 2),
-			target.CMPI(target.X16, uint16(continuation.Suspended)), target.BCondLabel(target.OpBNE, exit),
+			target.CMPI(target.X16, uint16(continuation.Fresh)), target.BCondLabel(target.CondEQ, 2),
+			target.CMPI(target.X16, uint16(continuation.Suspended)), target.BCondLabel(target.CondNE, exit),
 			target.LDR(vr(3), vr(2), int16(continuation.Cursor)), target.CBZLabel(vr(3), exit),
-			target.LDRB(target.X16, vr(3), int16(continuation.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.OpBNE, exit),
+			target.LDRB(target.X16, vr(3), int16(continuation.Family)), target.CMPI(target.X16, uint16(family)), target.BCondLabel(target.CondNE, exit),
 		)
 		rows = append(rows, body...)
 		rows = append(rows, target.LDI(target.X16, uint64(continuation.Suspended))...)
@@ -4895,23 +4893,23 @@ func TestMachine_Lower(t *testing.T) {
 			target.AND(target.X16, target.X16, target.X17), target.CBNZLabel(target.X16, exit),
 			target.LDR(vr(4), vr(3), it+int16(jit.OffsetIteratorMap)),
 			target.LDR(target.X16, vr(3), it+int16(jit.OffsetIteratorGen)), target.LDR(target.X17, vr(4), int16(jit.OffsetMapGen)),
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 			target.LDR(target.X16, vr(3), it+int16(jit.OffsetIteratorEpoch)), target.LDR(target.X16, target.X16, int16(jit.OffsetEpochNext)),
 			target.CBNZLabel(target.X16, exit),
 			target.LDR(target.X16, vr(4), int16(jit.OffsetMapTyp)), target.LDRH(target.X16, target.X16, int16(jit.OffsetMapTypeKinds)),
 		}
 		rows = append(rows, target.LDI(target.X17, uint64(key)|uint64(elem)<<8)...)
 		rows = append(rows,
-			target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 			target.LDR(vr(5), vr(3), it+int16(jit.OffsetIteratorPos)), target.LDR(vr(6), vr(4), int16(jit.OffsetMapUsed)),
 			target.LDR(vr(7), vr(4), int16(jit.OffsetMapOrder)), target.LDR(vr(8), vr(4), int16(jit.OffsetMapCtrl)),
 			target.LDR(vr(9), vr(4), int16(jit.OffsetMapPos)),
 			target.SUBI(vr(5), vr(5), 1),
 			target.ADDI(vr(5), vr(5), 1),
-			target.CMP(vr(5), vr(6)), target.BCondLabel(target.OpBGE, exit),
+			target.CMP(vr(5), vr(6)), target.BCondLabel(target.CondGE, exit),
 			target.LDRR(target.W16, vr(7), vr(5)), target.LDRBR(target.X17, vr(8), target.X16),
-			target.TSTI(target.X17, jit.SlotFull), target.BCondLabel(target.OpBEQ, 3),
-			target.LDRR(target.W17, vr(9), target.X16), target.CMP(target.X17, vr(5)), target.BCondLabel(target.OpBNE, 3),
+			target.TSTI(target.X17, jit.SlotFull), target.BCondLabel(target.CondEQ, 3),
+			target.LDRR(target.W17, vr(9), target.X16), target.CMP(target.X17, vr(5)), target.BCondLabel(target.CondNE, 3),
 			target.LDR(vr(10), vr(4), int16(jit.OffsetMapSlots)), target.LSLI(target.X16, target.X16, 4), target.ADD(vr(10), vr(10), target.X16),
 			target.ADDI(vr(5), vr(5), 1),
 		)
@@ -4947,14 +4945,14 @@ func TestMachine_Lower(t *testing.T) {
 			itab = jit.Itab((*types.Array)(nil))
 		}
 		rows = append(rows, target.LDI(target.X17, uint64(itab))...)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit), target.LDR(vr(6), vr(5), int16(jit.OffsetData)))
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit), target.LDR(vr(6), vr(5), int16(jit.OffsetData)))
 		if elem == types.KindRef {
 			rows = append(rows, target.ADDI(vr(6), vr(6), uint16(jit.OffsetArrayElems)))
 		}
 		rows = append(rows,
 			target.LDR(vr(7), vr(6), 0), target.LDR(vr(8), vr(6), int16(jit.OffsetSliceLen)),
 			target.LDR(vr(9), vr(3), int16(continuation.Pos)),
-			target.CMP(vr(9), vr(8)), target.BCondLabel(target.OpBGE, exit),
+			target.CMP(vr(9), vr(8)), target.BCondLabel(target.CondGE, exit),
 		)
 		rows = append(rows, element...)
 		if index != nil {
@@ -4969,14 +4967,14 @@ func TestMachine_Lower(t *testing.T) {
 	// its payload; inline and done are its labels.
 	wide := func(offset int16, word int, dst asm.Reg, inline, done asm.Label) []asm.Instruction {
 		vr := guarded
-		rows := []asm.Instruction{target.LDR(vr(word), vr(10), offset), target.LSRI(target.X16, vr(word), types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.OpBEQ, inline)}
+		rows := []asm.Instruction{target.LDR(vr(word), vr(10), offset), target.LSRI(target.X16, vr(word), types.VBits), target.TSTI(target.X16, 1), target.BCondLabel(target.CondEQ, inline)}
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindRef)>>types.VBits)...)
-		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, inline),
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, inline),
 			target.SBFX(vr(word+1), vr(word), 0, 32), target.LSLI(vr(word+1), vr(word+1), 4),
 			target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)), target.ADD(vr(word+1), target.X16, vr(word+1)),
 			target.LDR(target.X16, vr(word+1), 0))
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
-		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, exit),
+		return append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 			target.LDR(dst, vr(word+1), int16(jit.OffsetData)), target.LDR(dst, dst, 0), target.BLabel(done),
 			target.SBFX(dst, vr(word), 0, types.VBits))
 	}
@@ -5963,11 +5961,10 @@ func lower(t testing.TB, m compile.Machine, f *ssa.Function, fn *types.Function,
 	t.Helper()
 	assembly, err := compile.Lower(pass.NewManager(), f, compile.Unit{Function: fn, Module: transform.Module{Objects: objects}, Address: address, OSR: osr}, m)
 	require.NoError(t, err)
-	buffer, err := asm.NewBuffer(target.New(), len(assembly.Bytes))
+	buffer, err := asm.NewBuffer(target.New(), assembly.Bytes)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, buffer.Free()) })
-	body, err := buffer.Link(assembly.Bytes)
-	require.NoError(t, err)
+	body := buffer.Address()
 	return body + uintptr(assembly.Start), assembly.Exits
 }
 
