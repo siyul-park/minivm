@@ -963,7 +963,7 @@ func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, err
 
 	// Raise each capacity below its minimum to that minimum.
 	opt.frame = max(opt.frame, 1)
-	opt.stack = max(opt.stack, 1)
+	opt.stack = max(opt.stack, len(prog.Locals), 1)
 	opt.heap = max(opt.heap, 0)
 	opt.tick = max(opt.tick, 1)
 
@@ -1161,10 +1161,7 @@ func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), arg
 	saved := *i.fr
 	defer func() {
 		if err != nil {
-			i.unwind(1)
-			for _, value := range i.stack[base:i.sp] {
-				i.heap.Release(value)
-			}
+			err = i.abandon(1, base, err)
 		}
 		i.sp = base
 		i.fr = &i.frames[0]
@@ -1232,10 +1229,7 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 		err = i.fault(fault)
 	}
 	if err != nil {
-		i.unwind(fp + 1)
-		for _, value := range i.stack[base:i.sp] {
-			i.heap.Release(value)
-		}
+		err = i.abandon(fp+1, base, err)
 	} else {
 		i.finish()
 		n = copy(results, i.stack[base:i.sp])
@@ -1448,8 +1442,13 @@ func (i *Interpreter) retire(returns int) {
 	if i.depth() < returns {
 		panic(ErrStackUnderflow)
 	}
-	for _, value := range i.stack[f.bp : i.sp-returns] {
-		i.heap.Release(value)
+	// drop, spelled out: calling it costs a call in stack code 4 %.
+	words := i.stack[f.bp : i.sp-returns]
+	for k, w := range words {
+		if w.IsRef() && w != types.BoxedNull {
+			words[k] = types.BoxedNull
+			i.heap.Dec(w.Ref())
+		}
 	}
 	switch returns {
 	case 0:
@@ -1885,7 +1884,7 @@ func (i *Interpreter) over(callee types.Boxed) *Continuation {
 				called = true
 				n, tag, err := fn.Fn(i, params, results)
 				if err == nil && tag != nil && !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
-					i.drop(results, n)
+					i.drop(reported(results, n))
 					return 0, nil, ErrTypeMismatch
 				}
 				return n, tag, err
@@ -2232,7 +2231,7 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 		want = len(tag.Type.Params)
 	}
 	if err == nil && (k != want || k > room) {
-		i.drop(results, k)
+		i.drop(reported(results, k))
 		err = ErrTypeMismatch
 	}
 	if err != nil {
@@ -2240,9 +2239,7 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 		i.finish()
 		panic(err)
 	}
-	for _, arg := range i.stack[p.sp:top] {
-		i.heap.Release(arg)
-	}
+	i.drop(i.stack[p.sp:top])
 	copy(i.stack[p.sp:], results[:k])
 	i.sp = p.sp + k
 	if tag != nil {
@@ -2270,37 +2267,20 @@ func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, 
 	}
 	room := i.sp - top
 	if tag == nil || k != len(tag.Type.Params) || k > room || !slices.EqualFunc(tag.Type.Returns, fn.Typ.Returns, types.Type.Equals) {
-		i.drop(i.stack[top:i.sp], k)
+		i.drop(reported(i.stack[top:i.sp], k))
 		i.sp = top
 		panic(ErrTypeMismatch)
 	}
-	i.releaseArgs(i.stack[base:top])
+	i.drop(i.stack[base:top])
 	copy(i.stack[base:], i.stack[top:top+k])
 	i.sp = base + k
 	i.suspend(tag, 1, tail)
 }
 
-// releaseArgs releases the arguments a host body borrowed. Each word goes before
-// its count, so a Close that panics leaves none without one.
-func (i *Interpreter) releaseArgs(args []types.Boxed) {
-	for k, v := range args {
-		if v.IsRef() {
-			args[k] = types.BoxedNull
-			i.heap.Release(v)
-		}
-	}
-}
-
-// drop releases the values a host body wrote to results before the count k it
-// reported proved wrong, at most every value results holds. It clears each
-// slot before releasing it, so a stack sweep after a panicking release (a
-// value's Close) does not release a value again.
-func (i *Interpreter) drop(results []types.Boxed, k int) {
-	for j := range results[:min(max(k, 0), len(results))] {
-		v := results[j]
-		results[j] = 0
-		i.heap.Release(v)
-	}
+// reported is the part of results that a host body's count n names. A word past
+// it was never handed over, so no reference of it is the VM's to release.
+func reported(results []types.Boxed, n int) []types.Boxed {
+	return results[:min(max(n, 0), len(results))]
 }
 
 // suspend suspends with tag the running frame at an instruction of width, its
@@ -2371,9 +2351,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	}
 	if tail && i.fp > 1 {
 		f, end := i.fr, i.sp-n
-		for _, v := range i.stack[f.bp:end] {
-			i.heap.Release(v)
-		}
+		i.drop(i.stack[f.bp:end])
 		copy(i.stack[f.bp:], i.stack[end:i.sp])
 		i.sp = f.bp + n
 		if f.release {
@@ -2408,6 +2386,17 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	i.stack[i.sp] = types.BoxRef(ref)
 	i.sp++
 	i.deliver(p.clause, tag)
+}
+
+// drop releases the references of words. Each word goes before its count, so a
+// Close that panics leaves none without one.
+func (i *Interpreter) drop(words []types.Boxed) {
+	for k, w := range words {
+		if w.IsRef() {
+			words[k] = types.BoxedNull
+			i.heap.Release(w)
+		}
+	}
 }
 
 // depth is the number of operands of the running frame: what lies below is its
@@ -2675,14 +2664,9 @@ func (i *Interpreter) land(fp int, h instr.Handler, exc types.Boxed) {
 			e.SetFrames(i.trace())
 		}
 	}
-	i.unwind(fp)
 	f := &i.frames[fp-1]
 	base := f.bp + max(h.Depth, f.fn.slots)
-	for i.sp > base {
-		// Off the stack first: a Close may panic.
-		i.sp--
-		i.heap.Release(i.stack[i.sp])
-	}
+	i.unwind(fp, base)
 	i.stack[base] = exc
 	i.sp = base + 1
 	f.ip = h.Catch
@@ -2700,20 +2684,36 @@ func (i *Interpreter) spend(work int) {
 	}
 }
 
+// abandon unwinds as unwind does past every Close that panics, and returns err
+// joined with those panics.
+func (i *Interpreter) abandon(fp, base int, err error) (out error) {
+	defer func() {
+		if failure := i.cause(recover()); failure != nil {
+			out = i.abandon(fp, base, errors.Join(err, failure))
+		}
+	}()
+	i.unwind(fp, base)
+	return err
+}
+
 // unwind drops the frames above the first fp, releasing each one's function
-// reference, and ends the continuations they ran. Operand slots are the
-// caller's to release.
-func (i *Interpreter) unwind(fp int) {
+// reference, ends the continuations they ran, and releases the stack down to
+// base. What it releases is gone first, so that it goes on where a Close that
+// panics stopped it.
+func (i *Interpreter) unwind(fp, base int) {
 	for i.fp > fp {
-		f := &i.frames[i.fp-1]
+		i.fp--
+		f := i.frames[i.fp]
+		i.frames[i.fp].fn, i.frames[i.fp].upvals = nil, nil
 		if f.release {
 			i.heap.Dec(f.ref)
 		}
-		f.fn = nil
-		f.upvals = nil
-		i.fp--
 	}
 	i.finish()
+	for i.sp > base {
+		i.sp--
+		i.heap.Release(i.stack[i.sp])
+	}
 }
 
 // finish ends every continuation whose prompt is at or above the frame count:

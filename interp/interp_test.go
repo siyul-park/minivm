@@ -10874,6 +10874,17 @@ func TestWithFrame(t *testing.T) {
 }
 
 func TestWithStack(t *testing.T) {
+	t.Run("holds the locals of the module whatever it is given", func(t *testing.T) {
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32()))
+		vm, err := interp.New(prog, interp.WithStack(1))
+		require.NoError(t, err)
+		defer vm.Close()
+		require.Equal(t, 3, vm.Len())
+		vm.Reset()
+		require.NoError(t, vm.Run(context.Background()))
+		require.Equal(t, 3, vm.Len())
+	})
+
 	t.Run("reports overflow", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3),
@@ -16246,6 +16257,156 @@ func TestNew(t *testing.T) {
 }
 
 func TestInterpreter_Run(t *testing.T) {
+	t.Run("catches the panic of a Close a call runs over its arguments", func(t *testing.T) {
+		alloc := func(v func() types.Value) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := vm.Alloc(v())
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		}
+		plain := alloc(func() types.Value { return &trackedValue{} })
+		closer := alloc(func() types.Value { return &observerCloser{observe: func() { panic(interp.ErrDivideByZero) }} })
+		pair := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}
+		empty := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+		host := interp.NewHostFunction(pair, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, nil, nil })
+		tail := types.NewFunction(pair, nil, []instr.Instruction{instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.RETURN_CALL)})
+		call := []instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)}
+		for _, tt := range []struct {
+			name string
+			fn   types.Value
+			call []instr.Instruction
+		}{
+			{"a return", types.NewFunction(pair, nil, []instr.Instruction{instr.MustNew(instr.RETURN)}), call},
+			{"a tail call", tail, call},
+			{"a host function", host, call},
+			{"a host body", host, []instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME, 0, 0)}},
+		} {
+			for _, tier := range []struct {
+				name string
+				opt  interp.Option
+			}{{"stack", interp.WithTick(1)}, {"register", interp.WithThreshold(-1)}, {"native", interp.WithThreshold(1)}} {
+				t.Run(tt.name+" in "+tier.name+" code", func(t *testing.T) {
+					code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}
+					code = append(append(code, tt.call...), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.ERROR_CODE))
+					end := len(instr.Marshal(code)) - 1
+					prog := program.New(code, program.WithConstants(plain, closer, tt.fn, empty), program.WithHandlers(instr.Handler{End: end, Catch: end}))
+					vm := interp.MustNew(prog, tier.opt)
+					defer vm.Close()
+					base := len(objectsOf(vm))
+					for range 64 {
+						require.NoError(t, vm.Run(context.Background()))
+						code, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.I32(interp.TrapCodeDivideByZero), code)
+						require.Len(t, objectsOf(vm), base)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("releases only what a host body's count names", func(t *testing.T) {
+		returns := &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny(), types.TypeAny()}}
+		alloc := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := vm.Alloc(&trackedValue{})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		many := interp.NewHostFunction(returns, func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+			vm.Heap().Retain(params[0])
+			results[0] = params[0]
+			return 3, nil, nil
+		})
+		few := interp.NewHostFunction(returns, func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+			vm.Heap().Retain(params[0])
+			results[0], results[1] = params[0], params[0]
+			return 1, nil, nil
+		})
+		for _, tt := range []struct {
+			name string
+			fn   types.Value
+			call []instr.Instruction
+		}{
+			{"too many of a host function", many, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}},
+			{"too few of a host function", few, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}},
+			{"too many of a host body", many, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME, 0, 0)}},
+			{"too few of a host body", few, []instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME, 0, 0)}},
+		} {
+			for _, tier := range []struct {
+				name string
+				opt  interp.Option
+			}{{"stack", interp.WithTick(1)}, {"register", interp.WithThreshold(-1)}, {"native", interp.WithThreshold(1)}} {
+				t.Run(tt.name+" in "+tier.name+" code", func(t *testing.T) {
+					code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.GLOBAL_SET, 0)}
+					// Leave references above the stack top.
+					code = append(code, slices.Repeat([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, 5)...)
+					code = append(code, slices.Repeat([]instr.Instruction{instr.MustNew(instr.DROP)}, 5)...)
+					code = append(append(code, instr.MustNew(instr.GLOBAL_GET, 0)), tt.call...)
+					code = append(code, instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.ERROR_CODE))
+					end := len(instr.Marshal(code)) - 1
+					prog := program.New(code, program.WithConstants(alloc, tt.fn), program.WithGlobals(types.TypeAny()), program.WithHandlers(instr.Handler{End: end, Catch: end}))
+					vm := interp.MustNew(prog, tier.opt)
+					defer vm.Close()
+					base := len(objectsOf(vm))
+					for range 64 {
+						require.NoError(t, vm.Run(context.Background()))
+						code, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.I32(interp.TrapCodeTypeMismatch), code)
+						kept, err := vm.Global(0)
+						require.NoError(t, err)
+						n, err := vm.RefCount(kept.Ref())
+						require.NoError(t, err)
+						require.Equal(t, 1, n)
+						require.Len(t, objectsOf(vm), base+1)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("catches the panic of a Close a loop runs after it dropped an operand", func(t *testing.T) {
+		head := []instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.LOCAL_SET, 0),
+		}
+		loop := []instr.Instruction{
+			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_TEE, 1),
+			instr.MustNew(instr.I32_CONST, 64), instr.MustNew(instr.I32_LT_S),
+		}
+		loop = append(loop, instr.MustNew(instr.BR_IF, uint64(0x10000-len(instr.Marshal(loop))-3)))
+		// The operand goes first, then the last reference of the closer.
+		tail := []instr.Instruction{
+			instr.MustNew(instr.DROP), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.GLOBAL_SET, 0),
+			instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.ERROR_CODE),
+		}
+		code := append(append(head, loop...), tail...)
+		end := len(instr.Marshal(code)) - 1
+		prog := program.New(code, program.WithTypes(types.NewArrayType(types.TypeI32())), program.WithGlobals(types.TypeAny()),
+			program.WithLocals(types.TypeAny(), types.TypeI32()), program.WithHandlers(instr.Handler{End: end, Catch: end}))
+		for _, opt := range []interp.Option{interp.WithTick(1), interp.WithThreshold(-1), interp.WithThreshold(1)} {
+			vm := interp.MustNew(prog, opt)
+			defer vm.Close()
+			for range 64 {
+				addr, err := vm.Alloc(&observerCloser{observe: func() { panic(interp.ErrDivideByZero) }})
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+				require.NoError(t, vm.Run(context.Background()))
+				code, err := vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, types.I32(interp.TrapCodeDivideByZero), code)
+				held, err := vm.Local(0)
+				require.NoError(t, err)
+				n, err := vm.RefCount(held.Ref())
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+				vm.Reset()
+			}
+		}
+	})
+
 	scalars := []types.Type{types.TypeI1(), types.TypeI8(), types.TypeI32(), types.TypeI64(), types.TypeF32(), types.TypeF64()}
 	rec := types.NewStructType(types.NewStructField(types.TypeI32()))
 	arr := types.NewArrayType(types.TypeI32())
@@ -21909,6 +22070,35 @@ func rendered(t *testing.T, vm *interp.Interpreter) string {
 }
 
 func TestInterpreter_Invoke(t *testing.T) {
+	t.Run("joins the panic of a Close to the error a failed call ends with", func(t *testing.T) {
+		pair := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}
+		traps := types.NewFunction(pair, nil, []instr.Instruction{instr.MustNew(instr.UNREACHABLE)})
+		invoke := func(t *testing.T, vm *interp.Interpreter) {
+			args := make([]types.Boxed, 2)
+			for k, v := range []types.Value{&observerCloser{observe: func() { panic(interp.ErrDivideByZero) }}, &trackedValue{}} {
+				addr, err := vm.Alloc(v)
+				require.NoError(t, err)
+				args[k] = types.BoxRef(addr)
+			}
+			fn, err := vm.Const(0)
+			require.NoError(t, err)
+			fp, live := vm.FP(), len(objectsOf(vm))
+			_, _, err = vm.Invoke(context.Background(), fn, args, nil)
+			require.ErrorIs(t, err, interp.ErrUnreachableExecuted)
+			require.ErrorIs(t, err, interp.ErrDivideByZero)
+			require.Equal(t, fp, vm.FP())
+			require.Len(t, objectsOf(vm), live-2)
+		}
+		host := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+			invoke(t, vm)
+			return 0, nil, nil
+		})
+		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(traps, host)))
+		defer vm.Close()
+		invoke(t, vm)
+		require.NoError(t, vm.Run(context.Background()))
+	})
+
 	inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(
 		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN)).MustBuild()
 	echo := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Append(

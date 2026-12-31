@@ -403,11 +403,7 @@ func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, loca
 	if base+params+locals > len(i.stack) {
 		panic(ErrStackOverflow)
 	}
-	for _, value := range i.stack[base : i.sp-params-1] {
-		if value.Kind() == types.KindRef {
-			i.heap.Release(value)
-		}
-	}
+	i.drop(i.stack[base : i.sp-params-1])
 	copy(i.stack[base:base+params], i.stack[i.sp-params-1:i.sp-1])
 	if f.release {
 		i.heap.Dec(f.ref)
@@ -511,7 +507,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 		i.pause(fn, tag, n, err, base, top, tail)
 		return
 	}
-	i.releaseArgs(args)
+	i.drop(args)
 	callee := i.stack[top-1]
 	i.stack[top-1] = types.BoxedNull
 	i.heap.Release(callee)
@@ -600,7 +596,7 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 		i.pause(fn, tag, k, err, base, top, false)
 		return nil
 	}
-	i.releaseArgs(i.stack[base:top])
+	i.drop(i.stack[base:top])
 	copy(i.stack[base:base+returns], results)
 	i.sp = base + returns
 	if i.fr != f {
@@ -2601,12 +2597,7 @@ func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
 			panic(ErrTypeMismatch)
 		}
 		i.sp -= n + 1
-		for k, value := range args {
-			if value.Kind() == types.KindRef {
-				args[k] = types.BoxedNull
-				i.heap.Release(value)
-			}
-		}
+		i.drop(args)
 		i.fr.ip++
 	}
 }

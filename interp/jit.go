@@ -679,9 +679,8 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 			e.sync(i)
 			exited = jit.Resume(ctx)
 		case jit.ExitRelease:
-
 			ledger.Charge(priceRelease)
-			i.heap.Dec(types.Boxed(ctx.Results[0]).Ref())
+			e.free(i, types.Boxed(ctx.Results[0]).Ref(), start, s.loop)
 			e.sync(i)
 			exited = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
@@ -837,6 +836,36 @@ func (e *engine) release(i *Interpreter) {
 		i.heap.Dec(types.Boxed(e.ctx.Released[k]).Ref())
 		e.ctx.Released[k] = 0
 	}
+}
+
+// free releases the last reference to addr for native code entered at frame
+// start. A Close that panics leaves words behind that no longer own a
+// reference, which a sweep would release again. Native code releases from
+// registers what operand slots name, so each of them is forgotten. It clears or
+// overwrites a local it releases at a loop or in the module, so there only the
+// local naming addr goes. A called function releases its borrowed params
+// without clearing them, so it forgets every local too. A forgotten word that
+// still owned its reference leaks it until Reset.
+func (e *engine) free(i *Interpreter, addr, start int, loop bool) {
+	done := false
+	defer func() {
+		if done {
+			return
+		}
+		f := &i.frames[start]
+		kept := 0
+		if loop {
+			kept = f.fn.slots
+		}
+		words := i.stack[f.bp:i.sp]
+		for k, w := range words {
+			if k >= kept || w.IsRef() && w.Ref() == addr {
+				words[k] = types.BoxedNull
+			}
+		}
+	}()
+	i.heap.Dec(addr)
+	done = true
 }
 
 // classify reports the class of a bridge exit: jit.ClassTrap for a control
