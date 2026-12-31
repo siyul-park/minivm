@@ -81,27 +81,6 @@ func newFunction(addr int, fn *types.Function) *function {
 	return u
 }
 
-// run is the handler of register code at e. A register frame goes on where it
-// stands; a stack one is taken when it holds what the block takes, and runs the
-// handler below otherwise.
-func (e *regEntry) run(i *Interpreter) {
-	f := i.fr
-	switch {
-	case f.phase == waiting:
-		i.execute(f.at.rejoin(i))
-	case f.phase != stacked:
-		i.regs = i.frameWindow(f.bp)
-		i.execute(f.at)
-	case e.node != nil && i.take(e):
-		i.regs = i.frameWindow(f.bp)
-		i.execute(e.node)
-	default:
-		f.fn.below(tierRegister, e.ip)(i)
-	}
-	// Register code that left with nothing to spend leaves the loop, too.
-	i.spend(0)
-}
-
 // observe puts at the start of u a handler that compiles its register code: at
 // the first entry of a function with a loop, at the second of any other. It
 // reports whether it did.
@@ -116,23 +95,23 @@ func (u *function) observe(loops bool) bool {
 			u.below(tierRegister, 0)(i)
 			return
 		}
-		i.translate(u, i.hints(u.Function, i.fr.bp))
+		u.translate(i)
 		u.code[0](i)
 	})
 	return true
 }
 
 // translate makes the register code of u.
-func (i *Interpreter) translate(u *function, hints []types.Type) {
-	r := i.registers
-	if r.module.Constants == nil {
-		r.module = newModule(i)
+func (u *function) translate(i *Interpreter) {
+	module := &i.registers.module
+	if module.Constants == nil {
+		*module = newModule(i)
 	}
-	if !(&registerCompiler{module: &r.module, hints: hints}).compile(u) {
+	if !(&registerCompiler{module: module, hints: u.hints(i)}).compile(u) {
 		u.activate(tierRegister, 0, nil)
 	}
 	if i.jit != nil {
-		i.plant(u)
+		u.plant(i)
 	}
 }
 
@@ -150,71 +129,14 @@ func (u *function) activate(t tier, ip int, run func(*Interpreter)) {
 	u.code[ip] = u.below(tiers, ip)
 }
 
-// below is the handler at ip of the highest tier under t that has one: what
-// runs a frame t declines.
-func (u *function) below(t tier, ip int) func(*Interpreter) {
-	for t--; t > tierStack; t-- {
-		if h := u.handlers[t]; ip < len(h) && h[ip] != nil {
-			return h[ip]
-		}
-	}
-	return u.handlers[tierStack][ip]
-}
-
-// arrive is reach for the node next, which starts an entry or follows an
-// instruction another frame ran above; any other node goes on in place.
-func (i *Interpreter) arrive(next *node) *node {
-	if e := i.fr.fn.regEntries[next.ip]; e != nil && (e.node == nil || e.node == next) {
-		return i.reach(e, next)
-	}
-	return next
-}
-
-// reach goes on at next, which register code reached from outside the block
-// of e: in place while the slot of e holds register code, and else through
-// that slot.
-func (i *Interpreter) reach(e *regEntry, next *node) *node {
-	if i.left > 0 && *e.slot == e.own {
-		return next
-	}
-	f := i.fr
-	f.at, f.ip = next, e.ip
-	return nil
-}
-
-// take puts the stack frame at e into registers and reports whether it holds
-// what e takes.
-func (i *Interpreter) take(e *regEntry) bool {
-	f := i.fr
-	u := f.fn
-	base := f.bp + u.slots
-	if i.sp != base+len(e.stack) || f.bp+u.size > len(i.stack) {
-		return false
-	}
-	for j, k := range e.stack {
-		if !i.holdsKind(i.stack[base+j], k) {
-			return false
-		}
-	}
-	for _, s := range u.wide {
-		i.unboxSlot(f.bp + int(s))
-	}
-	for j, k := range e.stack {
-		if k == types.KindI64 {
-			i.unboxSlot(base + j)
-		}
-	}
-	f.at, f.phase, f.kept, f.clause = e.node, standing, 0, 0
-	return true
-}
-
 // hints are the types of the references the first call passes for any params.
-func (i *Interpreter) hints(fn *types.Function, bp int) []types.Type {
-	if fn.Typ == nil {
+func (u *function) hints(i *Interpreter) []types.Type {
+	if u.Typ == nil {
 		return nil
 	}
+	bp := i.fr.bp
 	var hints []types.Type
-	for j, t := range fn.Typ.Params {
+	for j, t := range u.Typ.Params {
 		if t != types.TypeAny() || bp+j >= len(i.stack) {
 			continue
 		}
@@ -226,10 +148,80 @@ func (i *Interpreter) hints(fn *types.Function, bp int) []types.Type {
 		// more about it.
 		if typ := i.heap.At(w.Ref()).Type(); typ.Kind() == types.KindRef {
 			if hints == nil {
-				hints = make([]types.Type, len(fn.Typ.Params))
+				hints = make([]types.Type, len(u.Typ.Params))
 			}
 			hints[j] = typ
 		}
 	}
 	return hints
+}
+
+// run is the handler of register code at e. A register frame goes on where it
+// stands; a stack one is taken when it holds what the block takes, and runs the
+// handler below otherwise.
+func (e *regEntry) run(i *Interpreter) {
+	f := i.fr
+	switch {
+	case f.phase == waiting:
+		i.execute(f.at.rejoin(i))
+	case f.phase != stacked:
+		i.regs = newWindow(i.stack, f.bp)
+		i.execute(f.at)
+	case e.node != nil && e.take(i):
+		i.regs = newWindow(i.stack, f.bp)
+		i.execute(e.node)
+	default:
+		f.fn.below(tierRegister, e.ip)(i)
+	}
+	// Register code that left with nothing to spend leaves the loop, too.
+	i.spend(0)
+}
+
+// below is the handler at ip of the highest tier under t that has one: what
+// runs a frame t declines.
+func (u *function) below(t tier, ip int) func(*Interpreter) {
+	for t--; t > tierStack; t-- {
+		if h := u.handlers[t]; ip < len(h) && h[ip] != nil {
+			return h[ip]
+		}
+	}
+	return u.handlers[tierStack][ip]
+}
+
+// reach goes on at next, which register code reached from outside the block
+// of e: in place while its slot holds register code, and else through that slot.
+func (e *regEntry) reach(i *Interpreter, next *node) *node {
+	if i.left > 0 && *e.slot == e.own {
+		return next
+	}
+	f := i.fr
+	f.at, f.ip = next, e.ip
+	return nil
+}
+
+// take puts the running stack frame into registers and reports whether it holds
+// what e takes.
+func (e *regEntry) take(i *Interpreter) bool {
+	f := i.fr
+	u := f.fn
+	base := f.bp + u.slots
+	if i.sp != base+len(e.stack) || f.bp+u.size > len(i.stack) {
+		return false
+	}
+	for j, k := range e.stack {
+		// Register code taken here with a scalar in an any would run a loop whose
+		// header its back edge does not name, and never reach the native entry.
+		if k == types.KindRef && !i.stack[base+j].IsRef() {
+			return false
+		}
+	}
+	if !i.unbox(base, e.stack) {
+		return false
+	}
+	for _, s := range u.wide {
+		v := &i.stack[f.bp+int(s)]
+		*v = types.Boxed(i.unboxI64(v))
+	}
+	f.at, f.phase, f.kept, f.clause = e.node, standing, 0, 0
+	return true
 }

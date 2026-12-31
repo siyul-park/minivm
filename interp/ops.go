@@ -92,15 +92,29 @@ func regJump(n *node, _ *Interpreter) *node {
 	return n.next
 }
 
-// regJumpBack takes a back edge, whose work is k.
+// regJumpBack takes a back edge, whose work is k. Once none is left the frame
+// yields at the next node, if that starts a block, and dispatch refills it
+// through the slot of that entry; the block leaves register code at once
+// otherwise, and the next one that starts an entry yields.
 func regJumpBack(n *node, i *Interpreter) *node {
-	return i.charge(int(n.k), n.next)
+	if i.left -= int(n.k); i.left > 0 {
+		return n.next
+	}
+	// The block starts at or before the instruction of its first node.
+	ip := n.next.ip
+	for i.fr.fn.regEntries[ip] == nil {
+		ip--
+	}
+	if e := i.fr.fn.regEntries[ip]; e.node == n.next {
+		return e.reach(i, n.next)
+	}
+	return n.next
 }
 
 // regEnter enters a loop from outside: through its slot, whose code may have been
 // replaced since.
 func regEnter(n *node, i *Interpreter) *node {
-	return i.reach(n.link.entry, n.next)
+	return n.link.entry.reach(i, n.next)
 }
 
 func regBrIf(n *node, i *Interpreter) *node {
@@ -117,10 +131,6 @@ func regBrTable(n *node, i *Interpreter) *node {
 		at = len(table) - 1
 	}
 	return table[at]
-}
-
-func regDeopt(n *node, i *Interpreter) *node {
-	return n.deopt(i)
 }
 
 //op:nop
@@ -327,20 +337,12 @@ func regReleaseAll(n *node, i *Interpreter) *node {
 func stackCall(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.depth() < 1 {
-			panic(ErrStackUnderflow)
-		}
-		addr := i.target()
-		switch fn := i.heap.At(addr).(type) {
+		ref := i.target()
+		switch fn := i.heap.At(ref).(type) {
 		case *types.Function:
-			params, locals := len(fn.Typ.Params), len(fn.Locals)
-			i.reserve(addr, params, locals)
-			i.enter(addr, addr, nil, params, locals)
+			i.enter(i.function(ref), ref, nil)
 		case *types.Closure:
-			code, tmpl := i.template(fn)
-			params, locals := len(fn.Typ.Params), len(tmpl.Locals)
-			i.reserve(code, params, locals)
-			i.enter(code, addr, fn.Upvals, params, locals)
+			i.enter(i.function(int(fn.Fn)), ref, fn.Upvals)
 		case *HostFunction:
 			i.invoke(fn, false)
 		default:
@@ -353,16 +355,12 @@ func stackCall(c *stackCompiler) func(*Interpreter) {
 func stackReturnCall(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		if i.depth() < 1 {
-			panic(ErrStackUnderflow)
-		}
-		addr := i.target()
-		switch fn := i.heap.At(addr).(type) {
+		ref := i.target()
+		switch fn := i.heap.At(ref).(type) {
 		case *types.Function:
-			i.tailCall(addr, addr, nil, len(fn.Typ.Params), len(fn.Locals))
+			i.tailCall(i.function(ref), ref, nil)
 		case *types.Closure:
-			code, tmpl := i.template(fn)
-			i.tailCall(code, addr, fn.Upvals, len(fn.Typ.Params), len(tmpl.Locals))
+			i.tailCall(i.function(int(fn.Fn)), ref, fn.Upvals)
 		case *HostFunction:
 			i.invoke(fn, true)
 		default:
@@ -382,143 +380,6 @@ func stackReturn(c *stackCompiler) func(*Interpreter) {
 	}
 }
 
-// tailCall replaces the running frame by one of the function at addr, over the
-// params below the callee on top. The module's frame stays: a tail call from it
-// pushes one.
-func (i *Interpreter) tailCall(addr, ref int, upvals []types.Boxed, params, locals int) {
-	if i.fp == 1 {
-		i.reserve(addr, params, locals)
-		i.enter(addr, ref, upvals, params, locals)
-		return
-	}
-	if i.depth() < params+1 {
-		panic(ErrStackUnderflow)
-	}
-	u := i.functions[addr]
-	if u == nil {
-		panic(ErrSegmentationFault)
-	}
-	f := i.fr
-	base := f.bp
-	if base+params+locals > len(i.stack) {
-		panic(ErrStackOverflow)
-	}
-	i.drop(i.stack[base : i.sp-params-1])
-	copy(i.stack[base:base+params], i.stack[i.sp-params-1:i.sp-1])
-	if f.release {
-		i.heap.Dec(f.ref)
-	}
-	if locals > 0 {
-		copy(i.stack[base+params:base+params+locals], u.zeros)
-	}
-	f.fn = u
-	f.upvals = upvals
-	f.ref = ref
-	f.ip = 0
-	f.bp = base
-	f.release = true
-	i.sp = base + params + locals
-	i.spend(f.fn.weight)
-}
-
-// target is the address the callee on top names. The payload of a scalar is not
-// one: a frame owns a reference to its function, and a scalar gives it none.
-func (i *Interpreter) target() int {
-	callee := i.stack[i.sp-1]
-	if !callee.IsRef() {
-		panic(ErrTypeMismatch)
-	}
-	return callee.Ref()
-}
-
-// template is the function a closure runs and its address.
-func (i *Interpreter) template(fn *types.Closure) (int, *types.Function) {
-	addr := int(fn.Fn)
-	tmpl, ok := i.heap.At(addr).(*types.Function)
-	if !ok {
-		panic(ErrTypeMismatch)
-	}
-	return addr, tmpl
-}
-
-// reserve makes room for a frame of the function at addr over the params below
-// the callee on top, and starts its locals at their zeros.
-func (i *Interpreter) reserve(addr, params, locals int) {
-	if i.fp == len(i.frames) {
-		panic(ErrFrameOverflow)
-	}
-	if i.depth() < params+1 {
-		panic(ErrStackUnderflow)
-	}
-	if i.sp+locals-1 > len(i.stack) {
-		panic(ErrStackOverflow)
-	}
-	if i.functions[addr] == nil {
-		panic(ErrSegmentationFault)
-	}
-	if locals > 0 {
-		copy(i.stack[i.sp-1:i.sp+locals-1], i.functions[addr].zeros)
-	}
-}
-
-// enter pushes the frame reserve made room for.
-func (i *Interpreter) enter(addr, ref int, upvals []types.Boxed, params, locals int) {
-	f := &i.frames[i.fp]
-	f.fn = i.functions[addr]
-	f.upvals = upvals
-	f.ref = ref
-	f.ip = 0
-	f.bp = i.sp - params - 1
-	f.release = true
-	f.phase = stacked
-	i.sp = f.bp + params + locals
-	i.fr.ip++
-	i.fp++
-	i.fr = f
-	i.spend(f.fn.weight)
-}
-
-// invoke calls the host function fn on the params below the callee on top. A
-// tail call then retires the frame.
-func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
-	if i.ended() {
-		i.spend(0)
-		return
-	}
-	params, returns := len(fn.Typ.Params), len(fn.Typ.Returns)
-	if i.depth() < params+1 {
-		panic(ErrStackUnderflow)
-	}
-	room := max(returns, i.breadth)
-	top := i.sp
-	if top+room > len(i.stack) {
-		panic(ErrStackOverflow)
-	}
-	args := i.stack[top-params-1 : top-1]
-	results := i.stack[top : top+room]
-	clear(results)
-	i.sp = top + room
-	i.hosts++
-	n, tag, err := fn.Fn(i, args, results)
-	i.hosts--
-	i.hosted()
-	base := top - params - 1
-	if n != returns || tag != nil || err != nil {
-		i.pause(fn, tag, n, err, base, top, tail)
-		return
-	}
-	i.drop(args)
-	callee := i.stack[top-1]
-	i.stack[top-1] = types.BoxedNull
-	i.heap.Release(callee)
-	copy(i.stack[base:], results)
-	i.sp = base + returns
-	i.fr.ip++
-	if tail && i.fp > 1 {
-		i.retire(i.fr.fn.returns)
-	}
-}
-
 // regCall enters the frame of the constant callee n is linked to.
 func regCall(n *node, i *Interpreter) *node {
 	x := n.link
@@ -533,9 +394,9 @@ func regCall(n *node, i *Interpreter) *node {
 	if i.fp == len(i.frames) || base+u.size > len(i.stack) {
 		return n.bridgeCall(i)
 	}
-	i.enterRegisters(n, u, f, base, x.lent)
+	n.enter(i, u, base, x.lent)
 	i.left -= u.weight
-	return i.reach(u.start, u.start.node)
+	return u.start.reach(i, u.start.node)
 }
 
 // regCallRef enters the frame of the function or closure in a register. The
@@ -554,69 +415,10 @@ func regCallRef(n *node, i *Interpreter) *node {
 		i.heap.Retain(r.get(n.dst + uint16(bits.TrailingZeros64(m))))
 	}
 	g := &i.frames[i.fp]
-	i.enterRegisters(n, u, f, base, kept)
+	n.enter(i, u, base, kept)
 	g.ref, g.release, g.upvals = ref, n.link.owned, upvals
 	i.left -= u.weight
-	return i.reach(u.start, u.start.node)
-}
-
-// enterRegisters enters a frame of u, called by n of frame f, on the arguments
-// at base.
-func (i *Interpreter) enterRegisters(n *node, u *function, f *frame, base int, kept uint64) {
-	w := i.frameWindow(base)
-	for j, z := range u.blank {
-		w.set(uint16(u.params+j), z)
-	}
-	g := &i.frames[i.fp]
-	i.fp++
-	g.ref, g.bp, g.release, g.kept = u.addr, base, false, kept
-	g.mark, g.phase = 0, standing
-	f.at, f.ip = n, int(n.ip)+int(n.width)
-	g.fn, i.fr, i.regs = u, g, w
-}
-
-// host runs the host function of the call n on the arguments and callee the
-// stack of stack code holds from base, as the stack CALL does, without its dispatch.
-func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
-	f := i.fr
-	f.phase, f.ip = waiting, int(n.ip)
-	returns := len(n.link.gives)
-	room := max(returns, i.breadth)
-	args := i.stack[base : top-1]
-	results := i.stack[top : top+room]
-	clear(results)
-	i.sp = top + room
-	lent := len(i.registers.lent)
-	i.hosts++
-	k, tag, err := fn.Fn(i, args, results)
-	i.hosts--
-	i.hosted()
-	i.reclaim(lent)
-	if k != returns || tag != nil || err != nil {
-		i.pause(fn, tag, k, err, base, top, false)
-		return nil
-	}
-	i.drop(i.stack[base:top])
-	copy(i.stack[base:base+returns], results)
-	i.sp = base + returns
-	if i.fr != f {
-		return nil
-	}
-	// The frame goes on past the CALL, through its slot once the budget is
-	// spent.
-	if f.ip += int(n.width); i.left <= 0 {
-		return nil
-	}
-	// Results that are already the words registers hold need no more than the
-	// frame; an i64, or a result of another kind, takes the general way.
-	for j, k := range n.link.gives {
-		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
-			return n.rejoin(i)
-		}
-	}
-	i.regs = i.frameWindow(f.bp)
-	f.phase = standing
-	return n.next
+	return u.start.reach(i, u.start.node)
 }
 
 // regTail replaces the frame by one of the callee.
@@ -644,42 +446,7 @@ func regTail(n *node, i *Interpreter) *node {
 	f.fn, f.ref, f.release, f.upvals = u, ref, n.k == 0, upvals
 	f.kept, f.mark = 0, 0
 	i.left -= u.weight
-	return i.reach(u.start, u.start.node)
-}
-
-// callee is the function the call n enters directly, with the reference and the
-// captures of the function it calls: nil when the call goes through stack code.
-// It links the call to the function, which a constant call then takes from it
-// and any other takes as checked.
-func (n *node) callee(i *Interpreter) (u *function, ref int, upvals []types.Boxed) {
-	ref = int(n.k)
-	addr := ref
-	if ref == 0 {
-		w := i.regs.get(n.a)
-		if !w.IsRef() {
-			return nil, 0, nil
-		}
-		ref = w.Ref()
-		addr = ref
-		switch v := i.heap.At(ref).(type) {
-		case *types.Function:
-		case *types.Closure:
-			addr, upvals = int(v.Fn), v.Upvals
-		default:
-			return nil, 0, nil
-		}
-	}
-	if addr < len(i.functions) {
-		u = i.functions[addr]
-	}
-	if u == nil || u != n.link.callee {
-		// A callee without register code yet gets it through its slot.
-		if u == nil || u.start == nil || !sameShape(u.Typ, n.link.typ) || n.k != 0 && len(u.Captures) > 0 {
-			return nil, 0, nil
-		}
-		n.link.callee = u
-	}
-	return u, ref, upvals
+	return u.start.reach(i, u.start.node)
 }
 
 // regReturn moves the results to where the caller takes them and goes on there:
@@ -694,30 +461,20 @@ func regReturn(n *node, i *Interpreter) *node {
 		p = &i.frames[i.fp-2]
 	}
 	if p == nil || p.phase != standing {
-		return i.retireRegisters(n)
+		// Stack code called it.
+		for j, t := range f.fn.Typ.Returns {
+			i.stack[f.bp+j] = i.operand(t.Kind(), uint64(r.get(n.a+uint16(j))), true)
+		}
+		i.leave(f, f.bp+f.fn.returns)
+		return nil
 	}
 	r.set(0, r.get(n.a))
 	for j := uint16(1); j < n.b; j++ {
 		r.set(j, r.get(n.a+j))
 	}
 	i.fp--
-	i.fr, i.regs = p, i.frameWindow(p.bp)
+	i.fr, i.regs = p, newWindow(i.stack, p.bp)
 	return p.at.next
-}
-
-// retireRegisters returns from a register frame to the stack code that called
-// it.
-func (i *Interpreter) retireRegisters(n *node) *node {
-	f := i.fr
-	for j, t := range f.fn.Typ.Returns {
-		w := i.regs.get(n.a + uint16(j))
-		if t.Kind() == types.KindI64 {
-			w = i.boxUnlimited(w)
-		}
-		i.stack[f.bp+j] = w
-	}
-	i.leave(f, f.bp+f.fn.returns)
-	return nil
 }
 
 // regDone ends the module: its operands stay on the stack, as stack code leaves them.
@@ -773,7 +530,7 @@ func regResume(n *node, i *Interpreter) *node {
 	i.fr.clause = 0
 	throw := instr.Opcode(i.fr.fn.Code[n.ip]) == instr.RESUME_THROW
 	if !throw {
-		if next, ok := i.resumeRegisters(n); ok {
+		if next, ok := n.resume(i); ok {
 			return next
 		}
 	}
@@ -784,8 +541,17 @@ func regResume(n *node, i *Interpreter) *node {
 	if ref := i.regs.get(n.a + uint16(len(takes)-1)); ref.IsRef() {
 		c, ok := i.heap.At(ref.Ref()).(*Continuation)
 		if ok && c.cursor != nil && len(takes) == 1 {
-			if next, ok := i.stepRegisters(n, c, ref.Ref()); ok {
-				return next
+			// A built-in walker steps in place.
+			f, lent := n.record(i), len(i.registers.lent)
+			f.phase, f.ip = waiting, int(n.ip)
+			i.sp = n.base(i) + 1
+			if i.step(c, n.link.clause, ref.Ref()) {
+				i.registers.reclaim(&i.heap, lent)
+				// A step that spent the share leaves the frame to dispatch.
+				if i.spend(grain); f.ip&idle != 0 {
+					return nil
+				}
+				return n.rejoin(i)
 			}
 		}
 		if ok && (c.state == fresh || c.state == suspended) && !c.fits(i.tags, throw, len(takes)-1, len(n.link.gives)) {
@@ -795,126 +561,40 @@ func regResume(n *node, i *Interpreter) *node {
 	return regExec(n, i)
 }
 
-// regSuspend suspends to the innermost prompt, or else runs the stack SUSPEND.
+// regSuspend suspends to the innermost prompt when its resumer is in registers,
+// or else runs the stack SUSPEND.
 func regSuspend(n *node, i *Interpreter) *node {
-	if next, ok := i.suspendRegisters(n); ok {
-		return next
-	}
-	return regExec(n, i)
-}
-
-func regExec(n *node, i *Interpreter) *node {
-	f := n.record(i)
-	base := f.bp + f.fn.slots + int(n.low)
-	i.boxTakes(base, n.link.takes)
-	return n.bridge(i, base+len(n.link.takes))
-}
-
-// stepRegisters runs the built-in walker c, whose handle addr is the only
-// operand of n, one step in place (Interpreter.step), and reports whether it
-// did; next is where register code goes on.
-func (i *Interpreter) stepRegisters(n *node, c *Continuation, addr int) (next *node, ok bool) {
-	f, lent := n.record(i), len(i.registers.lent)
-	f.phase, f.ip = waiting, int(n.ip)
-	i.sp = f.bp + f.fn.slots + int(n.low) + 1
-	if !i.step(c, n.link.clause, addr) {
-		return nil, false
-	}
-	i.reclaim(lent)
-	// A step that spent the share leaves the frame to dispatch.
-	if i.spend(grain); f.ip&idle != 0 {
-		return nil, true
-	}
-	return n.rejoin(i), true
-}
-
-// resumeRegisters resumes a suspended continuation whose frames are all in
-// registers, and reports whether it did; next is where register code goes on.
-//
-// A continuation whose frames all run register code is resumed and suspended
-// without stack code: its image keeps the registers, and the values that cross
-// move from register to register. What these handlers do not take leaves every
-// word as it is to regExec, which runs the stack handler.
-func (i *Interpreter) resumeRegisters(n *node) (next *node, ok bool) {
-	f := i.fr
-	takes := n.link.takes
-	count := len(takes) - 1
-	ref := i.regs.get(n.a + uint16(count))
-	if count > crossing || !ref.IsRef() {
-		return nil, false
-	}
-	addr := ref.Ref()
-	c, ok := i.heap.At(addr).(*Continuation)
-	if !ok || c.state != suspended || c.Fn != nil || c.cursor != nil || len(c.frames) == 0 || len(c.prompts) != 0 || i.fp+len(c.frames) > len(i.frames) {
-		return nil, false
-	}
-	base := f.bp + f.fn.slots + int(n.low)
-	for k := range c.frames {
-		if g := &c.frames[k]; g.phase == stacked || base+g.bp+g.fn.size > len(i.stack) {
-			return nil, false
-		}
-	}
-	// The top frame stands at the SUSPEND whose values these are.
-	top := &c.frames[len(c.frames)-1]
-	at := top.at
-	if instr.Opcode(top.fn.Code[at.ip]) != instr.SUSPEND || !slices.Equal(at.link.gives, takes[:count]) ||
-		base+len(c.stack)+count > len(i.stack) {
-		return nil, false
-	}
-
-	var words [crossing]types.Boxed
-	for k := range count {
-		words[k] = i.regs.get(n.a + uint16(k))
-	}
-	f.at, f.phase, f.ip = n, waiting, int(n.ip)+int(n.width)
-	size := len(c.stack)
-	i.splice(c, n.link.clause, addr, base)
-	copy(i.stack[base+size:], words[:count])
-	i.sp = base + size + count
-	c.frames, c.stack, c.prompts = c.frames[:0], c.stack[:0], c.prompts[:0]
-	c.state = running
-
-	h := &i.frames[i.fp-1]
-	h.phase = standing
-	i.fr, i.regs = h, i.frameWindow(h.bp)
-	i.left -= grain
-	return i.arrive(h.at.next), true
-}
-
-// suspendRegisters suspends to a resumer in registers, and reports whether it
-// did; next is where register code goes on.
-func (i *Interpreter) suspendRegisters(n *node) (next *node, ok bool) {
 	k := len(i.prompts) - 1
 	if k < 0 {
-		return nil, false
+		return regExec(n, i)
 	}
 	p := i.prompts[k]
 	takes := n.link.takes
 	if p.clause == nil || p.fp < i.floor || p.fp < 1 || p.cont == 0 || len(takes) > crossing {
-		return nil, false
+		return regExec(n, i)
 	}
 	resumer := &i.frames[p.fp-1]
 	if resumer.phase == stacked || resumer.at.link == nil || resumer.at.link.clause == nil {
-		return nil, false
+		return regExec(n, i)
 	}
 	clause := p.clause.find(i, i.tags[n.k])
 	if clause < 0 || i.heap.Count(p.cont) != 1 {
-		return nil, false
+		return regExec(n, i)
 	}
 	m := resumer.at
 	// The clause takes the params and the handle.
 	gives := m.link.clauses[clause]
 	if len(gives) != len(takes)+1 || !slices.Equal(gives[:len(takes)], takes) {
-		return nil, false
+		return regExec(n, i)
 	}
 	for at := p.fp; at < i.fp; at++ {
 		if i.frames[at].phase == stacked {
-			return nil, false
+			return regExec(n, i)
 		}
 	}
 	c, ok := i.heap.At(p.cont).(*Continuation)
 	if !ok || c.Fn != nil {
-		return nil, false
+		return regExec(n, i)
 	}
 
 	f := i.fr
@@ -924,12 +604,12 @@ func (i *Interpreter) suspendRegisters(n *node) (next *node, ok bool) {
 	}
 	f.at, f.phase = n, waiting
 	f.ip = int(n.ip) + int(n.width)
-	i.capture(c, p, k, f.bp+f.fn.slots+int(n.low))
+	i.capture(c, p, k, n.base(i))
 	i.prompts = i.prompts[:k]
 	i.fp = p.fp
 	c.state, c.tag, c.mark = suspended, i.tags[n.k], 0
 
-	window := i.frameWindow(resumer.bp)
+	window := newWindow(i.stack, resumer.bp)
 	for j := range takes {
 		window.set(m.dst+uint16(j), words[j])
 	}
@@ -937,7 +617,13 @@ func (i *Interpreter) suspendRegisters(n *node) (next *node, ok bool) {
 	resumer.phase = standing
 	i.fr, i.regs = resumer, window
 	i.sp = p.sp + len(takes) + 1
-	return i.arrive(m.link.table[clause]), true
+	return m.link.table[clause].arrive(i)
+}
+
+func regExec(n *node, i *Interpreter) *node {
+	n.record(i)
+	n.box(i)
+	return n.bridge(i, n.base(i)+len(n.link.takes))
 }
 
 //op:local.get
@@ -1198,19 +884,6 @@ func regUpvalSet(n *node, i *Interpreter) *node {
 	return n.next
 }
 
-// put is the boxed word node n stores, counted for its new holder.
-func (n *node) put(i *Interpreter) types.Boxed {
-	w := i.regs.get(n.a)
-	switch {
-	case n.kind == types.KindI64:
-		n.record(i)
-		w = i.boxI64(int64(w))
-	case n.borrowed:
-		i.heap.Retain(w)
-	}
-	return w
-}
-
 //op:ref.ne
 func refNe(i *Interpreter, x, y types.Boxed) bool {
 	return !refEq(i, x, y)
@@ -1265,7 +938,7 @@ func stackRefCast(c *stackCompiler) func(*Interpreter) {
 			panic(ErrStackUnderflow)
 		}
 		val := i.stack[i.sp-1]
-		if out := i.cast(typ, val); out != val {
+		if out := refCast(i, typ, val); out != val {
 			i.stack[i.sp-1] = out
 			i.heap.Dec(val.Ref())
 		}
@@ -1309,9 +982,9 @@ func refTest(i *Interpreter, typ types.Type, v types.Boxed) bool {
 	return typ.Kind() == v.Kind() || typ == types.TypeAny()
 }
 
-// cast is val as a value of typ, and traps when it is not one. A scalar type
+// refCast is val as a value of typ, and traps when it is not one. A scalar type
 // unboxes the cell of a reference; the word's count stays with the caller.
-func (i *Interpreter) cast(typ types.Type, val types.Boxed) types.Boxed {
+func refCast(i *Interpreter, typ types.Type, val types.Boxed) types.Boxed {
 	switch kind := val.Kind(); kind {
 	case types.KindRef:
 		ref := i.heap.At(val.Ref())
@@ -2521,7 +2194,7 @@ func stackArrayNew(c *stackCompiler) func(*Interpreter) {
 		return newTyped(func(_ *Interpreter, v types.Boxed) float64 { return v.F64() })
 	}
 	return func(i *Interpreter) {
-		size := i.length(1)
+		size := count(i, 1)
 		val := types.NewArray(&i.heap, typ, 0)
 		val.Append(i.stack[i.sp-size-1 : i.sp-1]...)
 		i.yield(size+1, i.heap.Add(val))
@@ -2532,7 +2205,7 @@ func stackArrayNew(c *stackCompiler) func(*Interpreter) {
 // newTyped is array.new of a typed array, whose elements get reads.
 func newTyped[T types.Scalar](get func(*Interpreter, types.Boxed) T) func(*Interpreter) {
 	return func(i *Interpreter) {
-		size := i.length(1)
+		size := count(i, 1)
 		val := make(types.TypedArray[T], size)
 		for j := range val {
 			val[j] = get(i, i.stack[i.sp-size-1+j])
@@ -2546,7 +2219,7 @@ func newTyped[T types.Scalar](get func(*Interpreter, types.Boxed) T) func(*Inter
 func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
 	c.ip++
 	return func(i *Interpreter) {
-		n := i.length(1)
+		n := count(i, 1)
 		if i.depth() < n+2 {
 			panic(ErrStackUnderflow)
 		}
@@ -2816,7 +2489,7 @@ func stackMapNew(c *stackCompiler) func(*Interpreter) {
 		return trapMismatch
 	}
 	return func(i *Interpreter) {
-		size := i.length(2)
+		size := count(i, 2)
 		m := types.NewMap(&i.heap, typ, size)
 		args := i.stack[i.sp-1-size*2 : i.sp-1]
 		for j := 0; j < size; j++ {
@@ -2832,8 +2505,8 @@ func stackMapNew(c *stackCompiler) func(*Interpreter) {
 	}
 }
 
-// length is the element count on top, over which count words each lie.
-func (i *Interpreter) length(count int) int {
+// count is the number of elements on top, over which width words each lie.
+func count(i *Interpreter, width int) int {
 	if i.depth() < 1 {
 		panic(ErrStackUnderflow)
 	}
@@ -2841,7 +2514,7 @@ func (i *Interpreter) length(count int) int {
 	if size < 0 {
 		panic(ErrIndexOutOfRange)
 	}
-	if i.depth() < size*count+1 {
+	if i.depth() < size*width+1 {
 		panic(ErrStackUnderflow)
 	}
 	return size

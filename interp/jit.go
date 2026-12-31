@@ -205,7 +205,7 @@ var callouts = [256]callout{
 		return types.BoxI1(refTest(i, i.types[instr.ParseU16(code, 1)], args[0]))
 	}},
 	instr.REF_CAST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		return i.cast(i.types[instr.ParseU16(code, 1)], args[0])
+		return refCast(i, i.types[instr.ParseU16(code, 1)], args[0])
 	}},
 }
 
@@ -369,7 +369,8 @@ func (e *engine) enter(i *Interpreter, s *nativeEntry, code *jit.Code) bool {
 	if caller != nil {
 		caller.count(at, int(work)*grain)
 	}
-	if s.ip == 0 && (returned || i.suspends()) {
+	op, _ := i.Opcode()
+	if s.ip == 0 && (returned || op == instr.SUSPEND) {
 		// Native code counts its calls and back edges; the rest of a body that
 		// returned or suspended is work too.
 		price -= int64(s.fn.weight-grain) * jit.Scale / grain
@@ -497,10 +498,6 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	}
 	i.prompts = slices.Insert(i.prompts, at, prompts...)
 
-	// Materialization must not fail: stack code would already have paid for
-	// these values, so their boxes may pass the heap limit. The next allocation
-	// that needs a new entry trips it.
-	defer i.heap.SetLimit(i.heap.SetLimit(0))
 	for j := range maps {
 		e.frame(i, start+j, floor+j, maps[j], refs[j], owns[j])
 	}
@@ -550,25 +547,25 @@ func (e *engine) callSite(k int) *jit.Exit {
 // decision in the caller's compiled code.
 func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release bool) {
 	ctx := e.ctx
-	addr, upvals := entered(i, ref)
-	if m.Address != addr {
+	u, upvals := i.callee(ref)
+	if to := i.functions[m.Address]; u != to {
 		// A tail call inside native code moved to another function of its
 		// translation: stack code released ref there and the frame runs addr through
 		// no reference of its own.
 		if release {
 			i.heap.Dec(ref)
 		}
-		ref, release, upvals = m.Address, false, nil
+		u, ref, release, upvals = to, m.Address, false, nil
 	}
 	f := &i.frames[at]
-	f.fn, f.phase = i.functions[m.Address], stacked
+	f.fn, f.phase = u, stacked
 	f.ref = ref
 	f.release = release
 	f.bp = e.frameBase(i, k)
 	f.ip = m.IP
 	f.upvals = upvals
 
-	sp := f.bp + i.functions[m.Address].slots
+	sp := f.bp + u.slots
 	if sp+len(m.Stack) > len(i.stack) {
 		panic(ErrStackOverflow)
 	}
@@ -586,17 +583,6 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	if k == ctx.Level()-1 {
 		i.sp = sp
 	}
-}
-
-// entered is the function a call through ref runs and the upvals its frame
-// reads: those of the closure ref names, else ref itself and none.
-func entered(i *Interpreter, ref int) (int, []types.Boxed) {
-	if ref > 0 && ref < i.heap.Len() {
-		if cl, ok := i.heap.At(ref).(*types.Closure); ok {
-			return int(cl.Fn), cl.Upvals
-		}
-	}
-	return ref, nil
 }
 
 // quiesce marks a quiescent point, where the engine runs no native activation and
@@ -1176,11 +1162,8 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 	i.fr, i.fp = &i.frames[at], at+1
 	args := bp + i.functions[m.Address].slots + len(m.Stack)
 	i.sp = args
-	// A host function reads its caller's locals, whose boxes may pass the
-	// heap limit as at a materialization.
-	limit := i.heap.SetLimit(0)
+	// A host function reads its caller's locals.
 	e.writeback(i, k, bp, m.Locals)
-	i.heap.SetLimit(limit)
 	e.replay(i, exit, ref)
 	held := len(e.kept)
 	for _, p := range exit.Kept {
@@ -1261,7 +1244,7 @@ func (e *engine) bridgeCall(i *Interpreter, exit *jit.Exit, ref, start int, deop
 // registers, to their slots at bp.
 func (e *engine) writeback(i *Interpreter, k, bp int, locals []jit.Local) {
 	for _, l := range locals {
-		boxed := fromWord(i, l.Value.Kind, e.ctx.Read(k, l.Value))
+		boxed := i.operand(l.Value.Kind, e.ctx.Read(k, l.Value), true)
 		i.heap.Release(i.stack[bp+l.Index])
 		i.stack[bp+l.Index] = boxed
 	}

@@ -579,7 +579,10 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	}
 	v := i.stack[f.bp+idx]
 	if f.phase != stacked && slices.Contains(f.fn.wide, uint16(idx)) {
-		v = i.lendRaw(v)
+		// The cell is lent until the host call returns.
+		if v = i.operand(types.KindI64, uint64(v), true); v.IsRef() {
+			i.registers.lent = append(i.registers.lent, v)
+		}
 	}
 	return v, nil
 }
@@ -1313,6 +1316,13 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 	}
 }
 
+// execute runs register code from n until the running frame leaves it.
+func (i *Interpreter) execute(n *node) {
+	for n != nil {
+		n = n.run(n, i)
+	}
+}
+
 // complete ends the module code a Scheduler's root runs, which falls off its
 // end: its results are every value it left after its locals, as native module
 // completion defines them. Under the root prompt, more results than the
@@ -1428,54 +1438,93 @@ func (i *Interpreter) flush() {
 	}
 }
 
-// function returns the *types.Function addr names: i.module for address 0,
-// the heap object at addr otherwise.
-func (i *Interpreter) function(addr int) *types.Function {
-	return i.functions[addr].Function
-}
-
-// retire finishes the current frame exactly as stack-code RETURN does: results
-// at bp, sp, frame pop, and the frame's release of its callee ref. Generated
-// RETURN and native's own OSR return path share it so the two never diverge.
-func (i *Interpreter) retire(returns int) {
-	f := i.fr
-	if i.depth() < returns {
+// target is the address the callee on top names. The payload of a scalar is not
+// one: a frame owns a reference to its function, and a scalar gives it none.
+func (i *Interpreter) target() int {
+	if i.depth() < 1 {
 		panic(ErrStackUnderflow)
 	}
-	// drop, spelled out: calling it costs a call in stack code 4 %.
-	words := i.stack[f.bp : i.sp-returns]
-	for k, w := range words {
-		if w.IsRef() && w != types.BoxedNull {
-			words[k] = types.BoxedNull
-			i.heap.Dec(w.Ref())
-		}
+	callee := i.stack[i.sp-1]
+	if !callee.IsRef() {
+		panic(ErrTypeMismatch)
 	}
-	switch returns {
-	case 0:
-	case 1:
-		i.stack[f.bp] = i.stack[i.sp-1]
-	default:
-		copy(i.stack[f.bp:f.bp+returns], i.stack[i.sp-returns:i.sp])
-	}
-	i.leave(f, f.bp+returns)
+	return callee.Ref()
 }
 
-// leave pops f once its results already sit at f.bp..sp and the rest of its
-// operand stack is accounted for, releasing the frame's own callee ref.
-// retire calls it after its copy; native's OSR return path, whose compiled
-// RETURN already writes results at f.bp itself, needs no copy and calls it
-// directly.
-func (i *Interpreter) leave(f *frame, sp int) {
-	i.sp = sp
+// tailCall replaces the running frame by one of u, over the params below the
+// callee on top. The module's frame stays: a tail call from it pushes one.
+func (i *Interpreter) tailCall(u *function, ref int, upvals []types.Boxed) {
+	if i.fp == 1 {
+		i.enter(u, ref, upvals)
+		return
+	}
+	f := i.fr
+	switch {
+	case u == nil:
+		panic(ErrTypeMismatch)
+	case i.depth() < u.params+1:
+		panic(ErrStackUnderflow)
+	case f.bp+u.slots > len(i.stack):
+		panic(ErrStackOverflow)
+	}
+	args := i.sp - u.params - 1
+	i.drop(i.stack[f.bp:args])
+	copy(i.stack[f.bp:], i.stack[args:i.sp-1])
 	if f.release {
 		i.heap.Dec(f.ref)
 	}
-	f.fn = nil
-	i.fp--
-	i.fr = &i.frames[i.fp-1]
-	if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
-		i.finish()
+	if len(u.zeros) > 0 {
+		copy(i.stack[f.bp+u.params:], u.zeros)
 	}
+	f.fn, f.upvals, f.ref, f.release, f.ip = u, upvals, ref, true, 0
+	i.sp = f.bp + u.slots
+	i.spend(u.weight)
+}
+
+// enter pushes a frame of u over the params below the callee on top, its locals
+// at their zeros.
+func (i *Interpreter) enter(u *function, ref int, upvals []types.Boxed) {
+	switch {
+	case u == nil:
+		panic(ErrTypeMismatch)
+	case i.fp == len(i.frames):
+		panic(ErrFrameOverflow)
+	case i.depth() < u.params+1:
+		panic(ErrStackUnderflow)
+	}
+	bp := i.sp - u.params - 1
+	if bp+u.slots > len(i.stack) {
+		panic(ErrStackOverflow)
+	}
+	if len(u.zeros) > 0 {
+		copy(i.stack[i.sp-1:], u.zeros)
+	}
+	f := &i.frames[i.fp]
+	f.fn, f.upvals, f.ref, f.release, f.phase = u, upvals, ref, true, stacked
+	f.ip, f.bp = 0, bp
+	i.sp = bp + u.slots
+	i.fr.ip++
+	i.fp++
+	i.fr = f
+	i.spend(u.weight)
+}
+
+// spill makes the running frame, yielded at the start of a block whose operands
+// are of stack, a stack one that goes on at that start: every operand is in its
+// position there, while materialize goes on at the node the block starts with.
+func (i *Interpreter) spill(stack []types.Kind) {
+	if i.fp > 1 && i.frames[i.fp-2].phase != stacked {
+		i.frames[i.fp-2].phase = waiting
+	}
+	f := i.fr
+	base := f.bp + f.fn.slots
+	for j, k := range stack {
+		if k == types.KindI64 {
+			i.stack[base+j] = i.operand(k, uint64(i.stack[base+j]), true)
+		}
+	}
+	i.sp = base + len(stack)
+	i.claim(f)
 }
 
 // encoder and decoder lend the interpreter's scratch, reset for one
@@ -1650,7 +1699,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 		return
 	}
 	if i.jit != nil {
-		i.plant(u)
+		u.plant(i)
 	}
 }
 
@@ -2035,12 +2084,6 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	}
 }
 
-// ended reports whether host code cancelled the run before a host call, which
-// then does not happen.
-func (i *Interpreter) ended() bool {
-	return i.left <= 0 && i.cancelled()
-}
-
 // step runs the built-in walker c, whose handle addr is on top of the stack,
 // one step in place, as call and suspend would, and reports whether it did.
 // It does when c steps in place (Continuation.steps) and cl takes the walker's
@@ -2089,33 +2132,55 @@ func (i *Interpreter) advance(c *Continuation, addr int, dst []types.Boxed) ([]t
 // start enters the callee of a fresh guest continuation with the n values at
 // base as its arguments.
 func (i *Interpreter) start(c *Continuation, cl *clause, addr, base, n, width int) {
-	code, upvals := c.held, []types.Boxed(nil)
-	if closure, ok := i.heap.At(c.held).(*types.Closure); ok {
-		code, upvals = int(closure.Fn), closure.Upvals
+	// The module body Run hands a Scheduler holds no callee.
+	u, upvals := i.functions[0], []types.Boxed(nil)
+	if c.held != 0 {
+		u, upvals = i.callee(c.held)
 	}
-	locals := len(i.functions[code].zeros)
+	locals := len(u.zeros)
 	switch {
 	case i.fp == len(i.frames):
 		panic(ErrFrameOverflow)
 	case base+n+locals > len(i.stack):
 		panic(ErrStackOverflow)
 	}
-	if code == 0 {
-		// The module body Run hands a Scheduler takes over the module frame's
-		// locals, host-set ones included, and leaves zeros in their place.
+	if u.addr == 0 {
+		// It takes over the module frame's locals, host-set ones included, and
+		// leaves zeros in their place.
 		copy(i.stack[base+n:base+n+locals], i.stack[:locals])
-		copy(i.stack[:locals], i.functions[0].zeros)
+		copy(i.stack[:locals], u.zeros)
 	} else {
-		copy(i.stack[base+n:base+n+locals], i.functions[code].zeros)
+		copy(i.stack[base+n:base+n+locals], u.zeros)
 	}
 	i.prompts = append(i.prompts, prompt{fp: i.fp, sp: base, cont: addr, clause: cl})
 	i.fr.ip += width
 	f := &i.frames[i.fp]
-	*f = frame{fn: i.functions[code], upvals: upvals, ref: c.held, release: c.held != 0, bp: base}
+	*f = frame{fn: u, upvals: upvals, ref: c.held, release: c.held != 0, bp: base}
 	c.state, c.held = running, 0
 	i.sp = base + n + locals
 	i.fp++
 	i.fr = f
+}
+
+// callee is the record of the function a call of ref enters and the upvals it
+// reads, nil when ref names no function of the program.
+func (i *Interpreter) callee(ref int) (*function, []types.Boxed) {
+	switch fn := i.heap.At(ref).(type) {
+	case *types.Function:
+		return i.function(ref), nil
+	case *types.Closure:
+		return i.function(int(fn.Fn)), fn.Upvals
+	default:
+		return nil, nil
+	}
+}
+
+// function is the record of the function at addr, nil when none is there.
+func (i *Interpreter) function(addr int) *function {
+	if addr < 0 || addr >= len(i.functions) {
+		return nil
+	}
+	return i.functions[addr]
 }
 
 // restore re-enters the frames of a suspended guest continuation, in their
@@ -2203,6 +2268,97 @@ func (i *Interpreter) splice(c *Continuation, cl *clause, addr, base int) bool {
 	return short
 }
 
+// invoke calls the host function fn on the params below the callee on top. A
+// tail call then retires the frame.
+func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
+	if i.ended() {
+		i.spend(0)
+		return
+	}
+	params, returns := len(fn.Typ.Params), len(fn.Typ.Returns)
+	if i.depth() < params+1 {
+		panic(ErrStackUnderflow)
+	}
+	room := max(returns, i.breadth)
+	top := i.sp
+	if top+room > len(i.stack) {
+		panic(ErrStackOverflow)
+	}
+	args := i.stack[top-params-1 : top-1]
+	results := i.stack[top : top+room]
+	clear(results)
+	i.sp = top + room
+	i.hosts++
+	n, tag, err := fn.Fn(i, args, results)
+	i.hosts--
+	i.hosted()
+	base := top - params - 1
+	if n != returns || tag != nil || err != nil {
+		i.pause(fn, tag, n, err, base, top, tail)
+		return
+	}
+	i.drop(args)
+	callee := i.stack[top-1]
+	i.stack[top-1] = types.BoxedNull
+	i.heap.Release(callee)
+	copy(i.stack[base:], results)
+	i.sp = base + returns
+	i.fr.ip++
+	if tail && i.fp > 1 {
+		i.retire(i.fr.fn.returns)
+	}
+}
+
+// retire finishes the current frame exactly as stack-code RETURN does: results
+// at bp, sp, frame pop, and the frame's release of its callee ref. Generated
+// RETURN and native's own OSR return path share it so the two never diverge.
+func (i *Interpreter) retire(returns int) {
+	f := i.fr
+	if i.depth() < returns {
+		panic(ErrStackUnderflow)
+	}
+	// drop, spelled out: calling it costs a call in stack code 4 %.
+	words := i.stack[f.bp : i.sp-returns]
+	for k, w := range words {
+		if w.IsRef() && w != types.BoxedNull {
+			words[k] = types.BoxedNull
+			i.heap.Dec(w.Ref())
+		}
+	}
+	switch returns {
+	case 0:
+	case 1:
+		i.stack[f.bp] = i.stack[i.sp-1]
+	default:
+		copy(i.stack[f.bp:f.bp+returns], i.stack[i.sp-returns:i.sp])
+	}
+	i.leave(f, f.bp+returns)
+}
+
+// leave pops f once its results already sit at f.bp..sp and the rest of its
+// operand stack is accounted for, releasing the frame's own callee ref.
+// retire calls it after its copy; native's OSR return path, whose compiled
+// RETURN already writes results at f.bp itself, needs no copy and calls it
+// directly.
+func (i *Interpreter) leave(f *frame, sp int) {
+	i.sp = sp
+	if f.release {
+		i.heap.Dec(f.ref)
+	}
+	f.fn = nil
+	i.fp--
+	i.fr = &i.frames[i.fp-1]
+	if n := len(i.prompts); n > 0 && i.prompts[n-1].fp >= i.fp {
+		i.finish()
+	}
+}
+
+// ended reports whether host code cancelled the run before a host call, which
+// then does not happen.
+func (i *Interpreter) ended() bool {
+	return i.left <= 0 && i.cancelled()
+}
+
 // call runs the Fn of c, whose prompt is the innermost and above every frame,
 // over the n values at the prompt's sp, with the resumer at its RESUME of
 // width. Fn's results sit above the values, max(c's returns, breadth) of them
@@ -2275,12 +2431,6 @@ func (i *Interpreter) pause(fn *HostFunction, tag *types.Tag, k int, err error, 
 	copy(i.stack[base:], i.stack[top:top+k])
 	i.sp = base + k
 	i.suspend(tag, 1, tail)
-}
-
-// reported is the part of results that a host body's count n names. A word past
-// it was never handed over, so no reference of it is the VM's to release.
-func reported(results []types.Boxed, n int) []types.Boxed {
-	return results[:min(max(n, 0), len(results))]
 }
 
 // suspend suspends with tag the running frame at an instruction of width, its
@@ -2392,9 +2542,9 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 // Close that panics leaves none without one.
 func (i *Interpreter) drop(words []types.Boxed) {
 	for k, w := range words {
-		if w.IsRef() {
+		if w.IsRef() && w != types.BoxedNull {
 			words[k] = types.BoxedNull
-			i.heap.Release(w)
+			i.heap.Dec(w.Ref())
 		}
 	}
 }
@@ -2625,6 +2775,85 @@ func (i *Interpreter) handler() (int, instr.Handler, bool) {
 	return 0, instr.Handler{}, false
 }
 
+// materializeFrames makes every register frame from floor up a stack one, so
+// that handler search, unwinding and suspension read them.
+func (i *Interpreter) materializeFrames() {
+	if i.registers == nil {
+		return
+	}
+	for k := i.fp - 1; k >= i.floor; k-- {
+		if i.frames[k].phase != stacked {
+			i.materialize(k)
+		}
+	}
+	i.registers.reclaim(&i.heap, i.registers.base)
+}
+
+// materialize makes the register frame in slot k a stack one, and the frame
+// below, when it runs register code, wait for it. It does not fail: register
+// code already paid for these values, so their boxes may pass the heap limit.
+func (i *Interpreter) materialize(k int) {
+	f := &i.frames[k]
+	u, n := f.fn, f.at
+	if k > 0 && i.frames[k-1].phase != stacked {
+		i.frames[k-1].phase = waiting
+	}
+	waits := f.phase == waiting || k < i.fp-1
+	stack := u.operands(n)
+	switch {
+	case waits:
+		stack = stack[:n.low]
+	case f.phase == releasing:
+		// The next node also has the operands pushed without a node, which
+		// stack code has not reached: it holds as many as n leaves.
+		row := instr.TypeOf(instr.Opcode(u.Code[n.ip]))
+		after := u.operands(n.next)
+		stack = after[:min(len(after), len(stack)-len(row.Pop)+len(row.Push))]
+	}
+	r := newWindow(i.stack, f.bp)
+	base := f.bp + u.slots
+	// Operands first: one may still be in a slot, which holds a raw word.
+	for j, o := range stack {
+		var w types.Boxed
+		switch o.loc {
+		case inSlot:
+			w = r.get(o.slot)
+		case inConst:
+			w = constant(o.kind, o.imm)
+		default:
+			// A call may leave more results than registers have numbers.
+			w = i.stack[base+j]
+		}
+		kind, owned := types.KindRef, o.owned()
+		if o.kind == types.KindI64 {
+			kind, owned = types.KindI64, true
+		}
+		i.stack[base+j] = i.operand(kind, uint64(w), owned)
+	}
+	if k == i.fp-1 && !waits {
+		f.ip, i.sp = int(n.ip), base+len(stack)
+	}
+	i.claim(f)
+}
+
+// claim gives the register frame f what a stack one holds: its i64 slots boxed,
+// and a count of each param it borrowed and of its callee.
+func (i *Interpreter) claim(f *frame) {
+	for _, s := range f.fn.wide {
+		i.stack[f.bp+int(s)] = i.operand(types.KindI64, uint64(i.stack[f.bp+int(s)]), true)
+	}
+	for kept, s := f.kept, 0; kept != 0; kept, s = kept>>1, s+1 {
+		if kept&1 != 0 {
+			i.heap.Retain(i.stack[f.bp+s])
+		}
+	}
+	if !f.release && f.ref > 0 {
+		i.heap.Inc(f.ref, 1)
+		f.release = true
+	}
+	f.kept, f.phase = 0, stacked
+}
+
 // wrap allocates a heap Error wrapping a Go failure so a recovered trap or
 // host error becomes a catchable guest value while staying errors.Is/As aware.
 // The Error may pass the heap limit, so that exhaustion reaches its handler,
@@ -2812,12 +3041,64 @@ func (i *Interpreter) box(val types.Value) types.Boxed {
 	}
 }
 
+// borrowI64 reads an I64 without consuming a reference: unlike unboxI64 it
+// never releases, so slot-resident values (locals, globals, upvals) keep
+// their ownership while the caller only borrows the scalar.
+func (i *Interpreter) borrowI64(val types.Boxed) int64 {
+	if val.Kind() != types.KindRef {
+		return val.I64()
+	}
+	v, ok := i.heap.At(val.Ref()).(types.I64)
+	if !ok {
+		panic(ErrTypeMismatch)
+	}
+	return int64(v)
+}
+
+// operand is the boxed word of a value of kind held as word, whose i64 is raw
+// and whose reference the frame holds only when owned. The code that holds it
+// paid for the value, so the cell of an i64 may pass the heap limit.
+func (i *Interpreter) operand(kind types.Kind, word uint64, owned bool) types.Boxed {
+	if kind == types.KindI64 {
+		if !types.IsBoxable(int64(word)) {
+			defer i.heap.SetLimit(i.heap.SetLimit(0))
+		}
+		return i.boxI64(int64(word))
+	}
+	v := types.BoxWord(kind, word)
+	if !owned && kind == types.KindRef {
+		i.heap.Retain(v)
+	}
+	return v
+}
+
 // boxI64 boxes val inline when it fits and on the heap when it does not.
 func (i *Interpreter) boxI64(val int64) types.Boxed {
 	if types.IsBoxable(val) {
 		return types.BoxI64(val)
 	}
 	return types.BoxRef(i.heap.Add(types.I64(val)))
+}
+
+// unbox makes the words from base, of kinds, register words, and reports whether
+// they are of those kinds; it changes nothing otherwise.
+func (i *Interpreter) unbox(base int, kinds []types.Kind) bool {
+	for j, k := range kinds {
+		w := i.stack[base+j]
+		if k == types.KindRef || w.Kind() == k {
+			continue
+		}
+		if _, ok := i.raw(w, k); !ok {
+			return false
+		}
+	}
+	for j, k := range kinds {
+		if k == types.KindI64 {
+			v := &i.stack[base+j]
+			*v = types.Boxed(i.unboxI64(v))
+		}
+	}
+	return true
 }
 
 // unboxI64 consumes the i64 in slot: a slot whose heap cell it releases is
@@ -2839,18 +3120,19 @@ func (i *Interpreter) unboxI64(slot *types.Boxed) int64 {
 	return int64(v)
 }
 
-// borrowI64 reads an I64 without consuming a reference: unlike unboxI64 it
-// never releases, so slot-resident values (locals, globals, upvals) keep
-// their ownership while the caller only borrows the scalar.
-func (i *Interpreter) borrowI64(val types.Boxed) int64 {
-	if val.Kind() != types.KindRef {
-		return val.I64()
+// raw is the register word of w, a boxed word of kind, and whether w is one.
+func (i *Interpreter) raw(w types.Boxed, kind types.Kind) (types.Boxed, bool) {
+	switch {
+	case kind != types.KindI64:
+		return w, w.Kind() == kind
+	case w.Kind() == types.KindI64:
+		return types.Boxed(w.I64()), true
+	case w.IsRef():
+		v, ok := i.heap.At(w.Ref()).(types.I64)
+		return types.Boxed(v), ok
+	default:
+		return 0, false
 	}
-	v, ok := i.heap.At(val.Ref()).(types.I64)
-	if !ok {
-		panic(ErrTypeMismatch)
-	}
-	return int64(v)
 }
 
 // owner returns the slot that already holds val, or -1 when val is unowned.
@@ -2932,7 +3214,11 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 		i.remove(addr)
 	}
 	if c, ok := v.(io.Closer); ok {
-		i.expose()
+		// The code finds the frame of register code at its offset, and the stack
+		// above it free. Stack code that runs for the frame has stated both.
+		if f := i.fr; f.phase != stacked && f.phase != waiting {
+			f.ip, i.sp = int(f.at.ip), f.bp+f.fn.size
+		}
 		// Close is host code: it may not write the locals or globals the
 		// optimizer holds across the instruction that released v.
 		i.hosts++
@@ -3028,14 +3314,6 @@ func weigh(code []byte) (start int, edges map[int]int) {
 	return start, edges
 }
 
-// aliasable reports whether val is a pointer, the only shape two slots can
-// share. A pointer is stored directly in the interface word and is comparable,
-// so the interface itself keys the index.
-func aliasable(val types.Value) bool {
-	typ := reflect.TypeOf(val)
-	return typ != nil && typ.Kind() == reflect.Pointer
-}
-
 // detach returns a typed array in a header of its own, its elements shared,
 // and any other value as it is. Every typed array crossing to or from the host
 // passes it, so native code appends to the header the heap holds without
@@ -3056,18 +3334,6 @@ func detach(val types.Value) types.Value {
 		return v
 	}
 	return val
-}
-
-// deref is the T val references, keeping val's reference.
-func deref[T types.Value](i *Interpreter, val types.Boxed) T {
-	if val.Kind() != types.KindRef {
-		panic(ErrTypeMismatch)
-	}
-	v, ok := i.heap.At(val.Ref()).(T)
-	if !ok {
-		panic(ErrTypeMismatch)
-	}
-	return v
 }
 
 // accepts reports whether the params of tag match one of the shapes.
@@ -3118,4 +3384,30 @@ func cut[T types.Scalar](array types.TypedArray[T], start, end int) types.TypedA
 	out := make(types.TypedArray[T], end-start)
 	copy(out, array[start:end])
 	return out
+}
+
+// reported is the part of results that a host body's count n names. A word past
+// it was never handed over, so no reference of it is the VM's to release.
+func reported(results []types.Boxed, n int) []types.Boxed {
+	return results[:min(max(n, 0), len(results))]
+}
+
+// aliasable reports whether val is a pointer, the only shape two slots can
+// share. A pointer is stored directly in the interface word and is comparable,
+// so the interface itself keys the index.
+func aliasable(val types.Value) bool {
+	typ := reflect.TypeOf(val)
+	return typ != nil && typ.Kind() == reflect.Pointer
+}
+
+// deref is the T val references, keeping val's reference.
+func deref[T types.Value](i *Interpreter, val types.Boxed) T {
+	if val.Kind() != types.KindRef {
+		panic(ErrTypeMismatch)
+	}
+	v, ok := i.heap.At(val.Ref()).(T)
+	if !ok {
+		panic(ErrTypeMismatch)
+	}
+	return v
 }
