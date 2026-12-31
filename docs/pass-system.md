@@ -22,7 +22,6 @@ An analysis is a `pass.Analysis` variable, and `pass.Manager.Get` returns its re
 
 | Layer | Owns |
 |---|---|
-| `analysis` | reusable program facts |
 | `internal/transform` | bytecode↔SSA conversion and SSA transforms; not public |
 | `optimize` | user-facing optimization levels and program-level pass extension (`Optimizer.Add`) |
 | `pass` | pipeline infrastructure |

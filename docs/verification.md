@@ -18,7 +18,7 @@ Static validation of untrusted bytecode.
 | Rule | Requirement |
 |---|---|
 | Admission | Malformed bytecode `MUST` be rejected before execution. |
-| Independence | Verification `MUST NOT` depend on interpretation, `analysis`, `pass`, or `internal/transform`. |
+| Independence | Verification `MUST NOT` depend on interpretation, `pass`, or `internal/transform`. |
 | Structure | Boundaries, widths, targets, handler ranges, source positions, and termination `MUST` be valid. |
 | Stack | Height and statically known kinds `MUST` be tracked conservatively. |
 | Dynamic effects | Arity `MUST` resolve only from known operands/metadata and `MUST NOT` be guessed; an op whose count is a runtime value `MUST` end stack tracking on its path, leaving the rest to its runtime guard. |
