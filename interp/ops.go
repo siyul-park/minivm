@@ -120,7 +120,7 @@ func regBrTable(n *node, i *Interpreter) *node {
 }
 
 func regDeopt(n *node, i *Interpreter) *node {
-	return i.deopt(n)
+	return n.deopt(i)
 }
 
 //op:nop
@@ -219,7 +219,7 @@ func regSelect(n *node, i *Interpreter) *node {
 		lost = r.get(other)
 	}
 	r.set(n.dst, w)
-	i.release(n, lost)
+	n.release(i, lost)
 	return n.next
 }
 
@@ -254,14 +254,14 @@ func regStore(n *node, i *Interpreter) *node {
 	w := r.get(n.a)
 	switch {
 	case n.kind == types.KindI64:
-		i.record(n)
+		n.record(i)
 		w = i.boxI64(int64(w))
 	case n.borrowed:
 		i.heap.Retain(w)
 	}
 	old := r.get(n.dst)
 	r.set(n.dst, w)
-	i.release(n, old)
+	n.release(i, old)
 	return n.next
 }
 
@@ -269,14 +269,14 @@ func regUnbox(n *node, i *Interpreter) *node {
 	r := i.regs
 	w, ok := i.raw(r.get(n.a), n.kind)
 	if !ok {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
 	r.set(n.dst, w)
 	return n.next
 }
 
 func regBox(n *node, i *Interpreter) *node {
-	i.record(n)
+	n.record(i)
 	i.regs.set(n.dst, i.boxI64(int64(i.regs.get(n.a))))
 	return n.next
 }
@@ -290,7 +290,7 @@ func regSwap(n *node, i *Interpreter) *node {
 }
 
 func regDrop(n *node, i *Interpreter) *node {
-	i.release(n, i.regs.get(n.a))
+	n.release(i, i.regs.get(n.a))
 	return n.next
 }
 
@@ -301,7 +301,7 @@ func regRelease(n *node, i *Interpreter) *node {
 	w := i.regs.get(n.a)
 	next := n.next.run(n.next, i)
 	if next != nil {
-		i.release(n.next, w)
+		n.next.release(i, w)
 	}
 	return next
 }
@@ -315,7 +315,7 @@ func regReleaseAll(n *node, i *Interpreter) *node {
 	}
 	next := n.next.run(n.next, i)
 	if next != nil {
-		f := i.record(n.next)
+		f := n.next.record(i)
 		f.phase = releasing
 		i.releaseThree(z, y, x)
 		f.phase = standing
@@ -524,14 +524,14 @@ func regCall(n *node, i *Interpreter) *node {
 	x := n.link
 	u := x.callee
 	if u == nil {
-		if u, _, _ = i.callee(n); u == nil {
-			return i.bridgeCall(n)
+		if u, _, _ = n.callee(i); u == nil {
+			return n.bridgeCall(i)
 		}
 	}
 	f := i.fr
 	base := f.bp + int(n.dst)
 	if i.fp == len(i.frames) || base+u.size > len(i.stack) {
-		return i.bridgeCall(n)
+		return n.bridgeCall(i)
 	}
 	i.enterRegisters(n, u, f, base, x.lent)
 	i.left -= u.weight
@@ -544,9 +544,9 @@ func regCall(n *node, i *Interpreter) *node {
 func regCallRef(n *node, i *Interpreter) *node {
 	f := i.fr
 	base := f.bp + int(n.dst)
-	u, ref, upvals := i.callee(n)
+	u, ref, upvals := n.callee(i)
 	if u == nil || i.fp == len(i.frames) || base+u.size > len(i.stack) {
-		return i.bridgeCall(n)
+		return n.bridgeCall(i)
 	}
 	r := i.regs
 	kept := n.link.lent & u.borrows
@@ -577,7 +577,7 @@ func (i *Interpreter) enterRegisters(n *node, u *function, f *frame, base int, k
 
 // host runs the host function of the call n on the arguments and callee the
 // stack of stack code holds from base, as the stack CALL does, without its dispatch.
-func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
+func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
 	f := i.fr
 	f.phase, f.ip = waiting, int(n.ip)
 	returns := len(n.link.gives)
@@ -611,7 +611,7 @@ func (i *Interpreter) host(n *node, fn *HostFunction, base, top int) *node {
 	// frame; an i64, or a result of another kind, takes the general way.
 	for j, k := range n.link.gives {
 		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
-			return i.rejoin(n)
+			return n.rejoin(i)
 		}
 	}
 	i.regs = i.frameWindow(f.bp)
@@ -624,16 +624,16 @@ func regTail(n *node, i *Interpreter) *node {
 	f := i.fr
 	u, ref, upvals := n.link.callee, int(n.k), []types.Boxed(nil)
 	if ref == 0 || u == nil {
-		u, ref, upvals = i.callee(n)
+		u, ref, upvals = n.callee(i)
 	}
 	if i.fp == 1 || u == nil || f.bp+u.size > len(i.stack) {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
 	// The new frame holds a count of a callee that is no constant.
 	if n.k == 0 && !n.link.owned {
 		i.heap.Retain(types.BoxRef(ref))
 	}
-	i.vacate(f, n)
+	n.vacate(i)
 	r := i.regs
 	for j := range u.params {
 		r.set(uint16(j), r.get(n.dst+uint16(j)))
@@ -651,7 +651,7 @@ func regTail(n *node, i *Interpreter) *node {
 // captures of the function it calls: nil when the call goes through stack code.
 // It links the call to the function, which a constant call then takes from it
 // and any other takes as checked.
-func (i *Interpreter) callee(n *node) (u *function, ref int, upvals []types.Boxed) {
+func (n *node) callee(i *Interpreter) (u *function, ref int, upvals []types.Boxed) {
 	ref = int(n.k)
 	addr := ref
 	if ref == 0 {
@@ -687,7 +687,7 @@ func (i *Interpreter) callee(n *node) (u *function, ref int, upvals []types.Boxe
 func regReturn(n *node, i *Interpreter) *node {
 	f, r := i.fr, i.regs
 	if n.k&^f.kept != 0 || f.release {
-		i.vacate(f, n)
+		n.vacate(i)
 	}
 	var p *frame
 	if i.fp > 1 {
@@ -789,7 +789,7 @@ func regResume(n *node, i *Interpreter) *node {
 			}
 		}
 		if ok && (c.state == fresh || c.state == suspended) && !c.fits(i.tags, throw, len(takes)-1, len(n.link.gives)) {
-			return i.deopt(n)
+			return n.deopt(i)
 		}
 	}
 	return regExec(n, i)
@@ -804,17 +804,17 @@ func regSuspend(n *node, i *Interpreter) *node {
 }
 
 func regExec(n *node, i *Interpreter) *node {
-	f := i.record(n)
+	f := n.record(i)
 	base := f.bp + f.fn.slots + int(n.low)
 	i.boxTakes(base, n.link.takes)
-	return i.bridge(n, base+len(n.link.takes))
+	return n.bridge(i, base+len(n.link.takes))
 }
 
 // stepRegisters runs the built-in walker c, whose handle addr is the only
 // operand of n, one step in place (Interpreter.step), and reports whether it
 // did; next is where register code goes on.
 func (i *Interpreter) stepRegisters(n *node, c *Continuation, addr int) (next *node, ok bool) {
-	f, lent := i.record(n), len(i.registers.lent)
+	f, lent := n.record(i), len(i.registers.lent)
 	f.phase, f.ip = waiting, int(n.ip)
 	i.sp = f.bp + f.fn.slots + int(n.low) + 1
 	if !i.step(c, n.link.clause, addr) {
@@ -825,7 +825,7 @@ func (i *Interpreter) stepRegisters(n *node, c *Continuation, addr int) (next *n
 	if i.spend(grain); f.ip&idle != 0 {
 		return nil, true
 	}
-	return i.rejoin(n), true
+	return n.rejoin(i), true
 }
 
 // resumeRegisters resumes a suspended continuation whose frames are all in
@@ -1140,11 +1140,11 @@ func stackConstGet(c *stackCompiler) func(*Interpreter) {
 func regGlobalGet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.globals) {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
 	w := i.globals[idx]
 	if n.kind == types.KindI64 {
-		i.record(n)
+		n.record(i)
 		w = types.Boxed(i.borrowI64(w))
 	} else {
 		i.heap.Retain(w)
@@ -1158,12 +1158,12 @@ func regGlobalGet(n *node, i *Interpreter) *node {
 func regGlobalSet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.globals) {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
-	w := i.put(n)
+	w := n.put(i)
 	old := i.globals[idx]
 	i.globals[idx] = w
-	i.release(n, old)
+	n.release(i, old)
 	return n.next
 }
 
@@ -1171,11 +1171,11 @@ func regGlobalSet(n *node, i *Interpreter) *node {
 func regUpvalGet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.fr.upvals) {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
 	w := i.fr.upvals[idx]
 	if n.kind == types.KindI64 {
-		i.record(n)
+		n.record(i)
 		w = types.Boxed(i.borrowI64(w))
 	} else {
 		i.heap.Retain(w)
@@ -1188,22 +1188,22 @@ func regUpvalGet(n *node, i *Interpreter) *node {
 func regUpvalSet(n *node, i *Interpreter) *node {
 	idx := int(n.k)
 	if idx >= len(i.fr.upvals) {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
-	w := i.put(n)
+	w := n.put(i)
 	upvals := i.fr.upvals
 	old := upvals[idx]
 	upvals[idx] = w
-	i.release(n, old)
+	n.release(i, old)
 	return n.next
 }
 
 // put is the boxed word node n stores, counted for its new holder.
-func (i *Interpreter) put(n *node) types.Boxed {
+func (n *node) put(i *Interpreter) types.Boxed {
 	w := i.regs.get(n.a)
 	switch {
 	case n.kind == types.KindI64:
-		i.record(n)
+		n.record(i)
 		w = i.boxI64(int64(w))
 	case n.borrowed:
 		i.heap.Retain(w)
@@ -1338,13 +1338,13 @@ func (i *Interpreter) cast(typ types.Type, val types.Boxed) types.Boxed {
 func regCast(n *node, i *Interpreter) *node {
 	// A cast to a type of another kind than the node's is stack code's.
 	if n.link.kind != n.kind && n.link.typ != types.TypeAny() {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
 	r := i.regs
 	w := r.get(n.a)
 	if w.IsRef() {
 		if w == types.BoxedNull || !n.link.typ.Cast(i.heap.At(w.Ref()).Type()) {
-			return i.deopt(n)
+			return n.deopt(i)
 		}
 		if n.kind == types.KindRef {
 			return n.next
@@ -1352,7 +1352,7 @@ func regCast(n *node, i *Interpreter) *node {
 	}
 	v, ok := i.raw(w, n.kind)
 	if !ok {
-		return i.deopt(n)
+		return n.deopt(i)
 	}
 	r.set(n.dst, v)
 	return n.next

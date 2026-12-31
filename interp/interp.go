@@ -1303,7 +1303,7 @@ func (i *Interpreter) dispatch() (caught bool, err error) {
 			f.fn.code[f.ip](i)
 		case f.phase != stacked:
 			// The last instruction of the module was a call.
-			i.execute(i.rejoin(f.at))
+			i.execute(f.at.rejoin(i))
 		case f.fn.addr != 0 || i.fp == 1:
 			return false, nil
 		default:

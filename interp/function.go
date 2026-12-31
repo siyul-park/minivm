@@ -88,7 +88,7 @@ func (e *regEntry) run(i *Interpreter) {
 	f := i.fr
 	switch {
 	case f.phase == waiting:
-		i.execute(i.rejoin(f.at))
+		i.execute(f.at.rejoin(i))
 	case f.phase != stacked:
 		i.regs = i.frameWindow(f.bp)
 		i.execute(f.at)

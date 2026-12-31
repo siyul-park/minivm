@@ -37,6 +37,9 @@ var (
 	resultNames = []string{"result", "flag"}
 )
 
+// handlerType is the type of a register handler.
+var handlerType = jen.Func().Params(jen.Op("*").Id("node"), jen.Op("*").Id("Interpreter")).Op("*").Id("node")
+
 var kindNames = map[instr.Kind]string{
 	instr.KindI1: "I1", instr.KindI8: "I8", instr.KindI32: "I32", instr.KindI64: "I64", instr.KindF32: "F32", instr.KindF64: "F64", instr.KindRef: "Ref",
 }
@@ -61,8 +64,8 @@ func registerFile(decls declarations) []byte {
 
 	file.Comment("registerHandlers holds the handler of every form of the declared opcodes. init")
 	file.Comment("fills it, as a handler that leaves register code reaches the compiler.")
-	file.Var().Id("registerHandlers").Map(jen.Id("variant")).Id("handler")
-	file.Func().Id("init").Params().Block(jen.Id("registerHandlers").Op("=").Map(jen.Id("variant")).Id("handler").Values(table))
+	file.Var().Id("registerHandlers").Map(jen.Id("variant")).Add(handlerType)
+	file.Func().Id("init").Params().Block(jen.Id("registerHandlers").Op("=").Map(jen.Id("variant")).Add(handlerType).Values(table))
 	for _, fn := range funcs {
 		file.Line()
 		file.Add(fn)
@@ -192,7 +195,7 @@ func (f variant) apply(o operation, words []jen.Code, dispatch int, results []st
 	info := instr.TypeOf(f.op)
 	var stmts, after []jen.Code
 	if o.machine || f.allocates(o) || f.unboxes(o) || o.mutates() || dispatch < 0 && slices.ContainsFunc(o.operands, func(a input) bool { return a.typ.object() }) {
-		stmts = append(stmts, jen.Id("i").Dot("record").Call(jen.Id("n")))
+		stmts = append(stmts, jen.Id("n").Dot("record").Call(jen.Id("i")))
 	}
 	for j, a := range o.operands {
 		if a.typ.word() && f.raw(j) {
@@ -214,7 +217,7 @@ func (f variant) apply(o operation, words []jen.Code, dispatch int, results []st
 	stmts = append(stmts, jen.List(names...).Op(":=").Add(f.call(o, words, dispatch)))
 	stmts = append(stmts, after...)
 	if o.fails {
-		stmts = append(stmts, jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Id("i").Dot("trap").Call(jen.Id("n"), jen.Id("err"))))
+		stmts = append(stmts, jen.If(jen.Id("err").Op("!=").Nil()).Block(jen.Id("n").Dot("trap").Call(jen.Id("i"), jen.Id("err"))))
 	}
 
 	for n, t := range o.results {
@@ -226,13 +229,13 @@ func (f variant) apply(o operation, words []jen.Code, dispatch int, results []st
 		target := jen.Id(results[n]).Op(assign)
 		switch {
 		case t.word() && want != instr.KindAny && want != instr.KindRef && info.Push[n] == instr.KindAny:
-			skip := []jen.Code{jen.Id("n")}
+			skip := []jen.Code{jen.Id("i")}
 			for m := range o.results {
 				skip = append(skip, box(o.results[m], jen.Id(outNames[m])))
 			}
 			stmts = append(stmts,
 				jen.List(jen.Id("v"), jen.Id("fits")).Op(":=").Id("i").Dot("raw").Call(x, jen.Qual(typesPkg, "Kind"+kindNames[want])),
-				jen.If(jen.Op("!").Id("fits")).Block(jen.Return(jen.Id("i").Dot("skip").Call(skip...))),
+				jen.If(jen.Op("!").Id("fits")).Block(jen.Return(jen.Id("n").Dot("skip").Call(skip...))),
 			)
 			if want == instr.KindI64 {
 				stmts = append(stmts, jen.Id("i").Dot("heap").Dot("Release").Call(x))
@@ -476,7 +479,7 @@ func word(j int) string {
 }
 
 func deopt() jen.Code {
-	return jen.Return(jen.Id("i").Dot("deopt").Call(jen.Id("n")))
+	return jen.Return(jen.Id("n").Dot("deopt").Call(jen.Id("i")))
 }
 
 func handlerFunc(name string, body []jen.Code) jen.Code {
