@@ -12,7 +12,7 @@ import (
 func TestNew(t *testing.T) {
 	m, ok := host.New()
 
-	if runtime.GOARCH != "arm64" {
+	if runtime.GOARCH != "arm64" || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		require.False(t, ok)
 		require.Nil(t, m)
 		return
