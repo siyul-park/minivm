@@ -289,27 +289,24 @@ func (m *Module) named(inst instr.Instruction) types.Type {
 	return m.Types[idx]
 }
 
-// array is the declared type of the array v holds, nil when unknown: its
-// static type, else the type of the constant cell it is.
+// array is the declared type of the array v holds, nil when unknown.
 func (m *Module) array(v Static) *types.ArrayType {
-	if t, ok := v.Type.(*types.ArrayType); ok {
-		return t
-	}
-	if v.Ref > 0 {
-		return m.Objects[v.Ref].Array
-	}
-	return nil
+	t, _ := m.typ(v).(*types.ArrayType)
+	return t
 }
 
 // record is array for a struct.
 func (m *Module) record(v Static) *types.StructType {
-	if t, ok := v.Type.(*types.StructType); ok {
-		return t
+	t, _ := m.typ(v).(*types.StructType)
+	return t
+}
+
+// typ is the static type of v, else the type of the constant cell it is.
+func (m *Module) typ(v Static) types.Type {
+	if v.Type != nil || v.Ref == 0 {
+		return v.Type
 	}
-	if v.Ref > 0 {
-		return m.Objects[v.Ref].Struct
-	}
-	return nil
+	return m.Objects[v.Ref].Type
 }
 
 // declared is the effect instr states for code, which fails when it states

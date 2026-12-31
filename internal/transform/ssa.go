@@ -204,15 +204,12 @@ func (p *pool) typeOf(c types.Boxed) types.Type {
 	if c == types.BoxedNull || c.Kind() != types.KindRef {
 		return nil
 	}
-	object := p.objects[c.Ref()]
-	switch {
-	case object.Array != nil:
-		return object.Array
-	case object.Struct != nil:
-		return object.Struct
-	case object.Function != nil && object.Function.Typ != nil:
-		return object.Function.Typ
+	switch t := p.objects[c.Ref()].Type.(type) {
+	case *types.StructType, *types.ArrayType, *types.FunctionType:
+		return t
 	default:
+		// An i64 or string cell's type is not the type of the slot a
+		// reference to it takes.
 		return nil
 	}
 }
