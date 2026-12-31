@@ -1,7 +1,6 @@
 package program
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"slices"
@@ -20,30 +19,15 @@ import (
 // child changes is copied.
 type canon map[string]types.Type
 
-const maxParseLineBytes = 1 << 20 // 1 MiB
-
-// Parse reads either supported program encoding from r and returns its Program.
+// Parse reads the text Program.String writes from r. Lines ahead of the first
+// section header are its .code.
 func Parse(r io.Reader) (*Program, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}
 
-	text := strings.TrimSpace(string(data))
-	var parse func(string) (*Program, error)
-	for line := range strings.Lines(text) {
-		if line = strings.TrimSpace(uncomment(line)); line != "" {
-			parse = legacy
-			if strings.HasPrefix(line, ".") {
-				parse = sections
-			}
-			break
-		}
-	}
-	if parse == nil {
-		return New(nil), nil
-	}
-	prog, err := parse(text)
+	prog, err := sections(string(data))
 	if err != nil {
 		return nil, err
 	}
@@ -157,9 +141,17 @@ func sections(text string) (*Program, error) {
 	prog := &Program{}
 	seen := map[string]int{}
 
-	var section string
-	var sectionLineStart int
+	section := ".code"
+	sectionLineStart := 1
 	var sectionLines []string
+	// parse reads the collected lines of a section that a header or a line
+	// opened; the headless one of a text that starts with a header has neither.
+	parse := func() error {
+		if seen[section] == 0 {
+			return nil
+		}
+		return parseSection(prog, section, sectionLineStart, sectionLines)
+	}
 
 	for i, rawLine := range lines {
 		lineNum := i + 1
@@ -167,10 +159,8 @@ func sections(text string) (*Program, error) {
 		line := strings.TrimSpace(rawLine)
 
 		if strings.HasPrefix(line, ".") {
-			if section != "" {
-				if err := parseSection(prog, section, sectionLineStart, sectionLines); err != nil {
-					return nil, err
-				}
+			if err := parse(); err != nil {
+				return nil, err
 			}
 			// Blank and comment-only lines stay in sectionLines, so a section
 			// parser numbers lines from its header.
@@ -186,16 +176,15 @@ func sections(text string) (*Program, error) {
 			continue
 		}
 
+		// Code ahead of the first header is the .code section, so a later
+		// .code header repeats it.
+		if line != "" && seen[section] == 0 {
+			seen[section] = lineNum
+		}
 		sectionLines = append(sectionLines, rawLine)
 	}
 
-	if section != "" {
-		if err := parseSection(prog, section, sectionLineStart, sectionLines); err != nil {
-			return nil, err
-		}
-	}
-
-	return prog, nil
+	return prog, parse()
 }
 
 func parseSection(prog *Program, section string, lineStart int, lines []string) error {
@@ -319,107 +308,6 @@ func parseOrigin(line string) (Origin, error) {
 		}
 	}
 	return o, nil
-}
-
-func legacy(text string) (*Program, error) {
-	scanner := bufio.NewScanner(strings.NewReader(text))
-	scanner.Buffer(make([]byte, 0, 64*1024), maxParseLineBytes)
-
-	// A comment-only line, and a blank line before the first code line, stay as
-	// "" so instr.ParseAll reports physical line numbers.
-	var codeLines []string
-	started := false
-	lineNum := 0
-	for scanner.Scan() {
-		lineNum++
-		line := uncomment(scanner.Text())
-		if started && scanner.Text() == "" {
-			break
-		}
-		started = started || strings.TrimSpace(line) != ""
-		codeLines = append(codeLines, line)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, scanError(err, lineNum+1)
-	}
-
-	code, err := instr.ParseAll(strings.NewReader(strings.Join(codeLines, "\n")))
-	if err != nil {
-		return nil, fmt.Errorf("code: %w", err)
-	}
-
-	var entries [][]string
-	var block []string
-
-	flushBlock := func() {
-		if len(block) > 0 {
-			entries = append(entries, block)
-			block = nil
-		}
-	}
-
-	for scanner.Scan() {
-		lineNum++
-		line := uncomment(scanner.Text())
-		if line == "" && scanner.Text() != "" {
-			continue
-		}
-		if line == "" {
-			flushBlock()
-			continue
-		}
-		if strings.HasPrefix(line, "\t") {
-			block = append(block, strings.TrimPrefix(line, "\t"))
-		} else {
-			flushBlock()
-			if idx := strings.Index(line, ":\t"); idx >= 0 {
-				line = line[idx+2:]
-			}
-			block = []string{line}
-		}
-	}
-	flushBlock()
-	if err := scanner.Err(); err != nil {
-		return nil, scanError(err, lineNum+1)
-	}
-
-	var constants []types.Value
-	var typs []types.Type
-	for _, entry := range entries {
-		if len(entry) == 0 {
-			continue
-		}
-		if strings.HasPrefix(entry[0], "func(") {
-			v, err := types.ParseFunction(entry)
-			if err != nil {
-				return nil, fmt.Errorf("constant: %w", err)
-			}
-			constants = append(constants, v)
-		} else {
-			t, err := types.Parse(entry[0])
-			if err != nil {
-				return nil, fmt.Errorf("type: %w", err)
-			}
-			typs = append(typs, t)
-		}
-	}
-
-	var opts []func(*Program)
-	if len(constants) > 0 {
-		opts = append(opts, WithConstants(constants...))
-	}
-	if len(typs) > 0 {
-		opts = append(opts, WithTypes(typs...))
-	}
-	return New(code, opts...), nil
-}
-
-// scanError reports a scanner failure at line.
-func scanError(err error, line int) error {
-	if strings.Contains(err.Error(), "token too long") {
-		return fmt.Errorf("line %d exceeds maximum allowed size of %d bytes", line, maxParseLineBytes)
-	}
-	return fmt.Errorf("line %d: %w", line, err)
 }
 
 func parseConstants(lines []string) ([]types.Value, error) {
