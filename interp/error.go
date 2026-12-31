@@ -46,6 +46,7 @@ const (
 	TrapCodeHostError            types.ErrorCode = -15
 	TrapCodeContinuationRunning  types.ErrorCode = -16
 	TrapCodeUnhandledTag         types.ErrorCode = -17
+	TrapCodeCompareLimit         types.ErrorCode = -18
 )
 
 // Err sentinels are the semantic failures execution reports.
@@ -95,6 +96,7 @@ var errorCodes = []struct {
 	{ErrContinuationConsumed, TrapCodeContinuationConsumed},
 	{ErrContinuationRunning, TrapCodeContinuationRunning},
 	{ErrUnhandledTag, TrapCodeUnhandledTag},
+	{types.ErrCompareLimit, TrapCodeCompareLimit},
 	{ErrUncaughtException, TrapCodeUncaughtException},
 }
 

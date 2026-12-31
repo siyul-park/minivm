@@ -41,6 +41,14 @@ type copier struct {
 	dst, src *Interpreter
 	seen     map[int]types.Boxed
 	made     []int
+	entries  []entry
+}
+
+// entry is one a copied map stores once every copy is filled, since a value
+// struct key hashes by its fields.
+type entry struct {
+	m          *types.Map
+	key, value types.Boxed
 }
 
 // ErrPoolClosed is returned by Get once the pool is closed.
@@ -214,7 +222,7 @@ func (c *copier) fill(addr int) {
 	case *types.Map:
 		m := d.(*types.Map)
 		v.Range(func(key, value types.Boxed) bool {
-			m.Store(c.word(key), c.word(value))
+			c.entries = append(c.entries, entry{m, c.word(key), c.word(value)})
 			return true
 		})
 	case *types.Closure:

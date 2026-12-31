@@ -756,6 +756,9 @@ func (i *Interpreter) Copy(src *Interpreter, v types.Boxed) (out types.Boxed, er
 	for k := 0; k < len(c.made); k++ {
 		c.fill(c.made[k])
 	}
+	for _, e := range c.entries {
+		e.m.Store(e.key, e.value)
+	}
 	i.heap.Retain(root)
 	return root, nil
 }

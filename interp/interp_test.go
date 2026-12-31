@@ -25160,6 +25160,32 @@ func TestInterpreter_Copy(t *testing.T) {
 		require.Equal(t, types.TypedArray[int32]{1, 2, 3}, load(t, src, from))
 	})
 
+	t.Run("copies a map whose value struct keys compare by content", func(t *testing.T) {
+		src, dst := pair(t)
+		inner := &types.StructType{Fields: []types.StructField{types.NewStructField(types.TypeString())}, Flags: types.FlagValue}
+		outer := &types.StructType{Fields: []types.StructField{types.NewStructField(inner), types.NewStructField(types.TypeI64())}, Flags: types.FlagValue}
+		key := func(vm *interp.Interpreter, name string, n int64) types.Boxed {
+			nested := alloc(t, vm, types.NewStruct(vm.Heap(), inner, alloc(t, vm, types.String(name))))
+			return alloc(t, vm, types.NewStruct(vm.Heap(), outer, nested, types.BoxI64(n)))
+		}
+		from := types.NewMap(src.Heap(), types.NewMapType(outer, i32), 0)
+		for i := range 20 {
+			from.Store(key(src, strconv.Itoa(i), int64(i)), types.BoxI32(int32(i)))
+		}
+
+		got, err := dst.Copy(src, alloc(t, src, from))
+		require.NoError(t, err)
+		m := load(t, dst, got).(*types.Map)
+		require.Equal(t, 20, m.Len())
+		for i := range 20 {
+			value, ok := m.Load(key(dst, strconv.Itoa(i), int64(i)))
+			require.True(t, ok)
+			require.Equal(t, types.BoxI32(int32(i)), value)
+		}
+		_, ok := m.Load(key(dst, "0", 1))
+		require.False(t, ok)
+	})
+
 	t.Run("copies a struct with a reference field apart from its source", func(t *testing.T) {
 		src, dst := pair(t)
 		typ := types.NewStructType(types.NewStructField(i32), types.NewStructField(types.TypeString()))
