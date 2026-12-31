@@ -14,24 +14,16 @@ type StringIterator struct {
 	value   String
 	current rune
 	offset  int
-	done    bool
 }
 
 // String is an immutable string value.
 type String string
-
-type stringType struct{}
 
 // HashMix0 and HashMix1 are the multipliers String.Hash mixes with; native
 // code emits the same hash with them.
 const (
 	HashMix0 = 0xa0761d6478bd642f
 	HashMix1 = 0xe7037ed1a0b428db
-)
-
-var (
-	typeString Type = stringType{}
-	_          Type = stringType{}
 )
 
 // hashkey seeds String.Hash for the process. It never affects order.
@@ -51,36 +43,24 @@ func Hashkey() uint64 {
 
 // NewStringIterator returns an iterator over val.
 func NewStringIterator(val String) *StringIterator {
-	return &StringIterator{value: val, done: true}
+	return &StringIterator{value: val}
 }
 
 // Next advances to the next rune and reports whether there is one.
 func (it *StringIterator) Next() bool {
 	if it.offset >= len(it.value) {
 		it.current = 0
-		it.done = true
 		return false
 	}
 	r, size := utf8.DecodeRuneInString(string(it.value[it.offset:]))
-	if size == 0 {
-		it.current = 0
-		it.done = true
-		return false
-	}
 	it.offset += size
 	it.current = r
-	it.done = false
 	return true
 }
 
 // Current returns the rune Next stopped at.
 func (it *StringIterator) Current() rune {
 	return it.current
-}
-
-// Done reports whether the walk has ended.
-func (it *StringIterator) Done() bool {
-	return it.done
 }
 
 // Hash returns the content hash of s, reading only inside it, as native code
@@ -116,22 +96,6 @@ func (s String) Type() Type {
 // String returns the textual representation.
 func (s String) String() string {
 	return fmt.Sprintf("%q", string(s))
-}
-
-func (stringType) Kind() Kind {
-	return KindRef
-}
-
-func (stringType) Cast(other Type) bool {
-	return other == TypeString()
-}
-
-func (stringType) Equals(other Type) bool {
-	return other == TypeString()
-}
-
-func (stringType) String() string {
-	return "string"
 }
 
 func mix(a, b uint64) uint64 {

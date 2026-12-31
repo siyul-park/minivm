@@ -64,8 +64,9 @@ func (s *sched) await(t *task, args []types.Boxed) (wake, bool) {
 	case f == nil:
 		return s.refuse(t, args, interp.ErrTypeMismatch)
 	case f.done:
+		w, ok := f.result(s, t)
 		s.vm.Heap().Release(args[0])
-		return f.result(s, t)
+		return w, ok
 	case s.cancelled(t):
 		if f.stop != nil {
 			f.stop()

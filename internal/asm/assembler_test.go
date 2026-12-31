@@ -442,7 +442,7 @@ func TestAssembler_Build(t *testing.T) {
 		a.Emit(
 			arm64.ADDI(vint(0), vint(0), 1),
 			arm64.CMPI(vint(0), 10),
-			arm64.BCondLabel(arm64.OpBNE, loop),
+			arm64.BCondLabel(arm64.CondNE, loop),
 			arm64.STR(vint(0), arm64.X17, 0),
 			arm64.RET(),
 		)
@@ -453,7 +453,7 @@ func TestAssembler_Build(t *testing.T) {
 			arm64.MOVZ(arm64.X0, 0, 0),
 			arm64.ADDI(arm64.X0, arm64.X0, 1),
 			arm64.CMPI(arm64.X0, 10),
-			branch(arm64.OpBNE, -8, nil),
+			asm.Instruction{Op: uint16(arm64.OpBCOND), Src1: asm.Imm(arm64.CondNE), Src2: asm.Imm(-8)},
 			arm64.STR(arm64.X0, arm64.X17, 0),
 			arm64.RET(),
 		), code)
@@ -965,10 +965,10 @@ func TestAssembler_Build(t *testing.T) {
 				taken[i] = p.rand.IntN(2) == 0
 			}
 			want := run(p.rows, func(row int) int {
-				return p.labels[p.rows[row].Src2.(asm.LabelOperand).ID]
+				return p.labels[p.rows[row].Src2.(asm.Label)]
 			}, arch, slices.Clone(taken))
 			got := run(built, func(row int) int {
-				return row + int(built[row].Src2.(asm.ImmOperand).Value)/4
+				return row + int(built[row].Src2.(asm.Imm))/4
 			}, arch, taken)
 			require.Equal(t, want, got, "seed %d", seed)
 		}

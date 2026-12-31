@@ -447,14 +447,14 @@ func (m *Machine) guardShape(op ssa.Operation) {
 // guardBounds lowers guard.bounds: it deopts unless the limit is at most the
 // length, signed.
 func (m *Machine) guardBounds(op ssa.Operation) {
-	m.Emit(target.CMP(m.Reg(op.Args[0]), m.Reg(op.Args[1])), target.BCondLabel(target.OpBGT, m.Deopt(jit.ClassDeopt)))
+	m.bcmp(target.CondGT, m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Deopt(jit.ClassDeopt))
 }
 
 // guardValue lowers guard.value: Args[0] must equal the admitted word Args[1],
 // or the guard deopts. Result is Args[0]'s own word.
 func (m *Machine) guardValue(op ssa.Operation) {
 	got, want := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-	m.bcmp(target.OpBNE, got, want, m.Deopt(jit.ClassDeopt))
+	m.bcmp(target.CondNE, got, want, m.Deopt(jit.ClassDeopt))
 	m.Move(m.Reg(op.Results[0]), got)
 }
 
@@ -585,7 +585,7 @@ func (m *Machine) suspend(op ssa.Operation) {
 	retry, deep, ready := m.Label(), m.Label(), m.Label()
 	m.Bind(retry)
 	s := m.search(c)
-	m.bcmp(target.OpBNE, s.next, target.X27, deep)
+	m.bcmp(target.CondNE, s.next, target.X27, deep)
 	m.sole(ready)
 	m.captureRoot(c, s, ready)
 
@@ -785,7 +785,7 @@ func (m *Machine) refCmp(op ssa.Operation) {
 	}
 	x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
 	done := m.Label()
-	m.bcmp(target.OpBEQ, x, y, done)
+	m.bcmp(target.CondEQ, x, y, done)
 	m.cmpCells(x, y, done)
 	m.Bind(done)
 	m.set(op.Results[0], cond)
@@ -898,7 +898,7 @@ func (m *Machine) arrayNewDefault(op ssa.Operation) {
 	length, held := m.sizeBin(b, op.Args[0])
 	m.stock(b)
 	m.ldr(held, b.entry, uintptr(b.at)+jit.OffsetBinLen)
-	m.bcmp(target.OpBNE, length, held, b.empty)
+	m.bcmp(target.CondNE, length, held, b.empty)
 	m.pick(op, b)
 	m.Bind(b.resume)
 }
@@ -1060,7 +1060,7 @@ func (m *Machine) mapSet(op ssa.Operation) {
 	m.Bind(empty)
 	// An insert of a wide i64 key needs a cell.
 	if k.mixed {
-		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBEQ, exit))
+		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.CondEQ, exit))
 	}
 	m.insert(t, k, index, tag, free, slot, word, exit)
 	if m.Type(op.Args[1]).Kind() == types.KindRef {
@@ -1129,7 +1129,7 @@ func (m *Machine) grow(header asm.Reg, n int, full asm.Label) (grown, ln asm.VRe
 	m.ldr(ln, header, jit.OffsetSliceLen)
 	m.ldr(capacity, header, jit.OffsetSliceCap)
 	m.add(grown, ln, int64(n))
-	m.bcmp(target.OpBHI, grown, capacity, full)
+	m.bcmp(target.CondHI, grown, capacity, full)
 	return grown, ln
 }
 
@@ -1183,7 +1183,7 @@ func (m *Machine) element(op ssa.Operation, a array) address {
 		return address{base: a.ptr, index: b.index}
 	}
 	if c, ok := m.Word(v); ok && int32(c) >= 0 && int32(c) <= imm12 {
-		m.bcmpi(target.OpBLS, a.ln, uint16(c), m.Deopt(jit.ClassTrap))
+		m.bcmpi(target.CondLS, a.ln, uint16(c), m.Deopt(jit.ClassTrap))
 		return address{base: a.ptr, offset: int16(int(c) * stride(a.elem))}
 	}
 	return address{base: a.ptr, index: m.index(m.Reg(v), a.ln)}
@@ -1217,10 +1217,10 @@ func (m *Machine) room(c compile.Call, safepoint, resume asm.Label) {
 		target.ADDI(target.X16, target.X25, uint16(8*c.End)),
 		target.LDR(target.X17, Ctx, int16(jit.OffsetTop)),
 		target.CMP(target.X16, target.X17),
-		target.BCondLabel(target.OpBHI, c.Stub),
+		target.BCondLabel(target.CondHI, c.Stub),
 		target.LDR(target.X17, Ctx, int16(jit.OffsetEdge)),
 		target.CMP(target.X27, target.X17),
-		target.BCondLabel(target.OpBCS, c.Stub),
+		target.BCondLabel(target.CondCS, c.Stub),
 	)
 	m.Budget(safepoint, 1)
 	m.Bind(resume)
@@ -1325,7 +1325,7 @@ func (m *Machine) unready(c compile.Suspend, s suspension) {
 func (m *Machine) skip(c compile.Suspend, s suspension) {
 	m.Bind(s.skip)
 	m.testPrompt(s.prompt, jit.PromptTakes, c.Bit)
-	m.bc(target.OpBNE, c.Fallback)
+	m.bc(target.CondNE, c.Fallback)
 	m.b(s.loop)
 }
 
@@ -1374,7 +1374,7 @@ func (m *Machine) search(c compile.Suspend) suspension {
 	m.Bind(s.loop)
 	m.add(s.prompt, s.prompt, -int64(jit.SizeofPrompt))
 	m.testPrompt(s.prompt, jit.PromptTags, c.Bit)
-	m.bc(target.OpBEQ, s.skip)
+	m.bc(target.CondEQ, s.skip)
 	m.ldr(s.next, s.prompt, jit.PromptNext)
 	m.ldr(s.handle, s.prompt, jit.PromptCont)
 	m.count(s.handle, c.Fallback)
@@ -1413,7 +1413,7 @@ func (m *Machine) roomAtRoot(s suspension, size int, ready asm.Label) asm.VReg {
 	m.owned(frame, ready)
 	m.ldr(target.X16, s.cont, m.layout.Stack+jit.OffsetSliceCap)
 	m.ldi(target.X17, uint64(size))
-	m.bcmp(target.OpBCC, target.X16, target.X17, ready)
+	m.bcmp(target.CondCC, target.X16, target.X17, ready)
 	return frame
 }
 
@@ -1480,14 +1480,14 @@ func (m *Machine) resumeTarget(c compile.Resume) asm.VReg {
 	m.ldState(cont)
 	m.Emit(target.CMPI(target.X16, uint16(m.layout.Fresh)))
 	if c.Tags == 0 {
-		m.bc(target.OpBNE, deopt)
+		m.bc(target.CondNE, deopt)
 		code := m.body(c, cont, deopt)
 		m.run(cont)
 		return code
 	}
 	fresh, run := m.Label(), m.Label()
-	m.bc(target.OpBEQ, fresh)
-	m.bcmpi(target.OpBNE, target.X16, uint16(m.layout.Suspended), deopt)
+	m.bc(target.CondEQ, fresh)
+	m.bcmpi(target.CondNE, target.X16, uint16(m.layout.Suspended), deopt)
 	code := m.restore(c, cont)
 	m.b(run)
 	m.Bind(fresh)
@@ -1590,7 +1590,7 @@ func (m *Machine) receive(c compile.Resume) {
 	m.ldr(m.Reg(c.Target), target.X16, jit.PromptCont)
 	cont := m.container(m.Reg(c.Target))
 	m.ldState(cont)
-	m.bcmpi(target.OpBEQ, target.X16, uint16(m.layout.Suspended), suspended)
+	m.bcmpi(target.CondEQ, target.X16, uint16(m.layout.Suspended), suspended)
 	m.deliverReturn(c)
 	m.b(merge)
 
@@ -1758,10 +1758,10 @@ func (m *Machine) fitRecords(i image) {
 	roomy := m.Label()
 	m.ldr(i.depth, i.cont, m.layout.Frames+jit.OffsetSliceLen)
 	m.cbz(i.depth, i.miss)
-	m.bcmpi(target.OpBEQ, i.depth, 1, roomy)
+	m.bcmpi(target.CondEQ, i.depth, 1, roomy)
 	m.Emit(target.LSLI(target.X16, i.depth, log2(jit.SizeofRecord)), target.ADD(target.X16, target.X27, target.X16))
 	m.ldr(target.X17, Ctx, jit.OffsetEdge)
-	m.bcmp(target.OpBHI, target.X16, target.X17, i.miss)
+	m.bcmp(target.CondHI, target.X16, target.X17, i.miss)
 	m.Bind(roomy)
 }
 
@@ -1776,14 +1776,14 @@ func (m *Machine) entries(i image, frames, record, table asm.VReg) {
 	m.lookupEntry(frames, table, code, i.miss)
 	m.named(code)
 	m.ldr(target.W17, frames, m.layout.Frame.Mark)
-	m.bcmp(target.OpBNE, target.W16, target.W17, i.miss)
+	m.bcmp(target.CondNE, target.W16, target.W17, i.miss)
 	m.str(code, record, jit.RecordEntry)
 	m.Emit(
 		target.ADDI(record, record, uint16(jit.SizeofRecord)),
 		target.ADDI(frames, frames, uint16(m.layout.Frame.Size)),
 		target.SUBSI(depth, depth, 1),
 	)
-	m.bc(target.OpBNE, frame)
+	m.bc(target.CondNE, frame)
 }
 
 // lookupEntry loads into code the rewind entry in the slot of the mark of
@@ -1848,7 +1848,7 @@ func (m *Machine) moveUp(base, n int) {
 func (m *Machine) innermost(i image) nested {
 	m.Bind(i.nested)
 	n := nested{at: m.vreg(), slot: m.vreg(), left: m.vreg(), frame: m.vreg()}
-	m.bcmp(target.OpBCS, target.X16, i.depth, i.miss)
+	m.bcmp(target.CondCS, target.X16, i.depth, i.miss)
 	m.mov(n.left, target.X16)
 	m.ldr(n.at, i.cont, m.layout.Prompts)
 	m.ldr(n.slot, Ctx, jit.OffsetPrompt)
@@ -1869,7 +1869,7 @@ func (m *Machine) inner(i image, n nested) {
 	m.orTag(target.X16, types.KindRef)
 	m.str(target.X16, n.slot, jit.PromptCont)
 	m.Emit(target.ADDI(n.at, n.at, uint16(m.layout.Prompt.Size)), target.SUBSI(n.left, n.left, 1))
-	m.bc(target.OpBNE, loop)
+	m.bc(target.CondNE, loop)
 	m.b(i.checked)
 }
 
@@ -1878,7 +1878,7 @@ func (m *Machine) inner(i image, n nested) {
 func (m *Machine) rootedFrame(i image, n nested) {
 	m.ldr(n.frame, n.at, m.layout.Prompt.FP)
 	m.cbz(n.frame, i.miss)
-	m.bcmp(target.OpBCS, n.frame, i.depth, i.miss)
+	m.bcmp(target.CondCS, n.frame, i.depth, i.miss)
 	frame := m.frameAt(i.cont, n.frame)
 	m.Emit(target.LDRB(target.X17, frame, int16(m.layout.Frame.Release)))
 	m.cbz(target.X17, i.miss)
@@ -1919,7 +1919,7 @@ func (m *Machine) guardClosure(addr asm.VReg, shape ssa.Shape) {
 		m.ldi(target.X17, uint64(shape.Captures))
 		m.Emit(target.CMP(target.X16, target.X17))
 	}
-	m.bc(target.OpBCC, m.Deopt(jit.ClassDeopt))
+	m.bc(target.CondCC, m.Deopt(jit.ClassDeopt))
 }
 
 // walker deopts unless the operand is the only reference to a continuation of
@@ -1949,13 +1949,13 @@ func (m *Machine) resumable(s step, slot asm.VReg, family uint8, deopt asm.Label
 	steps := m.Label()
 	m.ldr(s.c, slot, jit.OffsetData)
 	m.ldState(s.c)
-	m.bcmpi(target.OpBEQ, target.X16, uint16(m.layout.Fresh), steps)
-	m.bcmpi(target.OpBNE, target.X16, uint16(m.layout.Suspended), deopt)
+	m.bcmpi(target.CondEQ, target.X16, uint16(m.layout.Fresh), steps)
+	m.bcmpi(target.CondNE, target.X16, uint16(m.layout.Suspended), deopt)
 	m.Bind(steps)
 	m.ldr(s.cursor, s.c, m.layout.Cursor)
 	m.cbz(s.cursor, deopt)
 	m.Emit(target.LDRB(target.X16, s.cursor, int16(m.layout.Family)))
-	m.bcmpi(target.OpBNE, target.X16, uint16(family), deopt)
+	m.bcmpi(target.CondNE, target.X16, uint16(family), deopt)
 }
 
 // nextEntry delivers the next live entry of a map, at the kinds cursor.next
@@ -1983,7 +1983,7 @@ func (m *Machine) walking(s step, shape ssa.Shape) asm.VReg {
 	m.ldr(table, cur, it+jit.OffsetIteratorMap)
 	m.ldr(target.X16, cur, it+jit.OffsetIteratorGen)
 	m.ldr(target.X17, table, jit.OffsetMapGen)
-	m.bcmp(target.OpBNE, target.X16, target.X17, s.exit)
+	m.bcmp(target.CondNE, target.X16, target.X17, s.exit)
 	m.ldr(target.X16, cur, it+jit.OffsetIteratorEpoch)
 	m.ldr(target.X16, target.X16, jit.OffsetEpochNext)
 	m.cbnz(target.X16, s.exit)
@@ -2035,10 +2035,10 @@ func (m *Machine) scan(cur, table asm.VReg, end asm.Label) (p, entry asm.VReg) {
 	m.Bind(loop)
 	m.Emit(
 		target.ADDI(p, p, 1),
-		target.CMP(p, used), target.BCondLabel(target.OpBGE, end),
+		target.CMP(p, used), target.BCondLabel(target.CondGE, end),
 		target.LDRR(target.W16, order, p), target.LDRBR(target.X17, ctrl, target.X16),
-		target.TSTI(target.X17, jit.SlotFull), target.BCondLabel(target.OpBEQ, loop),
-		target.LDRR(target.W17, pos, target.X16), target.CMP(target.X17, p), target.BCondLabel(target.OpBNE, loop),
+		target.TSTI(target.X17, jit.SlotFull), target.BCondLabel(target.CondEQ, loop),
+		target.LDRR(target.W17, pos, target.X16), target.CMP(target.X17, p), target.BCondLabel(target.CondNE, loop),
 	)
 	entry = m.vreg()
 	m.Emit(
@@ -2057,7 +2057,7 @@ func (m *Machine) nextElement(op ssa.Operation, s step) {
 	a := m.walkedArray(op.Shape, s)
 	p, dst := m.vreg(), m.Reg(op.Results[len(op.Results)-1])
 	m.ldr(p, s.cursor, m.layout.Pos)
-	m.bcmp(target.OpBGE, p, a.ln, s.exit)
+	m.bcmp(target.CondGE, p, a.ln, s.exit)
 	m.get(address{base: a.ptr, index: p}, a.elem, dst)
 	if len(s.kinds) == 2 {
 		m.Emit(target.UXTW(m.Reg(op.Results[1]), p))
@@ -2156,7 +2156,7 @@ func (m *Machine) insert(t table, k key, index, tag, free, slot, word asm.VReg, 
 		// (used+1)*4 > (mask+1)*3 is the order's capacity, at which Map.insert rehashes.
 		target.LDR(used, data, int16(jit.OffsetMapUsed)), target.ADDI(want, used, 1), target.LSLI(want, want, 2),
 		target.ADDI(limit, t.mask, 1), target.LSLI(target.X16, limit, 1), target.ADD(limit, limit, target.X16),
-		target.CMP(want, limit), target.BCondLabel(target.OpBGT, exit),
+		target.CMP(want, limit), target.BCondLabel(target.CondGT, exit),
 		target.CMPI(free, 0), target.CSEL(index, free, index, target.CondGE),
 		target.STRBR(tag, t.ctrl, index),
 		target.LSLI(slot, index, 4), target.ADD(slot, t.slots, slot),
@@ -2278,9 +2278,9 @@ func (m *Machine) probe(t table, k key, index, tag, free asm.VReg, hit, miss asm
 	m.Bind(loop)
 	m.Emit(
 		target.LDRBR(state, t.ctrl, index), target.CBZLabel(state, miss),
-		target.CMP(state, tag), target.BCondLabel(target.OpBNE, next),
+		target.CMP(state, tag), target.BCondLabel(target.CondNE, next),
 		target.LSLI(slot, index, 4), target.ADD(slot, t.slots, slot),
-		target.LDR(word, slot, 0), target.CMP(word, k.word), target.BCondLabel(target.OpBEQ, hit),
+		target.LDR(word, slot, 0), target.CMP(word, k.word), target.BCondLabel(target.CondEQ, hit),
 	)
 	if k.size != (asm.VReg{}) {
 		m.content(word, k, hit, next)
@@ -2289,8 +2289,8 @@ func (m *Machine) probe(t table, k key, index, tag, free asm.VReg, hit, miss asm
 	if free != (asm.VReg{}) {
 		step := m.Label()
 		m.Emit(
-			target.CMPI(state, jit.SlotDead), target.BCondLabel(target.OpBNE, step),
-			target.CMPI(free, 0), target.BCondLabel(target.OpBGE, step),
+			target.CMPI(state, jit.SlotDead), target.BCondLabel(target.CondNE, step),
+			target.CMPI(free, 0), target.BCondLabel(target.CondGE, step),
 			target.MOV(free, index),
 		)
 		m.Bind(step)
@@ -2310,13 +2310,13 @@ func (m *Machine) content(word asm.VReg, k key, hit, next asm.Label) {
 		var text asm.Label
 		if !k.scalar {
 			text = m.Label()
-			m.Emit(target.CMPI(k.size, 0), target.BCondLabel(target.OpBGE, text))
+			m.Emit(target.CMPI(k.size, 0), target.BCondLabel(target.CondGE, text))
 		}
-		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.OpBNE, next))
+		m.Emit(target.CMNI(k.size, 2), target.BCondLabel(target.CondNE, next))
 		m.bnref(word, next)
 		got := m.vreg()
 		m.loadI64(word, got, next)
-		m.Emit(target.CMP(got, k.ptr), target.BCondLabel(target.OpBEQ, hit), target.BLabel(next))
+		m.Emit(target.CMP(got, k.ptr), target.BCondLabel(target.CondEQ, hit), target.BLabel(next))
 		if k.scalar {
 			return
 		}
@@ -2327,7 +2327,7 @@ func (m *Machine) content(word asm.VReg, k key, hit, next asm.Label) {
 	own := m.vreg()
 	m.mov(own, k.ptr)
 	m.strcmp([2]asm.VReg{size, k.size}, [2]asm.VReg{ptr, own}, target.CondEQ)
-	m.Emit(target.BCondLabel(target.OpBEQ, hit))
+	m.Emit(target.BCondLabel(target.CondEQ, hit))
 }
 
 // keyExits reports whether deriving the key of operand v can branch to the
@@ -2449,10 +2449,10 @@ func (m *Machine) scalar(word asm.VReg, kind types.Kind, nan asm.Label) asm.VReg
 	case types.KindI8:
 		m.Emit(target.UXTB(k, word))
 	case types.KindF32:
-		m.Emit(target.FCMP(word, word), target.BCondLabel(target.OpBVS, nan), target.FMOV(target.W16, word))
+		m.Emit(target.FCMP(word, word), target.BCondLabel(target.CondVS, nan), target.FMOV(target.W16, word))
 		m.Emit(target.TSTI(target.X16, 1<<31-1), target.CSEL(k, target.XZR, target.X16, target.CondEQ))
 	case types.KindF64:
-		m.Emit(target.FCMP(word, word), target.BCondLabel(target.OpBVS, nan), target.FMOV(target.X16, word))
+		m.Emit(target.FCMP(word, word), target.BCondLabel(target.CondVS, nan), target.FMOV(target.X16, word))
 		m.Emit(target.TSTI(target.X16, 1<<63-1), target.CSEL(k, target.XZR, target.X16, target.CondEQ))
 	default:
 		m.Emit(target.CMPI(word, 0), target.CSET(k, target.CondNE))
@@ -2468,7 +2468,7 @@ func (m *Machine) scalar(word asm.VReg, kind types.Kind, nan asm.Label) asm.VReg
 func (m *Machine) wide(word asm.VReg, tagged bool) key {
 	k := key{word: m.vreg(), base: m.vreg(), ptr: word, size: m.vreg(), mixed: true, scalar: true}
 	big, done := m.Label(), m.Label()
-	m.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.OpBNE, big))
+	m.Emit(target.SBFX(target.X16, word, 0, types.VBits), target.CMP(target.X16, word), target.BCondLabel(target.CondNE, big))
 	if tagged {
 		m.Emit(target.ANDI(k.word, word, types.VMask))
 		m.orTag(k.word, types.KindI64)
@@ -2497,16 +2497,16 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 	m.ldi(target.X17, types.Mark(types.KindI32)>>types.VBits)
 	m.Emit(
 		target.SUB(target.X16, target.X16, target.X17),
-		target.CMPI(target.X16, 1), target.BCondLabel(target.OpBLS, small),
-		target.CMNI(target.X16, 1), target.BCondLabel(target.OpBEQ, ref),
-		target.CMNI(target.X16, 2), target.BCondLabel(target.OpBEQ, same),
-		target.CMNI(target.X16, 3), target.BCondLabel(target.OpBEQ, exit),
-		target.CMPI(target.X16, 2), target.BCondLabel(target.OpBEQ, flag),
+		target.CMPI(target.X16, 1), target.BCondLabel(target.CondLS, small),
+		target.CMNI(target.X16, 1), target.BCondLabel(target.CondEQ, ref),
+		target.CMNI(target.X16, 2), target.BCondLabel(target.CondEQ, same),
+		target.CMNI(target.X16, 3), target.BCondLabel(target.CondEQ, exit),
+		target.CMPI(target.X16, 2), target.BCondLabel(target.CondEQ, flag),
 		target.LSLI(target.X16, word, 1),
 	)
 	m.ldi(target.X17, 0xFFE0<<48)
 	m.Emit(
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBHI, nan),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.CondHI, nan),
 		target.CMPI(target.X16, 0), target.CSEL(k.word, target.XZR, word, target.CondEQ),
 		target.MOV(k.base, k.word), target.BLabel(done),
 	)
@@ -2526,11 +2526,10 @@ func (m *Machine) dispatch(word asm.Reg, exit, nan asm.Label) key {
 	m.Emit(target.MOV(k.ptr, ptr), target.MOV(k.size, size), target.MOV(k.word, word))
 	m.Emit(target.MOV(k.base, m.hash(ptr, size)), target.BLabel(done))
 	m.Bind(other)
-	m.ldi(target.X17, uint64(jit.Itab(types.I64(0))))
-	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, ident))
+	m.bnei(uint64(jit.Itab(types.I64(0))), ident)
 	cell := m.heap(word)
 	m.Emit(target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0))
-	m.Emit(target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.OpBEQ, exit))
+	m.Emit(target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.CondEQ, exit))
 	m.Emit(target.MOV(k.word, word), target.MOV(k.base, cell), target.MOV(k.ptr, cell), target.MOVN(k.size, 1, 0), target.BLabel(done))
 	m.Bind(ident)
 	m.Emit(target.MOV(k.word, word), target.MOV(k.base, word))
@@ -2552,13 +2551,13 @@ func (m *Machine) hash(ptr, size asm.VReg) asm.VReg {
 	m.ldi(target.X17, types.Hashkey())
 	m.Emit(
 		target.EOR(h, target.X17, size), target.MOVZ(lo, 0, 0), target.MOVZ(hi, 0, 0),
-		target.CMPI(size, 8), target.BCondLabel(target.OpBCC, short),
+		target.CMPI(size, 8), target.BCondLabel(target.CondCC, short),
 		// at < end is i+8 < size.
 		target.ADD(end, ptr, size), target.SUBI(end, end, 8), target.MOV(at, ptr),
 	)
 	m.Bind(loop)
 	m.Emit(
-		target.CMP(at, end), target.BCondLabel(target.OpBCS, last),
+		target.CMP(at, end), target.BCondLabel(target.CondCS, last),
 		target.LDR(t, at, 0), target.EOR(t, t, k1), target.EOR(u, h, k0),
 		target.MUL(v, t, u), target.UMULH(h, t, u), target.EOR(h, h, v),
 		target.ADDI(at, at, 8), target.BLabel(loop),
@@ -2567,7 +2566,7 @@ func (m *Machine) hash(ptr, size asm.VReg) asm.VReg {
 	m.Emit(target.LDR(lo, end, 0), target.BLabel(fold))
 	m.Bind(short)
 	m.Emit(
-		target.CMPI(size, 4), target.BCondLabel(target.OpBCC, tiny),
+		target.CMPI(size, 4), target.BCondLabel(target.CondCC, tiny),
 		target.LDR(target.W16, ptr, 0), target.MOV(lo, target.X16),
 		target.ADD(t, ptr, size), target.SUBI(t, t, 4), target.LDR(target.W16, t, 0), target.MOV(hi, target.X16),
 		target.BLabel(fold),
@@ -2704,7 +2703,7 @@ func (m *Machine) cast(op ssa.Operation, src asm.VReg, miss asm.Label) (done asm
 		} else {
 			m.Emit(target.LDR(target.X16, addr, int16(jit.OffsetData)), target.LDR(target.X16, target.X16, kind.typ))
 			m.ldi(target.X17, uint64(op.Shape.Type))
-			m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit), target.BLabel(slow))
+			m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, hit), target.BLabel(slow))
 		}
 		m.Bind(next)
 	}
@@ -2781,9 +2780,7 @@ func itab(shape ssa.Shape) uintptr {
 // scratch.
 func (m *Machine) unbox(src, dst asm.Reg, k types.Kind) {
 	inline, done := m.Label(), m.Label()
-	m.Emit(target.LSRI(target.X16, src, types.VBits))
-	m.ldi(target.X17, types.Mark(types.KindRef)>>types.VBits)
-	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, inline))
+	m.bnref(src, inline)
 	heap := m.heap(src)
 	m.ldr(target.X16, heap, jit.OffsetData)
 	switch k {
@@ -2838,12 +2835,12 @@ func (m *Machine) tag(src asm.Reg, k types.Kind, hit asm.Label) {
 		// Tops 0x3FF9..0x3FFF are the seven tagged positive NaNs; every
 		// other word, BoxedNaN and the infinities included, is an f64.
 		m.ldi(target.X17, types.Mark(types.KindF32)>>types.VBits)
-		m.Emit(target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.OpBHI, hit))
+		m.Emit(target.SUB(target.X16, target.X16, target.X17), target.CMPI(target.X16, 6), target.BCondLabel(target.CondHI, hit))
 		m.Emit(target.ADD(target.X16, target.X16, target.X17))
 		return
 	}
 	m.ldi(target.X17, types.Mark(k)>>types.VBits)
-	m.Emit(target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, hit))
+	m.bcmp(target.CondEQ, target.X16, target.X17, hit)
 }
 
 // text loads the bytes of the String ref refers to: its data pointer and its
@@ -2879,17 +2876,17 @@ func (m *Machine) strcmp(size, ptr [2]asm.VReg, cond uint8) {
 	rest := m.vreg()
 	m.Emit(target.CMP(size[0], size[1]))
 	if cond == target.CondEQ || cond == target.CondNE {
-		m.Emit(target.BCondLabel(target.OpBNE, out))
+		m.Emit(target.BCondLabel(target.CondNE, out))
 	}
 	m.Emit(
 		target.CSEL(rest, size[0], size[1], target.CondCC),
-		target.CMP(ptr[0], ptr[1]), target.BCondLabel(target.OpBEQ, tail),
+		target.CMP(ptr[0], ptr[1]), target.BCondLabel(target.CondEQ, tail),
 	)
 	m.Bind(words)
 	m.Emit(
-		target.CMPI(rest, 8), target.BCondLabel(target.OpBCC, bytes),
+		target.CMPI(rest, 8), target.BCondLabel(target.CondCC, bytes),
 		target.LDR(target.X16, ptr[0], 0), target.LDR(target.X17, ptr[1], 0),
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBEQ, step),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, step),
 		target.REV(target.X16, target.X16), target.REV(target.X17, target.X17),
 		target.CMP(target.X16, target.X17), target.BLabel(out),
 	)
@@ -2902,7 +2899,7 @@ func (m *Machine) strcmp(size, ptr [2]asm.VReg, cond uint8) {
 	m.Emit(
 		target.CBZLabel(rest, tail),
 		target.LDRB(target.X16, ptr[0], 0), target.LDRB(target.X17, ptr[1], 0),
-		target.CMP(target.X16, target.X17), target.BCondLabel(target.OpBNE, out),
+		target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, out),
 		target.ADDI(ptr[0], ptr[0], 1), target.ADDI(ptr[1], ptr[1], 1),
 		target.SUBI(rest, rest, 1), target.BLabel(bytes),
 	)
@@ -2946,7 +2943,7 @@ func (m *Machine) declaredAt(op ssa.Operation, kind types.Kind) address {
 func (m *Machine) index(at, length asm.Reg) asm.VReg {
 	idx := m.vreg()
 	m.Emit(target.SXTW(idx, at))
-	m.bcmp(target.OpBCS, idx, length, m.Deopt(jit.ClassTrap))
+	m.bcmp(target.CondCS, idx, length, m.Deopt(jit.ClassTrap))
 	return idx
 }
 
@@ -2957,7 +2954,7 @@ func (m *Machine) bnkind(typ, idx asm.VReg, kind types.Kind) {
 	m.ldi(target.X16, uint64(jit.SizeofStructField))
 	m.Emit(target.MUL(row, idx, target.X16), target.ADD(row, fields, row))
 	m.Emit(target.LDRB(target.X16, row, int16(jit.OffsetStructFieldKind)))
-	m.bcmpi(target.OpBNE, target.X16, uint16(kind), m.Deopt(jit.ClassDeopt))
+	m.bcmpi(target.CondNE, target.X16, uint16(kind), m.Deopt(jit.ClassDeopt))
 }
 
 // fieldSet writes the constant field op names of a struct whose type the guard

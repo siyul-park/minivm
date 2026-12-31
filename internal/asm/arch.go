@@ -5,7 +5,8 @@ package asm
 // registers a bank offers, how a register is parked in and recovered from the
 // frame's spill area, and how a branch out of range is rewritten.
 type Arch interface {
-	Encoder() Encoder
+	// Encode turns inst into its machine encoding.
+	Encode(inst Instruction) ([]byte, error)
 	// Flush makes newly written code visible to instruction fetch.
 	Flush(code []byte)
 	// Flow reports how control leaves inst.
@@ -13,7 +14,7 @@ type Arch interface {
 	// Writes reports whether inst writes its Dst rather than reads it; every
 	// other operand is read. A row encodes at most one instruction, so it
 	// reads before it writes and its result may take an operand's register. A
-	// MemOperand is always read, whatever slot it sits in: its base register
+	// Mem is always read, whatever slot it sits in: its base register
 	// is a use.
 	Writes(inst Instruction) bool
 	// Copy reports the destination and source of inst when it is a plain
@@ -37,12 +38,6 @@ type Arch interface {
 	// the immediate field encoded by inst, and false when inst is not a
 	// label branch or the displacement already fits.
 	Relax(inst Instruction, disp int64) ([]Instruction, bool)
-}
-
-// Encoder turns one architecture-neutral Instruction into its machine
-// encoding. Implementations are pure.
-type Encoder interface {
-	Encode(inst Instruction) ([]byte, error)
 }
 
 // Flow is how control leaves a row.

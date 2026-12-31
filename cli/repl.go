@@ -88,7 +88,7 @@ Debug commands:
 // backs .load and .save; pass nil to disable those commands (callers
 // that need them typically pass OS()).
 func NewREPL(in io.Reader, out io.Writer, fs WriteFS) *REPL {
-	return &REPL{in: in, out: out, fs: fs}
+	return &REPL{in: in, out: out, fs: fs, debugger: debug.New()}
 }
 
 // Run reads and executes assembly instructions until EOF or .quit.
@@ -278,7 +278,7 @@ func (r *REPL) load(path string) error {
 
 func (r *REPL) clear() {
 	r.prog = program.Program{}
-	r.debugger = nil
+	r.debugger = debug.New()
 }
 
 // save writes the current program to path in Program.String() format,
@@ -344,7 +344,7 @@ func (r *REPL) showProfile(c *prof.Collector) {
 		fmt.Fprintln(out, "func\tsamples\ttotal%")
 		for _, function := range p.functions {
 			fmt.Fprintf(out, "%d\t%d\t%s\n",
-				function.fn, function.samples, formatPercent(function.samples, p.total),
+				function.id, function.samples, formatPercent(function.samples, p.total),
 			)
 		}
 	}
@@ -353,11 +353,11 @@ func (r *REPL) showProfile(c *prof.Collector) {
 		if len(function.ips) == 0 {
 			continue
 		}
-		fmt.Fprintf(out, "hot ips for func %d (top 10):\n", function.fn)
+		fmt.Fprintf(out, "hot ips for func %d (top 10):\n", function.id)
 		fmt.Fprintln(out, "ip\tsamples\tfunc%")
 		for _, ip := range function.ips {
 			fmt.Fprintf(out, "%04d\t%d\t%s\n",
-				ip.offset, ip.samples, formatPercent(ip.samples, function.samples),
+				ip.id, ip.samples, formatPercent(ip.samples, function.samples),
 			)
 		}
 	}
@@ -397,7 +397,6 @@ func (r *REPL) debug(ctx context.Context, scanner *bufio.Scanner) error {
 		return nil
 	}
 
-	r.ensureDebugger()
 	dbg := r.debugger
 	dbg.Reset()
 	dbg.Step()
@@ -495,7 +494,6 @@ func (r *REPL) breakpoint(spec string) error {
 	if err != nil {
 		return err
 	}
-	r.ensureDebugger()
 	id := r.debugger.Break(fn, ip)
 	fmt.Fprintf(r.out, "breakpoint %d set at func=%d ip=%d\n", id, fn, ip)
 	return nil
@@ -513,8 +511,7 @@ func (r *REPL) clearBreakpoint(arg string) error {
 	return nil
 }
 
-// breakpointID resolves a breakpoint id argument, ensuring the debugger
-// exists for the lookup the caller performs next.
+// breakpointID resolves a breakpoint id argument.
 func (r *REPL) breakpointID(arg, usage string) (int, error) {
 	if arg == "" {
 		return 0, errors.New(usage)
@@ -523,15 +520,11 @@ func (r *REPL) breakpointID(arg, usage string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid breakpoint id %q: %w", arg, err)
 	}
-	r.ensureDebugger()
 	return id, nil
 }
 
 func (r *REPL) showBreakpoints() {
-	var bps []debug.Breakpoint
-	if r.debugger != nil {
-		bps = r.debugger.Breakpoints()
-	}
+	bps := r.debugger.Breakpoints()
 	if len(bps) == 0 {
 		fmt.Fprintln(r.out, "no breakpoints")
 		return
@@ -557,12 +550,6 @@ func (r *REPL) showStop(stop debug.Stop, vm *interp.Interpreter) {
 		}
 	}
 	fmt.Fprintln(r.out)
-}
-
-func (r *REPL) ensureDebugger() {
-	if r.debugger == nil {
-		r.debugger = debug.New()
-	}
 }
 
 func (r *REPL) printErr(err error) {
@@ -612,20 +599,15 @@ func printFrames(out io.Writer, vm *interp.Interpreter) {
 }
 
 func parseBreakSpec(spec string) (fn, ip int, err error) {
-	if idx := strings.Index(spec, ":"); idx >= 0 {
-		fn, err = parseInt(spec[:idx])
-		if err != nil {
+	at := spec
+	if head, tail, ok := strings.Cut(spec, ":"); ok {
+		if fn, err = parseInt(head); err != nil {
 			return 0, 0, fmt.Errorf("invalid function index: %w", err)
 		}
-		ip, err = parseInt(spec[idx+1:])
-		if err != nil {
-			return 0, 0, fmt.Errorf("invalid bytecode offset: %w", err)
-		}
-	} else {
-		ip, err = parseInt(spec)
-		if err != nil {
-			return 0, 0, fmt.Errorf("invalid bytecode offset: %w", err)
-		}
+		at = tail
+	}
+	if ip, err = parseInt(at); err != nil {
+		return 0, 0, fmt.Errorf("invalid bytecode offset: %w", err)
 	}
 	return fn, ip, nil
 }

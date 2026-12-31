@@ -289,15 +289,6 @@ func TestParse(t *testing.T) {
 		require.Len(t, instr.Unmarshal(p1.Code), 3)
 	})
 
-	t.Run("accepts legacy format with constants and types", func(t *testing.T) {
-		input := "0000:\tconst.get 0\n0005:\tcall\n\n0000:\tfunc() i32\n\t0000:\ti32.const 0x0000002A\n\t0005:\treturn\n\n0000:\t[]i32\n"
-		p1, err := program.Parse(strings.NewReader(input))
-		require.NoError(t, err)
-		require.Len(t, instr.Unmarshal(p1.Code), 2)
-		require.Len(t, p1.Constants, 1)
-		require.Len(t, p1.Types, 1)
-	})
-
 	t.Run("ignores comments on every line", func(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{
 			Params:  []types.Type{types.TypeI32()},
@@ -340,25 +331,46 @@ func TestParse(t *testing.T) {
 		require.Equal(t, types.String("a;b\";c"), got.Constants[1])
 	})
 
-	t.Run("ignores comments in legacy format", func(t *testing.T) {
-		plain := "0000:\tconst.get 0\n0005:\tcall\n\n0000:\tfunc() i32\n\t0000:\ti32.const 0x0000002A\n\t0005:\treturn\n\n0000:\t[]i32\n"
-		commented := "; header\n0000:\tconst.get 0 ; load\n; own line\n0005:\tcall\n\n0000:\tfunc() i32 ; f\n\t; inside\n\t0000:\ti32.const 0x0000002A ; 42\n\t0005:\treturn\n\n0000:\t[]i32 ; type\n"
-		want, err := program.Parse(strings.NewReader(plain))
-		require.NoError(t, err)
-		got, err := program.Parse(strings.NewReader(commented))
-		require.NoError(t, err)
-		require.Equal(t, want, got)
+	t.Run("keeps the handlers of a function", func(t *testing.T) {
+		b := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeI32())
+		fn := b.Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+		fn.Handlers = []instr.Handler{{Start: 0, End: 5, Catch: 5, Depth: 1}, {Start: 0, End: 6, Catch: 5, Depth: 0}}
 
-		got, err = program.Parse(strings.NewReader("; header\n; more\n\n" + plain))
+		got, err := program.Parse(strings.NewReader(program.New(nil, program.WithConstants(fn)).String()))
 		require.NoError(t, err)
-		require.Equal(t, want, got)
+		require.Equal(t, fn.Handlers, got.Constants[0].(*types.Function).Handlers)
+		require.Equal(t, fn.Locals, got.Constants[0].(*types.Function).Locals)
+	})
 
-		got, err = program.Parse(strings.NewReader("; header\n \n\n" + plain))
+	t.Run("takes the lines ahead of the first header as code", func(t *testing.T) {
+		got, err := program.Parse(strings.NewReader("nop\n.locals\ni32\n"))
 		require.NoError(t, err)
-		require.Equal(t, want, got)
+		require.Len(t, instr.Unmarshal(got.Code), 1)
+		require.Equal(t, []types.Type{types.TypeI32()}, got.Locals)
 
-		_, err = program.Parse(strings.NewReader("; c\n\nnop\n; d\nbogus\n"))
-		require.ErrorContains(t, err, "line 5: unknown mnemonic")
+		got, err = program.Parse(strings.NewReader("; c\n\n.code\nnop\n"))
+		require.NoError(t, err)
+		require.Len(t, instr.Unmarshal(got.Code), 1)
+
+		_, err = program.Parse(strings.NewReader("; c\n\nnop\n.code\nnop\n"))
+		require.ErrorContains(t, err, "line 4: duplicate section .code (first at line 3)")
+
+		_, err = program.Parse(strings.NewReader("\n\nbogus\n"))
+		require.ErrorContains(t, err, "line 3: unknown mnemonic")
+	})
+
+	t.Run("keeps struct field names that are not identifiers", func(t *testing.T) {
+		typ := types.NewStructType(
+			types.NewStructField(types.TypeI32(), types.WithName("a b; c}")),
+			types.NewStructField(types.TypeString(), types.WithName("d\"e")),
+		)
+		value := &types.StructLiteral{Typ: typ, Fields: []types.Value{types.I32(1), types.String("x")}}
+		prog := program.New(nil, program.WithTypes(typ), program.WithConstants(value))
+
+		got, err := program.Parse(strings.NewReader(prog.String()))
+		require.NoError(t, err)
+		require.Equal(t, prog.String(), got.String())
+		require.Equal(t, typ.String(), got.Types[0].String())
 	})
 
 	t.Run("comment-only text is an empty program", func(t *testing.T) {

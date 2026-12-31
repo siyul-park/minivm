@@ -8,67 +8,6 @@ import (
 	"github.com/siyul-park/minivm/internal/graph"
 )
 
-func TestFrontier(t *testing.T) {
-	t.Run("includes the entry in its own self-loop frontier", func(t *testing.T) {
-		g := newFixture(1, [][2]int{{0, 0}})
-
-		require.Equal(t, [][]int{{0}}, graph.Frontier(g, graph.NewDominance(g, graph.Order(g))))
-	})
-
-	t.Run("includes the entry in every returning predecessor's frontier", func(t *testing.T) {
-		g := newFixture(4, [][2]int{{0, 1}, {1, 2}, {2, 0}, {3, 0}})
-
-		require.Equal(t, [][]int{{0}, {0}, {0}, nil}, graph.Frontier(g, graph.NewDominance(g, graph.Order(g))))
-	})
-
-	t.Run("names the join each arm of a diamond stops being the only definition at", func(t *testing.T) {
-		entry, left, right, join := 0, 1, 2, 3
-		g := newFixture(4, [][2]int{{entry, left}, {entry, right}, {left, join}, {right, join}})
-
-		f := graph.Frontier(g, graph.NewDominance(g, graph.Order(g)))
-
-		want := make([][]int, 4)
-		want[entry] = nil
-		want[left] = []int{join}
-		want[right] = []int{join}
-		want[join] = nil
-		require.Equal(t, want, f)
-	})
-
-	t.Run("names a loop header as the frontier of every block its body reaches it from", func(t *testing.T) {
-		entry, header, body, latch, exit := 0, 1, 2, 3, 4
-		g := newFixture(5, [][2]int{{entry, header}, {header, body}, {body, latch}, {latch, header}, {body, exit}})
-
-		f := graph.Frontier(g, graph.NewDominance(g, graph.Order(g)))
-
-		want := make([][]int, 5)
-		want[entry] = nil
-		want[header] = []int{header}
-		want[body] = []int{header}
-		want[latch] = []int{header}
-		want[exit] = nil
-		require.Equal(t, want, f)
-	})
-
-	t.Run("leaves a graph with no join empty", func(t *testing.T) {
-		// 0 -> 1 -> 2.
-		g := newFixture(3, [][2]int{{0, 1}, {1, 2}})
-
-		f := graph.Frontier(g, graph.NewDominance(g, graph.Order(g)))
-
-		require.Equal(t, [][]int{nil, nil, nil}, f)
-	})
-
-	t.Run("leaves out a join only unreachable nodes reach", func(t *testing.T) {
-		// 0 -> 1; 2 -> 1 and 3 -> 1 are unreachable from the entry.
-		g := newFixture(4, [][2]int{{0, 1}, {2, 1}, {3, 1}})
-
-		f := graph.Frontier(g, graph.NewDominance(g, graph.Order(g)))
-
-		require.Equal(t, [][]int{nil, nil, nil, nil}, f)
-	})
-}
-
 func TestNewDominance(t *testing.T) {
 	t.Run("computes dominance for an empty graph", func(t *testing.T) {
 		g := newFixture(0, nil)
@@ -195,5 +134,66 @@ func TestDominance_IDom(t *testing.T) {
 
 		require.Equal(t, 1, d.IDom(2))
 		require.Equal(t, 2, d.IDom(3))
+	})
+}
+
+func TestDominance_Frontier(t *testing.T) {
+	t.Run("includes the entry in its own self-loop frontier", func(t *testing.T) {
+		g := newFixture(1, [][2]int{{0, 0}})
+
+		require.Equal(t, [][]int{{0}}, graph.NewDominance(g, graph.Order(g)).Frontier(g))
+	})
+
+	t.Run("includes the entry in every returning predecessor's frontier", func(t *testing.T) {
+		g := newFixture(4, [][2]int{{0, 1}, {1, 2}, {2, 0}, {3, 0}})
+
+		require.Equal(t, [][]int{{0}, {0}, {0}, nil}, graph.NewDominance(g, graph.Order(g)).Frontier(g))
+	})
+
+	t.Run("names the join each arm of a diamond stops being the only definition at", func(t *testing.T) {
+		entry, left, right, join := 0, 1, 2, 3
+		g := newFixture(4, [][2]int{{entry, left}, {entry, right}, {left, join}, {right, join}})
+
+		f := graph.NewDominance(g, graph.Order(g)).Frontier(g)
+
+		want := make([][]int, 4)
+		want[entry] = nil
+		want[left] = []int{join}
+		want[right] = []int{join}
+		want[join] = nil
+		require.Equal(t, want, f)
+	})
+
+	t.Run("names a loop header as the frontier of every block its body reaches it from", func(t *testing.T) {
+		entry, header, body, latch, exit := 0, 1, 2, 3, 4
+		g := newFixture(5, [][2]int{{entry, header}, {header, body}, {body, latch}, {latch, header}, {body, exit}})
+
+		f := graph.NewDominance(g, graph.Order(g)).Frontier(g)
+
+		want := make([][]int, 5)
+		want[entry] = nil
+		want[header] = []int{header}
+		want[body] = []int{header}
+		want[latch] = []int{header}
+		want[exit] = nil
+		require.Equal(t, want, f)
+	})
+
+	t.Run("leaves a graph with no join empty", func(t *testing.T) {
+		// 0 -> 1 -> 2.
+		g := newFixture(3, [][2]int{{0, 1}, {1, 2}})
+
+		f := graph.NewDominance(g, graph.Order(g)).Frontier(g)
+
+		require.Equal(t, [][]int{nil, nil, nil}, f)
+	})
+
+	t.Run("leaves out a join only unreachable nodes reach", func(t *testing.T) {
+		// 0 -> 1; 2 -> 1 and 3 -> 1 are unreachable from the entry.
+		g := newFixture(4, [][2]int{{0, 1}, {2, 1}, {3, 1}})
+
+		f := graph.NewDominance(g, graph.Order(g)).Frontier(g)
+
+		require.Equal(t, [][]int{nil, nil, nil, nil}, f)
 	})
 }

@@ -1,7 +1,6 @@
 package jit
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"sync/atomic"
@@ -33,7 +32,7 @@ type Code struct {
 	native uintptr
 	entry  uintptr
 	size   int
-	buffer *asm.Buffer
+	buffer asm.Buffer
 	// invalidated is the cache epoch of c's invalidation, zero while published; set by
 	// Cache under its lock before c joins the invalidated list.
 	invalidated atomic.Uint64
@@ -111,15 +110,11 @@ func NewCode(arch asm.Arch, address, ip int, osr bool, a Assembly) (*Code, error
 	if a.Start < 0 || a.Start > len(a.Bytes) || a.Restore < 0 || a.Restore > len(a.Bytes) {
 		return nil, fmt.Errorf("%w: entry stub offset %d or restore stub offset %d", asm.ErrInvalidArgs, a.Start, a.Restore)
 	}
-	buffer, err := asm.NewBuffer(arch, len(a.Bytes))
+	buffer, err := asm.NewBuffer(arch, a.Bytes)
 	if err != nil {
 		return nil, err
 	}
-	native, err := buffer.Link(a.Bytes)
-	if err != nil {
-		return nil, errors.Join(err, buffer.Free())
-	}
-	size := len(a.Bytes)
+	native, size := buffer.Address(), len(a.Bytes)
 	a.Bytes = nil
 	return &Code{
 		Address: address, IP: ip, OSR: osr, Assembly: a,

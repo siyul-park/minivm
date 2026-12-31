@@ -22,13 +22,6 @@ type labelTable struct {
 	refLine map[string]int
 }
 
-// branchRef is one symbolic operand of a placeholder branch instruction,
-// awaiting resolution to the label's byte offset.
-type branchRef struct {
-	operand int
-	label   Label
-}
-
 const maxParseLineBytes = 1 << 20 // 1 MiB
 
 // ErrDuplicateLabel reports a label identifier bound by more than one
@@ -46,17 +39,6 @@ func init() {
 			mnemonicMap[t.Mnemonic] = op
 		}
 	}
-}
-
-// ParseI16 reads a little-endian signed 16-bit value from code[offset:].
-func ParseI16(code []byte, offset int) int {
-	return int(int16(uint16(ParseU16(code, offset))))
-}
-
-// ParseU16 reads a little-endian unsigned 16-bit value from code[offset:].
-func ParseU16(code []byte, offset int) int {
-	return int(uint16(code[offset]) |
-		uint16(code[offset+1])<<8)
 }
 
 // ParseAll parses instructions and labels, then resolves symbolic branches with
@@ -87,33 +69,14 @@ func ParseAll(r io.Reader) ([]Instruction, error) {
 			continue
 		}
 
-		fields := strings.Fields(text)
-		op, ok := mnemonicMap[fields[0]]
-		if !ok {
-			return nil, fmt.Errorf("line %d: unknown mnemonic: %q", line, fields[0])
-		}
-
-		if isBranch(op) {
-			inst, brefs, err := parseBranch(op, fields[0], fields[1:], lt, line)
-			if err != nil {
-				return nil, fmt.Errorf("line %d: %w", line, err)
-			}
-			idx := len(b.instrs)
-			b.instrs = append(b.instrs, inst)
-			for _, br := range brefs {
-				b.fixups = append(b.fixups, fixup{branch: idx, operand: br.operand, label: br.label})
-				lines = append(lines, line)
-			}
-			continue
-		}
-
-		inst, err := Parse(text)
+		inst, err := parse(text, -1, func(operand int, name string) {
+			b.fixups = append(b.fixups, fixup{branch: len(b.instrs), operand: operand, label: lt.reference(name, line)})
+			lines = append(lines, line)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
-		if inst != nil {
-			b.Append(inst)
-		}
+		b.Append(inst)
 	}
 	if err := scanner.Err(); err != nil {
 		if strings.Contains(err.Error(), "token too long") {
@@ -148,7 +111,13 @@ func ParseAt(line string, ip int) (Instruction, error) {
 	if line == "" {
 		return nil, nil
 	}
+	return parse(line, ip, nil)
+}
 
+// parse parses a line without an offset prefix as ParseAt does. A branch
+// target may also be a label identifier, which refer is told of and which
+// parses as 0; a nil refer rejects one.
+func parse(line string, ip int, refer func(operand int, name string)) (Instruction, error) {
 	fields := strings.Fields(line)
 	mnemonic := fields[0]
 
@@ -169,6 +138,11 @@ func ParseAt(line string, ip int) (Instruction, error) {
 	}
 	var targets []absolute
 	for i, f := range args {
+		if first >= 0 && i >= first && refer != nil && isLabelIdent(f) {
+			refer(i, f)
+			args[i] = "0"
+			continue
+		}
 		if !strings.HasPrefix(f, "@") {
 			continue
 		}
@@ -236,118 +210,6 @@ func parseLabelLine(line string) (name string, ok bool) {
 		return "", false
 	}
 	return name, true
-}
-
-// parseBranch parses the operand fields of a br/br_if/br_table/resume/
-// resume_throw line. Each target operand accepts either a numeric literal,
-// resolved exactly as before, or a label identifier, resolved by lt. BR_TABLE
-// is written "count case0 case1 ... default", matching the raw encoding order:
-// the leading count is always numeric (it is not a branch target) and fixes how
-// many of the remaining fields are cases versus the trailing default. RESUME is
-// written "count tag... count target...": both groups are counted.
-func parseBranch(op Opcode, mnemonic string, fields []string, lt *labelTable, line int) (Instruction, []branchRef, error) {
-	// operands start as the numeric operands ahead of the targets.
-	var operands []uint64
-	switch op {
-	case BR, BR_IF:
-		want := len(TypeOf(op).Widths)
-		if len(fields) != want {
-			return nil, nil, fmt.Errorf("%s: %w: expected %d operands, got %d", mnemonic, ErrOperandCount, want, len(fields))
-		}
-
-	case BR_TABLE:
-		if len(fields) == 0 {
-			return nil, nil, fmt.Errorf("%s: expected a case count", mnemonic)
-		}
-		count, err := parseOperand(fields[0], 1)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: count: %w", mnemonic, err)
-		}
-
-		if got := uint64(len(fields) - 1); count >= got {
-			return nil, nil, fmt.Errorf("%s: count %d exceeds the %d operands supplied", mnemonic, count, got)
-		}
-		if want := int(count) + 1; len(fields)-1 != want {
-			return nil, nil, fmt.Errorf("%s: count %d requires %d targets, got %d", mnemonic, count, want, len(fields)-1)
-		}
-		operands = []uint64{count}
-
-	case RESUME, RESUME_THROW:
-		var err error
-		if operands, err = parseClauses(fields); err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
-		}
-
-	default:
-		return nil, nil, fmt.Errorf("%s: not a branch opcode", mnemonic)
-	}
-
-	var refs []branchRef
-	for _, f := range fields[len(operands):] {
-		val, ref, err := parseBranchOperand(f, lt, line)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: operand %d: %w", mnemonic, len(operands), err)
-		}
-		if ref != nil {
-			refs = append(refs, branchRef{operand: len(operands), label: *ref})
-		}
-		operands = append(operands, val)
-	}
-	inst, err := New(op, operands...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", mnemonic, err)
-	}
-	return inst, refs, nil
-}
-
-// parseClauses parses the numeric head of a RESUME line, "count tag... count",
-// and checks that the target fields after it match the second count. The two
-// counts may differ; the verifier rejects that.
-func parseClauses(fields []string) ([]uint64, error) {
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("expected a tag count")
-	}
-	count, err := parseOperand(fields[0], 1)
-	if err != nil {
-		return nil, fmt.Errorf("tag count: %w", err)
-	}
-	head := int(count) + 2
-	if count > math.MaxUint8 || len(fields) < head {
-		return nil, fmt.Errorf("%w: tag count %d needs %d fields, got %d", ErrOperandCount, count, head, len(fields))
-	}
-	operands := []uint64{count}
-	for _, f := range fields[1 : head-1] {
-		tag, err := parseOperand(f, 2)
-		if err != nil {
-			return nil, fmt.Errorf("tag: %w", err)
-		}
-		operands = append(operands, tag)
-	}
-	n, err := parseOperand(fields[head-1], 1)
-	if err != nil {
-		return nil, fmt.Errorf("target count: %w", err)
-	}
-	if uint64(len(fields)-head) != n {
-		return nil, fmt.Errorf("%w: target count %d needs %d targets, got %d", ErrOperandCount, n, n, len(fields)-head)
-	}
-	return append(operands, n), nil
-}
-
-// parseBranchOperand parses one branch operand token, returning either its
-// resolved numeric value or a pending label reference.
-func parseBranchOperand(tok string, lt *labelTable, line int) (uint64, *Label, error) {
-	if tok != "" && (tok[0] == '-' || (tok[0] >= '0' && tok[0] <= '9')) {
-		v, err := parseOperand(tok, 2)
-		if err != nil {
-			return 0, nil, err
-		}
-		return v, nil, nil
-	}
-	if !isLabelIdent(tok) {
-		return 0, nil, fmt.Errorf("invalid branch operand %q", tok)
-	}
-	l := lt.reference(tok, line)
-	return 0, &l, nil
 }
 
 // define binds name to the next instruction Builder emits, failing if an

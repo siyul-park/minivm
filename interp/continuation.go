@@ -244,9 +244,9 @@ func (c *Continuation) words(dst []types.Ref) []types.Ref {
 // consume ends c, releasing the reference its body held.
 func (c *Continuation) consume(heap *types.Heap) {
 	c.state = consumed
-	if c.held > 0 {
-		heap.Dec(c.held)
+	if ref := c.held; ref > 0 {
 		c.held = 0
+		heap.Dec(ref)
 	}
 }
 

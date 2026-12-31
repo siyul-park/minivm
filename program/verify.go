@@ -63,13 +63,6 @@ type slot struct {
 	fn *types.Function
 }
 
-// anyKind is the verifier's top element over types.Kind: a slot whose concrete
-// kind could not be determined statically (a dynamic load, a host result, or a
-// control-flow merge of two different kinds). anyKind satisfies any required
-// kind and absorbs any merge, so the verifier never rejects on an unknown kind —
-// only on a definite disagreement between two concrete kinds.
-const anyKind = instr.KindAny
-
 var (
 	// ErrTruncated reports an instruction cut off by the end of its code.
 	ErrTruncated = errors.New("truncated instruction")
@@ -316,8 +309,8 @@ func (c *checker) structure() error {
 		if !instr.Valid(op) {
 			return c.fail(ip, op, instr.ErrUnknownOpcode)
 		}
-		width, ok := c.width(ip)
-		if !ok || ip+width > len(c.code) {
+		width := instr.Instruction(c.code[ip:]).Width()
+		if ip+width > len(c.code) {
 			return c.fail(ip, op, ErrTruncated)
 		}
 		if err := c.bounds(ip, op); err != nil {
@@ -396,16 +389,15 @@ func (c *checker) terminate(g *cfg.Graph) error {
 			continue
 		}
 		op, ip := instr.Opcode(c.code[b.Last]), b.Last
-		switch {
-		case op == instr.BR_IF, op == instr.RESUME, op == instr.RESUME_THROW:
+		switch ends, falls := cfg.Ends(op); {
+		case ends && falls:
 			// A conditional branch that ends the code falls off it when
 			// not taken, even when its target gives the block successors. A
 			// resume falls off it when the continuation returns.
 			if ip+instr.Instruction(c.code[ip:]).Width() == len(c.code) {
 				return c.fail(ip, op, ErrFallThrough)
 			}
-		case len(b.Succs) > 0:
-		case op == instr.RETURN, op == instr.RETURN_CALL, op == instr.UNREACHABLE, op == instr.THROW:
+		case ends, len(b.Succs) > 0:
 		default:
 			return c.fail(ip, op, ErrFallThrough)
 		}
@@ -431,7 +423,7 @@ func (c *checker) flow(g *cfg.Graph) error {
 		operands := max(h.Depth-len(c.locals), 0)
 		seed := &stack{}
 		for range operands + 1 {
-			seed.push(slot{kind: anyKind})
+			seed.push(slot{kind: instr.KindAny})
 		}
 		idx, ok := g.At(h.Catch)
 		if !ok {
@@ -511,11 +503,10 @@ func (c *checker) exec(b cfg.Block, st *stack) (done bool, edges []edge, err err
 			// The module's frame stays: it goes on when the callee returns.
 			return false, []edge{{to: ip + inst.Width(), st: st}}, nil
 		}
-		if op == instr.RETURN || op == instr.RETURN_CALL || op == instr.UNREACHABLE || op == instr.THROW {
+		if ends, falls := cfg.Ends(op); ends && !falls {
 			return false, nil, nil
 		}
-		width, _ := c.width(ip)
-		ip += width
+		ip += inst.Width()
 	}
 	return false, nil, nil
 }
@@ -851,23 +842,6 @@ func (c *checker) expect(st *stack, ip int, op instr.Opcode, want ...types.Type)
 	return nil
 }
 
-// width returns the bounds-checked byte length of the instruction at ip,
-// reporting ok=false when a variable-width count byte reaches past the code.
-func (c *checker) width(ip int) (int, bool) {
-	off := 1
-	for _, w := range instr.TypeOf(instr.Opcode(c.code[ip])).Widths {
-		if w > 0 {
-			off += w
-			continue
-		}
-		if ip+off >= len(c.code) {
-			return 0, false
-		}
-		off += 1 + int(c.code[ip+off])*(-w)
-	}
-	return off, true
-}
-
 func (c *checker) fail(ip int, op instr.Opcode, err error) error {
 	return &VerifyError{Slot: c.slot, IP: ip, Opcode: op, Err: err}
 }
@@ -913,7 +887,7 @@ func (s *stack) clone() *stack {
 // merge folds other's slots into s at a control-flow join, reporting whether s
 // changed (so the successor must be re-evaluated) and whether the two states
 // agree on height. A height disagreement is a structural defect; differing
-// kinds widen to anyKind rather than failing.
+// kinds widen to instr.KindAny rather than failing.
 func (s *stack) merge(other *stack) (changed, balanced bool) {
 	if len(s.slots) != len(other.slots) {
 		return false, false
@@ -972,32 +946,32 @@ func acceptsType(got slot, want types.Type) bool {
 // when both operands share one narrow kind the result keeps it (i8&i8 → i8,
 // i1&i1 → i1, matching Rust/Swift), since the operation cannot escape that
 // kind's value range. A mixed pair widens to the i32 representation they
-// compute in; an unknown operand yields anyKind because narrowness cannot be
+// compute in; an unknown operand yields instr.KindAny because narrowness cannot be
 // proven.
 func bitwise(a, b types.Kind) types.Kind {
 	if a == b {
 		return a
 	}
-	if a == anyKind || b == anyKind {
-		return anyKind
+	if a == instr.KindAny || b == instr.KindAny {
+		return instr.KindAny
 	}
 	return types.KindI32
 }
 
 // accepts reports whether an actual stack slot of kind got satisfies a required
-// operand kind want. anyKind on either side unifies: the verifier stays
+// operand kind want. instr.KindAny on either side unifies: the verifier stays
 // permissive about unknowns and strict only about concrete disagreement.
 // Kinds are compared by representation (Repr), so a narrow integer (i1, i8)
 // satisfies an i32 operand — they share the i32 representation.
 func accepts(got, want types.Kind) bool {
-	return got == anyKind || want == anyKind || got.Repr() == want.Repr()
+	return got == instr.KindAny || want == instr.KindAny || got.Repr() == want.Repr()
 }
 
 // unify folds two slot kinds at a control-flow join: equal kinds survive,
-// anything else widens to anyKind.
+// anything else widens to instr.KindAny.
 func unify(a, b types.Kind) types.Kind {
 	if a == b {
 		return a
 	}
-	return anyKind
+	return instr.KindAny
 }

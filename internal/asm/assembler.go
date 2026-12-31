@@ -102,7 +102,7 @@ func (a *Assembler) Build() ([]byte, error) {
 	size := int64((alloc.slots*8 + 15) &^ 15)
 	for i := range insts {
 		for _, op := range insts[i].operands() {
-			if _, ok := (*op).(SlotsOperand); ok {
+			if _, ok := (*op).(Slots); ok {
 				*op = Imm(size)
 			}
 			if err := validate(*op); err != nil {
@@ -179,15 +179,14 @@ func (a *Assembler) encode(insts []Instruction, labels map[Label]int) ([]byte, e
 // widths can be measured before label offsets are known. offsets holds the
 // start of every instruction plus the total length.
 func (a *Assembler) draft(insts []Instruction) ([][]byte, []int, error) {
-	enc := a.arch.Encoder()
 	draft := make([][]byte, len(insts))
 	offsets := make([]int, len(insts)+1)
 
 	for i, inst := range insts {
-		if _, ok := inst.Src2.(LabelOperand); ok {
+		if _, ok := inst.Src2.(Label); ok {
 			inst.Src2 = Imm(0)
 		}
-		bytes, err := enc.Encode(inst)
+		bytes, err := a.arch.Encode(inst)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -202,20 +201,19 @@ func (a *Assembler) draft(insts []Instruction) ([][]byte, []int, error) {
 func (a *Assembler) resolve(
 	insts []Instruction, draft [][]byte, offsets []int, labels map[Label]int,
 ) ([]byte, error) {
-	enc := a.arch.Encoder()
 	out := make([]byte, 0, offsets[len(insts)])
 	for i, inst := range insts {
-		lbl, isLabel := inst.Src2.(LabelOperand)
+		lbl, isLabel := inst.Src2.(Label)
 		if !isLabel {
 			out = append(out, draft[i]...)
 			continue
 		}
-		target, bound := labels[lbl.ID]
+		target, bound := labels[lbl]
 		if !bound {
-			return nil, fmt.Errorf("%w: label %d", ErrUnresolvedLabel, lbl.ID)
+			return nil, fmt.Errorf("%w: label %d", ErrUnresolvedLabel, lbl)
 		}
 		inst.Src2 = Imm(int64(offsets[target] - offsets[i]))
-		bytes, err := enc.Encode(inst)
+		bytes, err := a.arch.Encode(inst)
 		if err != nil {
 			return nil, err
 		}
@@ -226,9 +224,9 @@ func (a *Assembler) resolve(
 
 func validate(op Operand) error {
 	switch op := op.(type) {
-	case nil, PRegOperand, ImmOperand, LabelOperand:
+	case nil, PReg, Imm, Label:
 		return nil
-	case MemOperand:
+	case Mem:
 		return validate(op.Base)
 	default:
 		return fmt.Errorf("%w: %T", ErrInvalidOperand, op)
@@ -242,11 +240,11 @@ func collect(
 	arch Arch, insts []Instruction, labels map[Label]int, offsets []int,
 ) (at []int, repl [][]Instruction) {
 	for i, inst := range insts {
-		lbl, ok := inst.Src2.(LabelOperand)
+		lbl, ok := inst.Src2.(Label)
 		if !ok {
 			continue
 		}
-		target, bound := labels[lbl.ID]
+		target, bound := labels[lbl]
 		if !bound {
 			continue
 		}

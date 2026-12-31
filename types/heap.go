@@ -14,9 +14,8 @@ import (
 //
 // Address 0 is the runtime's null slot, which is never counted: Retain and
 // Release skip it, and it MUST NOT be passed to Inc or Dec. The methods that
-// name an address take it unchecked,
-// for the runtime that owns the heap: a caller that cannot trust an address
-// checks it with Alive first.
+// name an address take it unchecked and are for the runtime that owns the
+// heap: a caller that cannot trust an address checks it with Alive first.
 type Heap struct {
 	objects []Value
 	rc      []int
@@ -72,22 +71,20 @@ func NewHeap(capacity, limit int, hooks Hooks) *Heap {
 	}
 }
 
-// At returns the value at addr, for the runtime that owns the heap.
+// At returns the value at addr.
 func (h *Heap) At(addr int) Value {
 	return h.objects[addr]
 }
 
-// Set replaces the value at addr without changing its count, for the runtime
-// that owns the heap.
+// Set replaces the value at addr without changing its count.
 func (h *Heap) Set(addr int, v Value) {
 	h.objects[addr] = v
 }
 
-// Add stores v in a new slot with one reference and returns its address, for
-// the runtime that owns the heap. It takes v with the references v holds, which
-// MUST be of h. It collects when the heap reaches its pace, and calls
-// Hooks.Exhaust when the limit is reached: when that panics, Add has released
-// what v references.
+// Add stores v in a new slot with one reference and returns its address. It
+// takes v with the references v holds, which MUST be of h. It collects when the
+// heap reaches its pace, and calls Hooks.Exhaust when the limit is reached: when
+// that panics, Add has released what v references.
 func (h *Heap) Add(v Value) int {
 	collected := h.target > 0 && h.Live() >= h.target
 	if collected {
@@ -142,14 +139,13 @@ func (h *Heap) Add(v Value) int {
 	return len(h.objects) - 1
 }
 
-// Inc adds n references to addr, for the runtime that owns the heap.
+// Inc adds n references to addr.
 func (h *Heap) Inc(addr, n int) {
 	h.rc[addr] += n
 }
 
 // Dec removes one reference from addr and reclaims the value with its last,
-// releasing what it references except null, for the runtime that owns the
-// heap.
+// releasing what it references except null.
 func (h *Heap) Dec(addr int) {
 	if h.rc[addr] > 1 {
 		h.rc[addr]--
@@ -187,7 +183,7 @@ func (h *Heap) Detach(addr int) Value {
 }
 
 // Retain adds one reference to the value v refers to, and ignores null and a v
-// that is not a reference, for the runtime that owns the heap.
+// that is not a reference.
 //
 //gcassert:inline
 func (h *Heap) Retain(v Boxed) {
@@ -198,8 +194,7 @@ func (h *Heap) Retain(v Boxed) {
 }
 
 // Release removes one reference from the value v refers to, as Dec, and
-// ignores null and a v that is not a reference, for the runtime that owns the
-// heap.
+// ignores null and a v that is not a reference.
 //
 //gcassert:inline
 func (h *Heap) Release(v Boxed) {
@@ -209,8 +204,7 @@ func (h *Heap) Release(v Boxed) {
 	}
 }
 
-// Count returns the reference count of addr, for the runtime that owns the
-// heap.
+// Count returns the reference count of addr.
 func (h *Heap) Count(addr int) int {
 	return h.rc[addr]
 }
@@ -232,7 +226,6 @@ func (h *Heap) Live() int {
 
 // Dispose releases what old references except null and finalizes it, leaving
 // the slot at addr allocated, so a replaced value keeps its address and count.
-// It is for the runtime that owns the heap.
 func (h *Heap) Dispose(addr int, old Value) {
 	h.drop(old)
 	h.finalize(addr, old)
@@ -240,10 +233,9 @@ func (h *Heap) Dispose(addr int, old Value) {
 
 // Recount takes the heap as the baseline every Reset returns to and rebuilds
 // its counts from roots, one reference each, and from the edges between
-// values, for the runtime that owns the heap. The heap MUST already hold the
-// null slot at address 0, and every other slot MUST be reachable from roots or
-// from another slot's edge: Recount frees nothing, so a slot it leaves at zero
-// stays allocated and uncounted. It sets the collection pace: a
+// values. The heap MUST already hold the null slot at address 0, and every
+// other slot MUST be reachable from roots or from another slot's edge: Recount
+// frees nothing, so a slot it leaves at zero stays allocated and uncounted. It sets the collection pace: a
 // fresh heap first collects once its capacity is in use, a reloaded one once
 // the live set has grown by the pace's runway.
 func (h *Heap) Recount(roots []Boxed) {
@@ -314,7 +306,7 @@ func (h *Heap) Drain() {
 
 // Undo frees the value at addr that no one ever published, which holds the
 // only reference, without finalizing it or walking its references. It keeps
-// the value for reuse. Undo is for the runtime that owns the heap.
+// the value for reuse.
 func (h *Heap) Undo(addr int) {
 	v := h.objects[addr]
 	h.recycle(v, false)

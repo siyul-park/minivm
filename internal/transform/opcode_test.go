@@ -67,8 +67,8 @@ func TestPerforms(t *testing.T) {
 			}
 			typ := instr.TypeOf(code)
 			_, o := performed(t, code)
-			require.Equal(t, ssa.Effect(typ.Reads), o.Reads(), typ.Mnemonic)
-			require.Equal(t, ssa.Effect(typ.Writes), o.Writes(), typ.Mnemonic)
+			require.Equal(t, typ.Reads, o.Reads(), typ.Mnemonic)
+			require.Equal(t, typ.Writes, o.Writes(), typ.Mnemonic)
 		}
 	})
 

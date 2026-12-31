@@ -28,16 +28,6 @@ func TestNewFunction(t *testing.T) {
 	require.Equal(t, &types.FunctionType{}, types.NewFunction(nil, nil, nil).Typ)
 }
 
-func TestFunctionBuilder_Params(t *testing.T) {
-	fn := types.NewFunctionBuilder(nil).Params(types.TypeI32(), types.TypeAny()).MustBuild()
-	require.Equal(t, []types.Type{types.TypeI32(), types.TypeAny()}, fn.Typ.Params)
-}
-
-func TestFunctionBuilder_Returns(t *testing.T) {
-	fn := types.NewFunctionBuilder(nil).Returns(types.TypeI32(), types.TypeAny()).MustBuild()
-	require.Equal(t, []types.Type{types.TypeI32(), types.TypeAny()}, fn.Typ.Returns)
-}
-
 func TestFunctionBuilder_Locals(t *testing.T) {
 	fn := types.NewFunctionBuilder(nil).Locals(types.TypeI32(), types.TypeAny()).MustBuild()
 	require.Equal(t, []types.Type{types.TypeI32(), types.TypeAny()}, fn.Locals)

@@ -323,6 +323,35 @@ func TestUnbox(t *testing.T) {
 	}
 }
 
+func TestBoxValue(t *testing.T) {
+	for name, tt := range map[string]struct {
+		val   types.Value
+		boxed types.Boxed
+		ok    bool
+	}{
+		"i1":         {types.I1(true), types.BoxI1(true), true},
+		"i8":         {types.I8(-1), types.BoxI8(-1), true},
+		"i32":        {types.I32(7), types.BoxI32(7), true},
+		"i64":        {types.I64(7), types.BoxI64(7), true},
+		"f32":        {types.F32(1), types.BoxF32(1), true},
+		"f64":        {types.F64(1), types.BoxF64(1), true},
+		"boxed":      {types.BoxI32(7), types.BoxI32(7), true},
+		"wide i64":   {val: types.I64(1 << 60)},
+		"reference":  {val: types.Ref(1)},
+		"boxed ref":  {val: types.BoxRef(1)},
+		"heap value": {val: types.String("a")},
+		"nil":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			boxed, ok := types.BoxValue(tt.val)
+			require.Equal(t, tt.ok, ok)
+			if tt.ok {
+				require.Equal(t, tt.boxed, boxed)
+			}
+		})
+	}
+}
+
 func TestBoxed_I8(t *testing.T) {
 	require.Equal(t, int8(-8), types.BoxI8(-8).I8())
 }

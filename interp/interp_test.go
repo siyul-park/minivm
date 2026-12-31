@@ -10010,8 +10010,7 @@ func structSumTree(depth, repeats int32) *program.Program {
 		types.NewStructField(types.TypeAny(), types.WithName("right")),
 	)
 
-	buildBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).
-		Params(types.TypeI32()).
+	buildBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeAny()}}).
 		Locals(types.TypeAny())
 	buildDone := buildBuilder.Label()
 	buildFn := buildBuilder.
@@ -10037,8 +10036,7 @@ func structSumTree(depth, repeats int32) *program.Program {
 		Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.RETURN)).
 		MustBuild()
 
-	sumBuilder := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
-		Params(nodeType)
+	sumBuilder := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{nodeType}, Returns: []types.Type{types.TypeI32()}})
 	nullCase := sumBuilder.Label()
 	sumFn := sumBuilder.
 		Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_IS_NULL)).
@@ -16295,6 +16293,81 @@ func TestInterpreter_Run(t *testing.T) {
 					defer vm.Close()
 					base := len(objectsOf(vm))
 					for range 64 {
+						require.NoError(t, vm.Run(context.Background()))
+						code, err := vm.Pop()
+						require.NoError(t, err)
+						require.Equal(t, types.I32(interp.TrapCodeDivideByZero), code)
+						require.Len(t, objectsOf(vm), base)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("catches the panic of a Close the release of a callee runs", func(t *testing.T) {
+		alloc := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := vm.Alloc(&observerCloser{observe: func() { panic(interp.ErrDivideByZero) }})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		tag := &types.Tag{Type: &types.FunctionType{}}
+		suspends := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, tag, nil })
+		empty := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+		captures := func(body ...instr.Instruction) *types.Function {
+			return types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(body...).MustBuild()
+		}
+		closure := func(fn uint64) []instr.Instruction {
+			return []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, fn), instr.MustNew(instr.CLOSURE_NEW)}
+		}
+		call := append(closure(1), instr.MustNew(instr.CALL))
+		traps := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)})
+		plain := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+			addr, err := vm.Alloc(&trackedValue{})
+			results[0] = types.BoxRef(addr)
+			return 1, nil, err
+		})
+		takes := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+		returns := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Captures(types.TypeAny()).
+			Append(instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild()
+		// A value a global holds too: releasing it twice frees it under the global.
+		holds := []instr.Instruction{instr.MustNew(instr.CONST_GET, 7), instr.MustNew(instr.CALL), instr.MustNew(instr.GLOBAL_SET, 0)}
+		for _, tt := range []struct {
+			name string
+			fn   *types.Function
+			code []instr.Instruction
+		}{
+			{"a return of a reference", returns, append(append(slices.Clone(holds), call...), instr.MustNew(instr.DROP))},
+			{"a tail call with a reference", captures(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.CONST_GET, 8), instr.MustNew(instr.RETURN_CALL)), append(slices.Clone(holds), call...)},
+			{"the end of a continuation", captures(instr.MustNew(instr.RETURN)), append(closure(1), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME, 0, 0))},
+			{"a return", captures(instr.MustNew(instr.RETURN)), call},
+			{"a return into a function", captures(instr.MustNew(instr.RETURN)), []instr.Instruction{instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL)}},
+			{"a tail call", captures(instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.RETURN_CALL)), call},
+			{"a tail call into a function that traps", captures(instr.MustNew(instr.CONST_GET, 6), instr.MustNew(instr.RETURN_CALL)), call},
+			{
+				"a tail suspension",
+				captures(instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.RETURN_CALL)),
+				[]instr.Instruction{instr.MustNew(instr.CONST_GET, 5), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME, 1, 0, 1, 1), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.DROP)},
+			},
+			{"a throw at a fresh continuation", captures(instr.MustNew(instr.RETURN)), append(append([]instr.Instruction{instr.MustNew(instr.REF_NULL)}, closure(1)...), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RESUME_THROW, 0, 0))},
+		} {
+			for _, tier := range []struct {
+				name string
+				opt  interp.Option
+			}{{"stack", interp.WithTick(1)}, {"register", interp.WithThreshold(-1)}, {"native", interp.WithThreshold(1)}} {
+				t.Run(tt.name+" in "+tier.name+" code", func(t *testing.T) {
+					code := append(slices.Clone(tt.code), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.ERROR_CODE))
+					end := len(instr.Marshal(code)) - 1
+					outer := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(call), instr.MustNew(instr.RETURN)))
+					prog := program.New(code, program.WithConstants(alloc, tt.fn, outer, empty, suspends, outer, traps, plain, takes), program.WithGlobals(types.TypeAny()), program.WithTags(tag), program.WithHandlers(instr.Handler{End: end, Catch: end}))
+					vm := interp.MustNew(prog, tier.opt)
+					defer vm.Close()
+					base := len(objectsOf(vm))
+					if slices.ContainsFunc(tt.code, func(in instr.Instruction) bool { return in.Opcode() == instr.GLOBAL_SET }) {
+						base++ // The global's value outlives the run.
+					}
+					// Enough runs for native code to take the tail calls in.
+					for range 256 {
 						require.NoError(t, vm.Run(context.Background()))
 						code, err := vm.Pop()
 						require.NoError(t, err)

@@ -2,112 +2,60 @@ package asm
 
 import "fmt"
 
-// Operand is a parameter slot on an Instruction. Each kind carries its
-// payload directly so encoders can pattern-match without further unwrapping.
+// Operand is a parameter slot on an Instruction: a PReg, a VReg, an Imm, a
+// Mem, a Label, or Slots.
 type Operand interface {
 	operand()
 	String() string
 }
 
-// VRegOperand wraps a virtual register as an operand.
-type VRegOperand struct {
-	Reg VReg
-}
+// Imm is a signed 64-bit immediate.
+type Imm int64
 
-// PRegOperand wraps a physical register as an operand.
-type PRegOperand struct {
-	Reg PReg
-}
-
-// ImmOperand is a signed 64-bit immediate.
-type ImmOperand struct {
-	Value int64
-}
-
-// LabelOperand references a Label whose byte displacement Build resolves.
-type LabelOperand struct {
-	ID Label
-}
-
-// MemOperand is a base register plus signed byte displacement.
-type MemOperand struct {
-	Base   Operand
+// Mem is a base register plus signed byte displacement.
+type Mem struct {
+	Base   Reg
 	Offset int64
 }
 
-// SlotsOperand is the byte size of the spill area, known only once Build
+// Slots is the byte size of the spill area, known only once Build
 // has allocated. A prologue subtracts it from SP where an immediate would
 // go, and Build substitutes the value - a multiple of 16, possibly zero -
 // before encoding. It stands only where an immediate stands, never as a
 // memory base.
-type SlotsOperand struct{}
+type Slots struct{}
 
-// Slots returns the spill-area size operand.
-func Slots() SlotsOperand {
-	return SlotsOperand{}
-}
-
-// Virtual wraps a VReg as an operand.
-func Virtual(r VReg) VRegOperand {
-	return VRegOperand{Reg: r}
-}
-
-// Physical wraps a PReg as an operand.
-func Physical(r PReg) PRegOperand {
-	return PRegOperand{Reg: r}
-}
-
-// Imm wraps an immediate value as an operand.
-func Imm(v int64) ImmOperand {
-	return ImmOperand{Value: v}
-}
-
-// Mem wraps a base + offset memory reference as an operand.
-func Mem(base Operand, offset int64) MemOperand {
-	return MemOperand{Base: base, Offset: offset}
+// String returns the operand's assembly form.
+func (i Imm) String() string {
+	return fmt.Sprintf("#%d", int64(i))
 }
 
 // String returns the operand's assembly form.
-func (o VRegOperand) String() string {
-	return o.Reg.String()
-}
-
-// String returns the operand's assembly form.
-func (o PRegOperand) String() string {
-	return o.Reg.String()
-}
-
-// String returns the operand's assembly form.
-func (o ImmOperand) String() string {
-	return fmt.Sprintf("#%d", o.Value)
-}
-
-// String returns the operand's assembly form.
-func (o LabelOperand) String() string {
-	return fmt.Sprintf("label%d", o.ID)
-}
-
-// String returns the operand's assembly form.
-func (o MemOperand) String() string {
-	if o.Offset != 0 {
-		return fmt.Sprintf("[%s, #%d]", o.Base, o.Offset)
+func (m Mem) String() string {
+	if m.Offset != 0 {
+		return fmt.Sprintf("[%s, #%d]", m.Base, m.Offset)
 	}
-	return fmt.Sprintf("[%s]", o.Base)
+	return fmt.Sprintf("[%s]", m.Base)
 }
 
 // String returns the operand's assembly form.
-func (SlotsOperand) String() string {
+func (Slots) String() string {
 	return "#slots"
 }
 
-func (VRegOperand) operand() {}
+// String returns the operand's assembly form.
+func (l Label) String() string {
+	return fmt.Sprintf("label%d", int(l))
+}
 
-func (PRegOperand) operand() {}
+func (PReg) operand() {}
 
-func (ImmOperand) operand() {}
+func (VReg) operand() {}
 
-func (LabelOperand) operand() {}
+func (Imm) operand() {}
 
-func (MemOperand) operand() {}
+func (Mem) operand() {}
 
-func (SlotsOperand) operand() {}
+func (Label) operand() {}
+
+func (Slots) operand() {}

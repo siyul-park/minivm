@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
 	"slices"
 	"strings"
 
@@ -36,6 +35,17 @@ type File struct {
 //     the table as it is.
 //
 // An opcode has a stack declaration or value ones, never both.
+
+// scalar is how a Go scalar maps to a stack word.
+type scalar struct {
+	kind instr.Kind
+	// load reads the value from a word and store boxes one: a method of
+	// types.Boxed and a constructor of types, or for an i64, whose word may
+	// name a heap cell, methods of the Interpreter.
+	load, store string
+	// signed is the type an unsigned scalar is boxed as, empty otherwise.
+	signed string
+}
 
 // declarations are the declarations of each opcode: the value operations in
 // source order, the stack handler and the register handler.
@@ -83,19 +93,25 @@ const (
 // typedElems are the element types of types.TypedArray, in dispatch order.
 var typedElems = []string{"bool", "int8", "int32", "int64", "float32", "float64"}
 
-// scalarKinds are the stack kinds a Go scalar reads or writes.
-var scalarKinds = map[string]instr.Kind{
-	"bool": instr.KindI1, "int8": instr.KindI8, "int32": instr.KindI32, "uint32": instr.KindI32,
-	"int64": instr.KindI64, "uint64": instr.KindI64, "float32": instr.KindF32, "float64": instr.KindF64,
+// scalars are the Go scalars a handler reads from a stack word and boxes back.
+var scalars = map[string]scalar{
+	"bool":    {kind: instr.KindI1, load: "Bool", store: "BoxI1"},
+	"int8":    {kind: instr.KindI8, load: "I8", store: "BoxI8"},
+	"int32":   {kind: instr.KindI32, load: "I32", store: "BoxI32"},
+	"uint32":  {kind: instr.KindI32, load: "I32", store: "BoxI32", signed: "int32"},
+	"int64":   {kind: instr.KindI64, load: "borrowI64", store: "boxI64"},
+	"uint64":  {kind: instr.KindI64, load: "borrowI64", store: "boxI64", signed: "int64"},
+	"float32": {kind: instr.KindF32, load: "F32", store: "BoxF32"},
+	"float64": {kind: instr.KindF64, load: "F64", store: "BoxF64"},
 }
 
 // reserved are the names a handler declares beside an operation's operands.
 var reserved = []string{"c", "i", "typ", "err", "out", "result", "flag", "obj", "ok"}
 
-// Generate reads the declarations of sources, the files of interp by name, and
+// Generate reads the declarations of source, the text of interp/ops.go, and
 // renders every generated file.
-func Generate(sources map[string][]byte) ([]File, error) {
-	decls, err := declare(sources)
+func Generate(source []byte) ([]File, error) {
+	decls, err := declare(source)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +140,9 @@ func (t goType) String() string {
 	return name
 }
 
-// declare reads the declarations of sources and checks each against the
+// declare reads the declarations of source and checks each against the
 // metadata of its opcode, then that every opcode has one.
-func declare(sources map[string][]byte) (declarations, error) {
+func declare(source []byte) (declarations, error) {
 	opcodes := map[string]instr.Opcode{}
 	for n := range 256 {
 		if op := instr.Opcode(n); instr.Valid(op) {
@@ -135,28 +151,26 @@ func declare(sources map[string][]byte) (declarations, error) {
 	}
 
 	decls := declarations{values: map[instr.Opcode][]operation{}, stack: map[instr.Opcode]string{}, register: map[instr.Opcode]string{}}
-	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		file, err := parser.ParseFile(token.NewFileSet(), name, sources[name], parser.ParseComments)
-		if err != nil {
-			return declarations{}, fmt.Errorf("parse declarations: %w", err)
+	file, err := parser.ParseFile(token.NewFileSet(), "interp/ops.go", source, parser.ParseComments)
+	if err != nil {
+		return declarations{}, fmt.Errorf("parse declarations: %w", err)
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Doc == nil {
+			continue
 		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Doc == nil {
+		for _, comment := range fn.Doc.List {
+			mnemonic, ok := strings.CutPrefix(comment.Text, directive)
+			if !ok {
 				continue
 			}
-			for _, comment := range fn.Doc.List {
-				mnemonic, ok := strings.CutPrefix(comment.Text, directive)
-				if !ok {
-					continue
-				}
-				op, ok := opcodes[mnemonic]
-				if !ok {
-					return declarations{}, fmt.Errorf("%s: unknown opcode %s", fn.Name.Name, mnemonic)
-				}
-				if err := decls.add(fn, op); err != nil {
-					return declarations{}, fmt.Errorf("%s: %w", fn.Name.Name, err)
-				}
+			op, ok := opcodes[mnemonic]
+			if !ok {
+				return declarations{}, fmt.Errorf("%s: unknown opcode %s", fn.Name.Name, mnemonic)
+			}
+			if err := decls.add(fn, op); err != nil {
+				return declarations{}, fmt.Errorf("%s: %w", fn.Name.Name, err)
 			}
 		}
 	}
@@ -356,7 +370,7 @@ func (t goType) accepts(kind instr.Kind) bool {
 	case t.word():
 		return true
 	case t.scalar():
-		return kind == instr.KindAny || scalarKinds[t.name].Repr() == kind.Repr()
+		return kind == instr.KindAny || scalars[t.name].kind.Repr() == kind.Repr()
 	default:
 		return t != (goType{name: "string"}) && (kind == instr.KindAny || kind == instr.KindRef)
 	}
@@ -400,7 +414,7 @@ func (t goType) word() bool {
 }
 
 func (t goType) scalar() bool {
-	_, ok := scalarKinds[t.name]
+	_, ok := scalars[t.name]
 	return ok && !t.typed && !t.pointer
 }
 

@@ -7,23 +7,11 @@ import (
 	"runtime"
 )
 
-func executable(m memory) error {
-	if len(m) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%w: unsupported platform %s/%s", ErrMprotectFailed, runtime.GOOS, runtime.GOARCH)
-}
-
-func freeMemory(m memory) error {
-	if len(m) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%w: unsupported platform %s/%s", ErrMunmapFailed, runtime.GOOS, runtime.GOARCH)
-}
-
-func allocMemory(size int) (memory, error) {
-	if size <= 0 {
-		return nil, fmt.Errorf("%w: %d", ErrInvalidSize, size)
-	}
+func mmap(int) (Buffer, error) {
 	return nil, fmt.Errorf("%w: unsupported platform %s/%s", ErrMmapFailed, runtime.GOOS, runtime.GOARCH)
 }
+
+// seal and munmap never run: mmap returns no Buffer.
+func (Buffer) seal() error { return nil }
+
+func (Buffer) munmap() error { return nil }

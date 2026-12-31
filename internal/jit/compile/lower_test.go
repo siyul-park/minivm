@@ -167,7 +167,7 @@ func (m *machine) Return(t ssa.Terminator) {
 
 func (m *machine) Budget(safepoint asm.Label, units int64) {
 	m.calls = append(m.calls, fmt.Sprintf("budget %d", units))
-	m.Emit(arm64.BCondLabel(arm64.OpBLE, safepoint))
+	m.Emit(arm64.BCondLabel(arm64.CondLE, safepoint))
 }
 
 func (m *machine) Spill(reg asm.VReg, slot int) {

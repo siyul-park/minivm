@@ -33,7 +33,6 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `internal/jit/compile` | SSA to machine rows: block layout, value registers, edge moves, loop budget; compiles a unit and queues compiles (`Compile`, `Queue`) |
 | `internal/jit/arm64` | ARM64 lowering of SSA operations; the runtime's register roles (`Ctx`, `Machine.Reserve`) |
 | `pass` | pass API, lifecycle, pipelines, analysis cache |
-| `analysis` | reusable read-only facts |
 | `optimize` | optimization composition |
 | `prof` | execution sampling, metrics, aggregation |
 | `debug` | debugging policy |

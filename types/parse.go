@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"iter"
 	"strconv"
 	"strings"
 	"unicode"
@@ -12,7 +13,8 @@ import (
 // ParseFunction parses lines from Function.String() output:
 //
 //	line 0:       FunctionType string ("func(params) returns")
-//	lines 1..j:   optional `name "<quoted>"`, `capture <type>`, and `position ip=N source=M` lines
+//	lines 1..j:   optional `name "<quoted>"`, `capture <type>`, `position ip=N source=M`,
+//		and `handler start=N end=N catch=N depth=N` lines
 //	lines j+1..k-1: local type strings (one per line)
 //	lines k..:    disassembly lines ("0000:\t…")
 func ParseFunction(lines []string) (*Function, error) {
@@ -33,6 +35,7 @@ func ParseFunction(lines []string) (*Function, error) {
 	var name string
 	var captures []Type
 	var positions []instr.Position
+	var handlers []instr.Handler
 	for headEnd < len(lines) {
 		line := strings.TrimSpace(lines[headEnd])
 		if rest, ok := strings.CutPrefix(line, "name "); ok {
@@ -52,6 +55,12 @@ func ParseFunction(lines []string) (*Function, error) {
 				return nil, fmt.Errorf("function position: %w", err)
 			}
 			positions = append(positions, p)
+		} else if rest, ok := strings.CutPrefix(line, "handler "); ok {
+			h, err := instr.ParseHandler(rest)
+			if err != nil {
+				return nil, fmt.Errorf("function handler: %w", err)
+			}
+			handlers = append(handlers, h)
 		} else {
 			break
 		}
@@ -61,7 +70,7 @@ func ParseFunction(lines []string) (*Function, error) {
 	localsEnd := headEnd
 	for localsEnd < len(lines) {
 		line := strings.TrimSpace(lines[localsEnd])
-		if isFormatLine(line) || isInstrLine(line) {
+		if isInstrLine(line) {
 			break
 		}
 		localsEnd++
@@ -84,6 +93,7 @@ func ParseFunction(lines []string) (*Function, error) {
 	fn := NewFunction(ft, locals, codeInstrs)
 	fn.Captures = captures
 	fn.Positions = positions
+	fn.Handlers = handlers
 	fn.Name = name
 	return fn, nil
 }
@@ -153,17 +163,17 @@ func parseContinuationType(s string) (*ContinuationType, error) {
 func parseMapType(s string) (*MapType, error) {
 	end := -1
 	depth := 0
-	for i := len("map["); i < len(s); i++ {
-		switch s[i] {
+scan:
+	for i, c := range unquoted(s[len("map["):]) {
+		switch c {
 		case '[':
 			depth++
 		case ']':
 			if depth == 0 {
-				end = i
-				i = len(s)
-			} else {
-				depth--
+				end = len("map[") + i
+				break scan
 			}
+			depth--
 		}
 	}
 	if end < 0 || end == len("map[") || end == len(s)-1 {
@@ -186,7 +196,7 @@ func parseFunctionType(s string) (*FunctionType, error) {
 
 	depth := 1
 	end := -1
-	for i, c := range rest {
+	for i, c := range unquoted(rest) {
 		switch c {
 		case '(':
 			depth++
@@ -273,9 +283,17 @@ func parseStructType(s string) (*StructType, error) {
 
 // splitStructFieldName splits a struct field entry produced by
 // StructType.String() into its optional name and type string. A named field
-// is rendered as "name: type"; ":" never otherwise appears in a type string,
-// so its presence after a leading identifier unambiguously marks a name.
+// is rendered as "name: type", a name that is no identifier quoted; ":" never
+// otherwise appears in a type string, so its presence after a leading
+// identifier or quoted string unambiguously marks a name.
 func splitStructFieldName(f string) (name, typeStr string) {
+	if quoted, err := strconv.QuotedPrefix(f); err == nil && f[0] == '"' {
+		if typ, ok := strings.CutPrefix(f[len(quoted):], ": "); ok {
+			// QuotedPrefix only returns what Unquote takes.
+			name, _ = strconv.Unquote(quoted)
+			return name, typ
+		}
+	}
 	idx := strings.Index(f, ": ")
 	if idx < 0 || !isStructFieldName(f[:idx]) {
 		return "", f
@@ -311,26 +329,13 @@ func isInstrLine(s string) bool {
 	return err != nil
 }
 
-// isFormatLine reports whether s looks like a Format output line ("NNNx:\t…").
-func isFormatLine(s string) bool {
-	if len(s) < 5 || s[4] != ':' {
-		return false
-	}
-	for _, c := range s[:4] {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
-}
-
 // splitList cuts list at each sep that no bracket encloses: a nested type carries
 // separators of its own.
-func splitList(list string, sep rune) []string {
+func splitList(list string, sep byte) []string {
 	var items []string
 	depth, start := 0, 0
-	for i, r := range list {
-		switch r {
+	for i, c := range unquoted(list) {
+		switch c {
 		case '(', '[', '{':
 			depth++
 		case ')', ']', '}':
@@ -343,4 +348,22 @@ func splitList(list string, sep rune) []string {
 		}
 	}
 	return append(items, list[start:])
+}
+
+// unquoted yields the bytes of s that no quoted field name holds, with their
+// offsets: a name may carry any delimiter.
+func unquoted(s string) iter.Seq2[int, byte] {
+	return func(yield func(int, byte) bool) {
+		for i := 0; i < len(s); i++ {
+			if s[i] == '"' {
+				if name, err := strconv.QuotedPrefix(s[i:]); err == nil {
+					i += len(name) - 1
+					continue
+				}
+			}
+			if !yield(i, s[i]) {
+				return
+			}
+		}
+	}
 }

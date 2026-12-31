@@ -29,23 +29,15 @@ var representatives = map[ssa.Op]instr.Opcode{
 }
 
 func TestOperation_Reads(t *testing.T) {
-	t.Run("mirrors the instr effect bits", func(t *testing.T) {
-		require.Equal(t, ssa.EffectLocal, ssa.Effect(instr.Local))
-		require.Equal(t, ssa.EffectGlobal, ssa.Effect(instr.Global))
-		require.Equal(t, ssa.EffectUpval, ssa.Effect(instr.Upval))
-		require.Equal(t, ssa.EffectHeap, ssa.Effect(instr.Heap))
-		require.Equal(t, ssa.EffectFrame, ssa.Effect(instr.Frame))
-		require.Equal(t, ssa.EffectBranch, ssa.Effect(instr.Branch))
-	})
 	t.Run("defers exec to its opcode", func(t *testing.T) {
 		for code := instr.Opcode(0); instr.Valid(code); code++ {
 			o := ssa.Operation{Op: ssa.OpExec, Code: code}
-			require.Equal(t, ssa.Effect(instr.TypeOf(code).Reads), o.Reads(), instr.TypeOf(code).Mnemonic)
+			require.Equal(t, instr.TypeOf(code).Reads, o.Reads(), instr.TypeOf(code).Mnemonic)
 		}
 	})
 	t.Run("equals the representative opcode", func(t *testing.T) {
 		for op, code := range representatives {
-			require.Equal(t, ssa.Effect(instr.TypeOf(code).Reads), ssa.Operation{Op: op}.Reads(), op.String())
+			require.Equal(t, instr.TypeOf(code).Reads, ssa.Operation{Op: op}.Reads(), op.String())
 		}
 	})
 }
@@ -54,16 +46,16 @@ func TestOperation_Writes(t *testing.T) {
 	t.Run("defers exec to its opcode", func(t *testing.T) {
 		for code := instr.Opcode(0); instr.Valid(code); code++ {
 			o := ssa.Operation{Op: ssa.OpExec, Code: code}
-			require.Equal(t, ssa.Effect(instr.TypeOf(code).Writes), o.Writes(), instr.TypeOf(code).Mnemonic)
+			require.Equal(t, instr.TypeOf(code).Writes, o.Writes(), instr.TypeOf(code).Mnemonic)
 		}
 	})
 	t.Run("equals the representative opcode", func(t *testing.T) {
 		for op, code := range representatives {
-			require.Equal(t, ssa.Effect(instr.TypeOf(code).Writes), ssa.Operation{Op: op}.Writes(), op.String())
+			require.Equal(t, instr.TypeOf(code).Writes, ssa.Operation{Op: op}.Writes(), op.String())
 		}
 	})
 	t.Run("keeps a box from merging or hoisting", func(t *testing.T) {
-		require.Equal(t, ssa.EffectHeap, ssa.Operation{Op: ssa.OpBox}.Writes())
+		require.Equal(t, instr.Heap, ssa.Operation{Op: ssa.OpBox}.Writes())
 	})
 }
 

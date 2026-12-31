@@ -44,7 +44,7 @@ type Job struct {
 }
 
 // Unit is what one compile reads: program data, module facts and a snapshot
-// of function profiles only, never the live heap (L11).
+// of function profiles only, never the live heap.
 type Unit struct {
 	Address  int
 	Function *types.Function

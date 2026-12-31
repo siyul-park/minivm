@@ -1569,10 +1569,14 @@ func (i *Interpreter) tailCall(u *function, ref int, upvals []types.Boxed) {
 	}
 	args := i.sp - u.params - 1
 	i.drop(i.stack[f.bp:args])
-	copy(i.stack[f.bp:], i.stack[args:i.sp-1])
 	if f.release {
+		// The reference leaves the frame first, and the arguments move down
+		// only after: a Close that panics unwinds this frame, which would
+		// otherwise release the reference again and both copies of them.
+		f.release = false
 		i.heap.Dec(f.ref)
 	}
+	copy(i.stack[f.bp:], i.stack[args:i.sp-1])
 	if len(u.zeros) > 0 {
 		copy(i.stack[f.bp+u.params:], u.zeros)
 	}
@@ -1702,6 +1706,7 @@ func (i *Interpreter) retire(returns int) {
 func (i *Interpreter) leave(f *frame, sp int) {
 	i.sp = sp
 	if f.release {
+		f.release = false
 		i.heap.Dec(f.ref)
 	}
 	f.fn = nil
@@ -2113,6 +2118,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 		copy(i.stack[f.bp:], i.stack[end:i.sp])
 		i.sp = f.bp + n
 		if f.release {
+			f.release = false
 			i.heap.Dec(f.ref)
 		}
 		f.fn = nil

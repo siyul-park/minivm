@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEncoder_Encode(t *testing.T) {
-	encoder := arm64.Encoder{}
+func TestArch_Encode(t *testing.T) {
+	encoder := arm64.New()
 
 	// A non-constant expression so int16(...) truncates at runtime instead
 	// of failing to compile, matching what a caller could pass at runtime.
@@ -169,15 +169,15 @@ func TestEncoder_Encode(t *testing.T) {
 		{"STR X3,[X4,W5,SXTW #3]", arm64.STRR(arm64.X3, arm64.X4, arm64.W5), 0xF825D883},
 		{"STR W3,[X4,W5,SXTW #2]", arm64.STRWR(arm64.W3, arm64.X4, arm64.W5), 0xB825D883},
 		{"STRB W3,[X4,W5,SXTW]", arm64.STRBR(arm64.W3, arm64.X4, arm64.W5), 0x3825D883},
-		{"ADR X30,#8", asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.X30), Src2: asm.Imm(8)}, 0x1000005E},
-		{"ADR X1,#-4", asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.X1), Src2: asm.Imm(-4)}, 0x10FFFFE1},
-		{"ADR X0,#1", asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.X0), Src2: asm.Imm(1)}, 0x30000000},
+		{"ADR X30,#8", asm.Instruction{Op: uint16(arm64.OpADR), Dst: arm64.X30, Src2: asm.Imm(8)}, 0x1000005E},
+		{"ADR X1,#-4", asm.Instruction{Op: uint16(arm64.OpADR), Dst: arm64.X1, Src2: asm.Imm(-4)}, 0x10FFFFE1},
+		{"ADR X0,#1", asm.Instruction{Op: uint16(arm64.OpADR), Dst: arm64.X0, Src2: asm.Imm(1)}, 0x30000000},
 		{"MARK #8", asm.Instruction{Op: uint16(arm64.OpMARK), Src2: asm.Imm(8)}, 0xF280005F},
 		{"MARK carrying the widest n", arm64.MARKImm(0xFFFF), 0xF29FFFFF},
 		{name: "USE", inst: arm64.USE(arm64.X3), want: []byte(nil)},
 		{
 			name: "unsupported opcode",
-			inst: asm.Instruction{Op: 0xFFFF, Dst: asm.Physical(arm64.X1), Src1: asm.Physical(arm64.X2), Src2: asm.Physical(arm64.X3)},
+			inst: asm.Instruction{Op: 0xFFFF, Dst: arm64.X1, Src1: arm64.X2, Src2: arm64.X3},
 			want: arm64.ErrUnsupportedOpcode,
 		},
 		{name: "mixed widths", inst: arm64.ADD(arm64.X1, arm64.X2, arm64.W3), want: asm.ErrInvalidOperand},
@@ -195,10 +195,10 @@ func TestEncoder_Encode(t *testing.T) {
 		{name: "UMULH float source", inst: arm64.UMULH(arm64.X1, arm64.D2, arm64.X3), want: asm.ErrInvalidOperand},
 		{
 			name: "missing immediate",
-			inst: asm.Instruction{Op: uint16(arm64.OpADDI), Dst: asm.Physical(arm64.X1), Src1: asm.Physical(arm64.X2)},
-			want: arm64.ErrMissingImmediate,
+			inst: asm.Instruction{Op: uint16(arm64.OpADDI), Dst: arm64.X1, Src1: arm64.X2},
+			want: asm.ErrInvalidOperand,
 		},
-		{name: "unencodable logical immediate", inst: arm64.ANDI(arm64.X1, arm64.X2, 0), want: arm64.ErrMissingImmediate},
+		{name: "unencodable logical immediate", inst: arm64.ANDI(arm64.X1, arm64.X2, 0), want: asm.ErrInvalidOperand},
 		{name: "int destination for SCVTF", inst: arm64.SCVTF(arm64.X1, arm64.X2), want: asm.ErrInvalidOperand},
 		{name: "float source for CLZ", inst: arm64.CLZ(arm64.X1, arm64.D2), want: asm.ErrInvalidOperand},
 		{name: "ADDI imm12 out of range", inst: arm64.ADDI(arm64.X1, arm64.X2, 4096), want: asm.ErrInvalidOperand},
@@ -210,8 +210,8 @@ func TestEncoder_Encode(t *testing.T) {
 		{name: "STR offset out of range", inst: arm64.STR(arm64.X1, arm64.X2, outOfRangeOffset), want: asm.ErrInvalidOperand},
 		{name: "B offset unaligned", inst: arm64.B(2), want: asm.ErrBranchOutOfRange},
 		{name: "B offset exceeds imm26", inst: arm64.B(1 << 27), want: asm.ErrBranchOutOfRange},
-		{name: "ADR offset exceeds 1MiB", inst: asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.X1), Src2: asm.Imm(1 << 20)}, want: asm.ErrBranchOutOfRange},
-		{name: "ADR 32-bit destination", inst: asm.Instruction{Op: uint16(arm64.OpADR), Dst: asm.Physical(arm64.W1), Src2: asm.Imm(8)}, want: asm.ErrInvalidOperand},
+		{name: "ADR offset exceeds 1MiB", inst: asm.Instruction{Op: uint16(arm64.OpADR), Dst: arm64.X1, Src2: asm.Imm(1 << 20)}, want: asm.ErrBranchOutOfRange},
+		{name: "ADR 32-bit destination", inst: asm.Instruction{Op: uint16(arm64.OpADR), Dst: arm64.W1, Src2: asm.Imm(8)}, want: asm.ErrInvalidOperand},
 		{name: "MARK backward offset", inst: asm.Instruction{Op: uint16(arm64.OpMARK), Src2: asm.Imm(-4)}, want: asm.ErrBranchOutOfRange},
 		{name: "MARK unaligned offset", inst: asm.Instruction{Op: uint16(arm64.OpMARK), Src2: asm.Imm(6)}, want: asm.ErrBranchOutOfRange},
 		{name: "MARK offset exceeds imm16", inst: asm.Instruction{Op: uint16(arm64.OpMARK), Src2: asm.Imm(4 << 16)}, want: asm.ErrBranchOutOfRange},

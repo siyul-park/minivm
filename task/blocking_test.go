@@ -78,6 +78,34 @@ func TestBlocking(t *testing.T) {
 		}
 	})
 
+	t.Run("takes a boxed result only when it is inline and of the declared kind", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			result types.Value
+			fails  bool
+		}{
+			"same kind":  {result: types.BoxI32(42)},
+			"other kind": {result: types.BoxF32(1), fails: true},
+			"reference":  {result: types.BoxRef(1), fails: true},
+		} {
+			host, err := task.Blocking(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}, func(context.Context, []types.Value) ([]types.Value, error) {
+				return []types.Value{tc.result}, nil
+			})
+			require.NoError(t, err, name)
+			root := fn(t, func(b *instr.Builder) {
+				call(b, cChild)
+				b.Emit(instr.RETURN)
+			})
+
+			got, _, err := play(t, context.Background(), nil, root, host)
+			if tc.fails {
+				require.Equal(t, interp.TrapCodeTypeMismatch, interp.ErrorCode(err), name)
+				continue
+			}
+			require.NoError(t, err, name)
+			require.Equal(t, types.I32(42), got, name)
+		}
+	})
+
 	t.Run("lets other tasks run while the function blocks", func(t *testing.T) {
 		gate := make(chan struct{})
 		wait, err := task.Blocking(&types.FunctionType{}, func(ctx context.Context, _ []types.Value) ([]types.Value, error) {

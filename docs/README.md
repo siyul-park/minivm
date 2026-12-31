@@ -13,7 +13,6 @@ Owns the topic-to-document map for contributors and agents looking for the owner
 | value representation | `value-representation.md` |
 | memory/ownership | `memory-model.md` |
 | JIT | `jit-internals.md` |
-| JIT rebuild history | `jit-lessons.md` |
 | profiling/hotness | `profile.md` |
 | optimization passes | `pass-system.md` |
 | host integration | `host-integration.md` |
@@ -25,7 +24,6 @@ Owns the topic-to-document map for contributors and agents looking for the owner
 | debugging | `debugging.md` |
 | roadmap | `roadmap.md` |
 | Go code design | `coding-patterns.md` |
-| applied naming vocabulary | `symbol-naming-audit.md` |
 | document writing | `writing.md` |
 
 ## Guides

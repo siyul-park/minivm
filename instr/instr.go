@@ -7,7 +7,6 @@ import (
 	"iter"
 	"math"
 	"strings"
-	"unsafe"
 )
 
 // Instruction is one encoded instruction: the opcode byte followed by its operands.
@@ -72,11 +71,11 @@ func New(op Opcode, operands ...uint64) (Instruction, error) {
 			case 1:
 				code = append(code, byte(operand))
 			case 2:
-				code = binary.NativeEndian.AppendUint16(code, uint16(operand))
+				code = binary.LittleEndian.AppendUint16(code, uint16(operand))
 			case 4:
-				code = binary.NativeEndian.AppendUint32(code, uint32(operand))
+				code = binary.LittleEndian.AppendUint32(code, uint32(operand))
 			case 8:
-				code = binary.NativeEndian.AppendUint64(code, operand)
+				code = binary.LittleEndian.AppendUint64(code, operand)
 			}
 			idx++
 		}
@@ -89,78 +88,38 @@ func New(op Opcode, operands ...uint64) (Instruction, error) {
 
 // SetOperand writes value into the operand at index, ignoring an index out of range.
 func (i Instruction) SetOperand(index int, value uint64) {
-	typ := i.Type()
-
-	offset := 1
-	idx := 0
-	for _, w := range typ.Widths {
-		count := idx + 1
-		if w < 0 {
-			if index == idx {
-				i[offset] = byte(value)
-				return
-			}
-			count += int(i[offset])
-			w *= -1
-			offset++
-			idx++
-		}
-
-		if index >= idx && index < count {
-			switch w {
-			case 1:
-				i[offset+(index-idx)] = byte(value)
-			case 2:
-				*(*uint16)(unsafe.Pointer(&i[offset+(index-idx)*2])) = uint16(value)
-			case 4:
-				*(*uint32)(unsafe.Pointer(&i[offset+(index-idx)*4])) = uint32(value)
-			case 8:
-				*(*uint64)(unsafe.Pointer(&i[offset+(index-idx)*8])) = value
-			}
-			return
-		}
-
-		offset += w * (count - idx)
-		idx = count
+	switch offset, w := i.locate(index); w {
+	case 1:
+		i[offset] = byte(value)
+	case 2:
+		binary.LittleEndian.PutUint16(i[offset:], uint16(value))
+	case 4:
+		binary.LittleEndian.PutUint32(i[offset:], uint32(value))
+	case 8:
+		binary.LittleEndian.PutUint64(i[offset:], value)
 	}
 }
 
 // Operand returns the operand at index, or 0 when out of range.
 func (i Instruction) Operand(index int) uint64 {
-	if index < 0 {
-		return 0
-	}
-	offset, idx := 1, 0
-	for _, w := range i.Type().Widths {
-		n := 1
-		if w < 0 {
-			if index == idx {
-				return uint64(i[offset])
-			}
-			n, w = int(i[offset]), -w
-			offset++
-			idx++
-		}
-		if index < idx+n {
-			return i.decode(offset+(index-idx)*w, w)
-		}
-		offset += w * n
-		idx += n
-	}
-	return 0
+	return i.decode(i.locate(index))
 }
 
-// Width returns the encoded size in bytes.
+// Width returns the encoded size in bytes, which exceeds len(i) when i is
+// truncated.
 func (i Instruction) Width() int {
-	typ := i.Type()
 	offset := 1
-	for _, w := range typ.Widths {
+	// The table is indexed rather than copied out of Type: decoding and
+	// verification call this once per instruction.
+	for _, w := range types[i.Opcode()].Widths {
 		if w > 0 {
 			offset += w
-		} else {
-			count := int(i[offset])
-			offset += 1 + count*-w
+			continue
 		}
+		if offset >= len(i) {
+			return offset + 1
+		}
+		offset += 1 + int(i[offset])*-w
 	}
 	return offset
 }
@@ -182,9 +141,6 @@ func (i Instruction) Operands() []uint64 {
 			idx++
 		}
 		for ; idx < count; idx++ {
-			if w != 1 && w != 2 && w != 4 && w != 8 {
-				return nil
-			}
 			operands = append(operands, i.decode(offset, w))
 			offset += w
 		}
@@ -256,17 +212,45 @@ func (i Instruction) String() string {
 	return sb.String()
 }
 
-// decode reads the operand of w bytes at offset.
+// locate returns the byte offset and width of the operand at index, or a zero
+// width when index is out of range.
+func (i Instruction) locate(index int) (offset, width int) {
+	if index < 0 {
+		return 0, 0
+	}
+	offset = 1
+	for _, w := range types[i.Opcode()].Widths {
+		n := 1
+		if w < 0 {
+			if index == 0 {
+				return offset, 1
+			}
+			n, w = int(i[offset]), -w
+			offset++
+			index--
+		}
+		if index < n {
+			return offset + index*w, w
+		}
+		offset += w * n
+		index -= n
+	}
+	return 0, 0
+}
+
+// decode reads the operand of w bytes at offset; one of no width is 0.
 func (i Instruction) decode(offset, w int) uint64 {
 	switch w {
 	case 1:
 		return uint64(i[offset])
 	case 2:
-		return uint64(*(*uint16)(unsafe.Pointer(&i[offset])))
+		return uint64(binary.LittleEndian.Uint16(i[offset:]))
 	case 4:
-		return uint64(*(*uint32)(unsafe.Pointer(&i[offset])))
+		return uint64(binary.LittleEndian.Uint32(i[offset:]))
+	case 8:
+		return binary.LittleEndian.Uint64(i[offset:])
 	default:
-		return *(*uint64)(unsafe.Pointer(&i[offset]))
+		return 0
 	}
 }
 

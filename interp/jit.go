@@ -56,7 +56,7 @@ type engine struct {
 	resumes map[resumption]*served
 	// bits is the bit (transform.Deliverable) of each tag, by index, that
 	// native code delivers, zero for any other: what a prompt Go pushes
-	// (engine.start) takes and delivers.
+	// (Interpreter.start, engine.enter) takes and delivers.
 	bits []uint64
 	// rooms is, by the returns of the host root's synthetic frame up to
 	// breadth+1, the bits of the tags whose params and handle fit them: what
@@ -506,8 +506,11 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	}
 	i.prompts = slices.Insert(i.prompts, at, prompts...)
 
+	var moved []int
 	for j := range maps {
-		e.frame(i, start+j, floor+j, maps[j], refs[j], owns[j])
+		if ref := e.frame(i, start+j, floor+j, maps[j], refs[j], owns[j]); ref > 0 {
+			moved = append(moved, ref)
+		}
 	}
 	for j := 1; j < len(maps); j++ {
 		bp := i.frames[start+j].bp
@@ -519,6 +522,11 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	i.fr = &i.frames[i.fp-1]
 	ctx.Truncate(floor)
 	ctx.Abandon()
+	// Last: a Close that panics unwinds these frames, which have to be whole.
+	// Deferred, so that one that does leaves no other reference held.
+	for _, ref := range moved {
+		defer i.heap.Dec(ref)
+	}
 }
 
 // suspended reports the frame a suspended native activation leaves stale in
@@ -552,8 +560,9 @@ func (e *engine) callSite(k int) *jit.Exit {
 // frame materializes activation k from m as frame at, entered through ref.
 // release reports whether k owns ref: the run's first activation follows the
 // entering call site, and every other one follows the call site's own Owned
-// decision in the caller's compiled code.
-func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release bool) {
+// decision in the caller's compiled code. It returns the reference the frame
+// owned and no longer runs through, for its caller to release, or zero.
+func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release bool) (moved int) {
 	ctx := e.ctx
 	u, upvals := i.callee(ref)
 	if to := i.functions[m.Address]; u != to {
@@ -561,7 +570,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 		// translation: stack code released ref there and the frame runs addr through
 		// no reference of its own.
 		if release {
-			i.heap.Dec(ref)
+			moved = ref
 		}
 		u, ref, release, upvals = to, m.Address, false, nil
 	}
@@ -591,6 +600,7 @@ func (e *engine) frame(i *Interpreter, at, k int, m jit.Frame, ref int, release 
 	if k == ctx.Level()-1 {
 		i.sp = sp
 	}
+	return moved
 }
 
 // quiesce marks a quiescent point, where the engine runs no native activation and
@@ -1514,8 +1524,9 @@ func base[T any](s []T) uintptr {
 }
 
 // newModule builds the program data compile.Unit reads: the interpreter's
-// own loaded constants and their real heap addresses, never the live heap
-// (L11). The register compiler and the JIT each build one, once.
+// own loaded constants and their real heap addresses, never the live heap,
+// which runs on while a compile reads this. The register compiler and the JIT
+// each build one, once.
 func newModule(i *Interpreter) transform.Module {
 	objects := transform.Objects{}
 	for _, c := range i.constants {

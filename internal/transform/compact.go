@@ -47,8 +47,10 @@ func (p *CompactPass) Run(_ *pass.Manager, prog *program.Program) (pass.Preserve
 		}
 	}
 
-	constIndex, constSize := compactValues(constants, constUsed)
-	typeIndex, typeSize := compactTypes(typs, typeUsed)
+	constIndex, constSize := compact(constants, constUsed, func(v types.Value) (any, bool) {
+		return v, v == nil || reflect.TypeOf(v).Comparable()
+	})
+	typeIndex, typeSize := compact(typs, typeUsed, func(t types.Type) (any, bool) { return t.String(), true })
 	for i, v := range constIndex {
 		if v >= 0 {
 			constants[v] = constants[i]
@@ -115,46 +117,26 @@ func scan(codes [][]byte, visit func(inst instr.Instruction, index int, space in
 	}
 }
 
-func compactValues(items []types.Value, used []bool) ([]int, int) {
+// compact numbers the used items by the slot they keep, -1 for an unused one,
+// and counts the slots. Items of one key share a slot; an item without a key
+// keeps its own.
+func compact[T any](items []T, used []bool, key func(T) (any, bool)) ([]int, int) {
 	index := make([]int, len(items))
-	seen := make(map[types.Value]int, len(items))
+	seen := make(map[any]int, len(items))
 	size := 0
-	for i, v := range items {
+	for i, item := range items {
 		index[i] = -1
 		if !used[i] {
 			continue
 		}
-		if valueType := reflect.TypeOf(v); valueType != nil && !valueType.Comparable() {
-			index[i] = size
-			size++
-			continue
+		k, ok := key(item)
+		if ok {
+			if j, dup := seen[k]; dup {
+				index[i] = j
+				continue
+			}
+			seen[k] = size
 		}
-		if j, ok := seen[v]; ok {
-			index[i] = j
-			continue
-		}
-		seen[v] = size
-		index[i] = size
-		size++
-	}
-	return index, size
-}
-
-func compactTypes(items []types.Type, used []bool) ([]int, int) {
-	index := make([]int, len(items))
-	seen := make(map[string]int, len(items))
-	size := 0
-	for i, t := range items {
-		index[i] = -1
-		if !used[i] {
-			continue
-		}
-		key := t.String()
-		if j, ok := seen[key]; ok {
-			index[i] = j
-			continue
-		}
-		seen[key] = size
 		index[i] = size
 		size++
 	}

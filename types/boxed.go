@@ -1,7 +1,6 @@
 package types
 
 import (
-	"fmt"
 	"math"
 )
 
@@ -169,6 +168,29 @@ func Unbox(v Boxed) Value {
 	}
 }
 
+// BoxValue boxes a scalar value, the inverse of Unbox. It reports false for a
+// value that needs a heap cell: a wide i64, a reference, or any other value.
+func BoxValue(v Value) (Boxed, bool) {
+	switch v := v.(type) {
+	case Boxed:
+		return v, v.Kind() != KindRef
+	case I1:
+		return BoxI1(bool(v)), true
+	case I8:
+		return BoxI8(int8(v)), true
+	case I32:
+		return BoxI32(int32(v)), true
+	case I64:
+		return BoxI64(int64(v)), IsBoxable(int64(v))
+	case F32:
+		return BoxF32(float32(v)), true
+	case F64:
+		return BoxF64(float64(v)), true
+	default:
+		return 0, false
+	}
+}
+
 // I8 decodes an int8 value.
 func (v Boxed) I8() int8 {
 	return int8(v & VMask)
@@ -266,23 +288,9 @@ func (v Boxed) Kind() Kind {
 }
 
 func (v Boxed) String() string {
-	switch v.Kind() {
-	case KindI32, KindI8:
-		return fmt.Sprintf("%d", v.I32())
-	case KindI1:
-		if v.Bool() {
-			return "true"
-		}
-		return "false"
-	case KindI64:
-		return fmt.Sprintf("%d", v.I64())
-	case KindF32:
-		return fmt.Sprintf("%g", v.F32())
-	case KindF64:
-		return fmt.Sprintf("%g", v.F64())
-	case KindRef:
-		return fmt.Sprintf("%d", v.Ref())
-	default:
+	val := Unbox(v)
+	if val == nil {
 		return "<invalid>"
 	}
+	return val.String()
 }

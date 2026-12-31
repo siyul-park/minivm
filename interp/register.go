@@ -298,9 +298,11 @@ func (n *node) vacate(i *Interpreter) {
 			drop(at)
 		}
 	}
-	if f.release {
-		f.release = false
-		i.heap.Dec(f.ref)
+	if ref := f.ref; f.release {
+		// Without a ref the frame is not mistaken for one that borrows its
+		// function, which materializing it would take a count of.
+		f.release, f.ref = false, 0
+		i.heap.Dec(ref)
 	}
 }
 

@@ -2,6 +2,7 @@ package instr
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,36 +32,42 @@ func Find(positions []Position, ip int) uint32 {
 
 // ParsePosition parses the "ip=N source=M" form Position.String writes.
 func ParsePosition(s string) (Position, error) {
-	var p Position
-	var hasIP, hasSource bool
-	for _, f := range strings.Fields(s) {
-		key, val, ok := strings.Cut(f, "=")
-		if !ok {
-			return Position{}, fmt.Errorf("invalid position field %q (expected key=value)", f)
-		}
-		switch key {
-		case "ip":
-			v, err := strconv.ParseUint(val, 10, 31)
-			if err != nil {
-				return Position{}, fmt.Errorf("invalid position value %q: %w", val, err)
-			}
-			p.IP, hasIP = int(v), true
-		case "source":
-			v, err := strconv.ParseUint(val, 10, 32)
-			if err != nil {
-				return Position{}, fmt.Errorf("invalid position value %q: %w", val, err)
-			}
-			p.Source, hasSource = uint32(v), true
-		default:
-			return Position{}, fmt.Errorf("unknown position field %q", key)
-		}
+	v, err := parseFields(s, "ip", "source")
+	if err != nil {
+		return Position{}, err
 	}
-	if !hasIP || !hasSource {
-		return Position{}, fmt.Errorf("position %q needs ip and source", s)
+	if v[0] > math.MaxInt32 {
+		return Position{}, fmt.Errorf("ip %d is out of range", v[0])
 	}
-	return p, nil
+	return Position{IP: int(v[0]), Source: uint32(v[1])}, nil
 }
 
 func (p Position) String() string {
 	return fmt.Sprintf("ip=%d source=%d", p.IP, p.Source)
+}
+
+// parseFields reads the "key=N" fields of s, one for each key, and returns the
+// 32-bit values in the order of keys.
+func parseFields(s string, keys ...string) ([]uint64, error) {
+	values := make([]uint64, len(keys))
+	seen := make([]bool, len(keys))
+	for _, f := range strings.Fields(s) {
+		key, val, ok := strings.Cut(f, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid field %q (expected key=value)", f)
+		}
+		i := slices.Index(keys, key)
+		if i < 0 || seen[i] {
+			return nil, fmt.Errorf("unknown or repeated field %q", key)
+		}
+		v, err := strconv.ParseUint(val, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid value %q: %w", val, err)
+		}
+		values[i], seen[i] = v, true
+	}
+	if i := slices.Index(seen, false); i >= 0 {
+		return nil, fmt.Errorf("%q needs %s", s, keys[i])
+	}
+	return values, nil
 }
