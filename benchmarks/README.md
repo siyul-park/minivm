@@ -71,10 +71,10 @@ The corpus contains 46 workloads.
 | GopherLua | 35 | I32 workloads; exact I64 values are outside Lua's numeric model |
 | Goja | 42 | I32 plus BigInt-based I64 fixtures |
 | gpython | 42 | Python fixture; three cases are intentionally unmeasured |
-| CPython | 42 | same Python fixture through `python3.13`; one case is intentionally unmeasured |
+| CPython | 42 | same Python fixture through the `python3` on `PATH`; one case is intentionally unmeasured |
 | Yaegi | 46 | Go fixture; five cases are intentionally unmeasured |
 
-A runtime cell is `—` when no meaningful implementation exists, the benchmark is intentionally inapplicable, or the host lacks the runtime (CPython needs `python3.13` on `PATH`). Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
+A runtime cell is `—` when no meaningful implementation exists, the benchmark is intentionally inapplicable, or the host lacks the runtime (CPython needs `python3` on `PATH`). Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 
 ## Measurement
 
