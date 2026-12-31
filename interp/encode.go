@@ -123,7 +123,7 @@ func marshalNative(t reflect.Type) MarshalerFunc {
 		if !ok || val == nil {
 			return types.Null, nil
 		}
-		return e.interp.deref(val)
+		return standalone(e.interp, val)
 	}
 }
 
@@ -487,7 +487,7 @@ func (e *Encoder) direct(fn reflect.Value, typ *types.FunctionType) *HostFunctio
 			if kind, bits, ok := boxedBits(args[idx]); ok && c.unbox(kind, bits, p) == fits {
 				continue
 			}
-			if val, err := i.deref(args[idx]); err == nil {
+			if val, err := standalone(i, args[idx]); err == nil {
 				if kind, bits, ok := bitsOf(val); ok && c.unbox(kind, bits, p) == fits {
 					continue
 				}

@@ -73,7 +73,7 @@ func (d *Decoder) Decode(val types.Value, t reflect.Type, p unsafe.Pointer) erro
 	if b, ok := val.(types.Boxed); ok {
 		return slot(d, c, b, p)
 	}
-	value, err := d.interp.deref(val)
+	value, err := standalone(d.interp, val)
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func slot(d *Decoder, c *conversion, b types.Boxed, p unsafe.Pointer) error {
 	if kind, bits, ok := boxedBits(b); ok && c.unbox(kind, bits, p) == fits {
 		return nil
 	}
-	value, err := d.interp.deref(b)
+	value, err := standalone(d.interp, b)
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func unmarshalConverting(t reflect.Type) UnmarshalerFunc {
 // covering both a types.Value-implementing type and an interface slot.
 func unmarshalValue(t reflect.Type) UnmarshalerFunc {
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
-		value, err := d.interp.deref(val)
+		value, err := standalone(d.interp, val)
 		if err != nil {
 			return err
 		}
@@ -128,7 +128,7 @@ func unmarshalValue(t reflect.Type) UnmarshalerFunc {
 // while the same conversion applied to a struct guest code built still runs.
 func unmarshalHost(t reflect.Type, structural UnmarshalerFunc) UnmarshalerFunc {
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
-		value, err := d.interp.deref(val)
+		value, err := standalone(d.interp, val)
 		if err != nil {
 			return err
 		}
@@ -149,7 +149,7 @@ func unmarshalPointer(elem *conversion) UnmarshalerFunc {
 			return nil
 		}
 		if elem.view != nil {
-			value, err := d.interp.deref(val)
+			value, err := standalone(d.interp, val)
 			if err != nil {
 				return err
 			}
@@ -201,7 +201,7 @@ func unmarshalArray(t reflect.Type, elem *conversion) UnmarshalerFunc {
 // unmarshalKey reverses how a Go key boxes for dynamic host maps: numeric kinds
 // use their normalized Go type, strings use content, and other refs use identity.
 func unmarshalKey(d *Decoder, val types.Value, p unsafe.Pointer) error {
-	value, err := d.interp.deref(val)
+	value, err := standalone(d.interp, val)
 	if err != nil {
 		return err
 	}
@@ -241,12 +241,12 @@ func unmarshalMap(t reflect.Type, index UnmarshalerFunc, elem *conversion) Unmar
 		entryKey, entryValue := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
 		var err error
 		m.Range(func(key, value types.Boxed) bool {
-			k, keyErr := d.interp.deref(key)
+			k, keyErr := standalone(d.interp, key)
 			if keyErr != nil {
 				err = fmt.Errorf("map key: %w", keyErr)
 				return false
 			}
-			v, valueErr := d.interp.deref(value)
+			v, valueErr := standalone(d.interp, value)
 			if valueErr != nil {
 				err = fmt.Errorf("map value: %w", valueErr)
 				return false
@@ -288,7 +288,7 @@ func (d *Decoder) elements(val types.Value) (int, func(int) (types.Value, error)
 		return len(v), func(i int) (types.Value, error) { return types.F64(v[i]), nil }, nil
 	case *types.Array:
 		return v.Len(), func(i int) (types.Value, error) {
-			return d.interp.deref(v.Index(i))
+			return standalone(d.interp, v.Index(i))
 		}, nil
 	default:
 		return 0, nil, fmt.Errorf("%w: source=%T", ErrTypeMismatch, val)
@@ -313,7 +313,7 @@ func fill(d *Decoder, elem *conversion, base unsafe.Pointer, stride uintptr, n i
 // slot when no name matches.
 func unmarshalStruct(fields []field) UnmarshalerFunc {
 	return func(d *Decoder, val types.Value, p unsafe.Pointer) error {
-		value, err := d.interp.deref(val)
+		value, err := standalone(d.interp, val)
 		if err != nil {
 			return err
 		}
@@ -331,7 +331,7 @@ func unmarshalStruct(fields []field) UnmarshalerFunc {
 			var field types.Value
 			if src.Typ.Fields[at].Kind == types.KindI64 {
 				field = types.I64(int64(src.Raw(at)))
-			} else if field, err = d.interp.deref(src.Field(at)); err != nil {
+			} else if field, err = standalone(d.interp, src.Field(at)); err != nil {
 				return fmt.Errorf("struct field %s: %w", f.name, err)
 			}
 			if err := f.conversion.set(d, field, unsafe.Add(p, f.offset)); err != nil {

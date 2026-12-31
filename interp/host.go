@@ -384,7 +384,7 @@ func (h *HostMap) key(i *Interpreter, key types.Boxed) (reflect.Value, error) {
 // convert reads the Go value at p through one compiled conversion. A word it
 // returns comes with a reference; one that failed leaves the heap as it found it.
 func convert[T types.Value](i *Interpreter, r *Registry, run func(*Encoder, unsafe.Pointer) (T, error), p unsafe.Pointer) (T, error) {
-	e := i.encoder(r)
+	e := r.encoder(i)
 	out, err := run(e, p)
 	if err != nil {
 		var zero T
@@ -410,11 +410,11 @@ func decode(i *Interpreter, r *Registry, set UnmarshalerFunc, t reflect.Type, va
 
 // assign writes a VM value into the live Go value at p.
 func assign(i *Interpreter, r *Registry, set UnmarshalerFunc, val types.Boxed, p unsafe.Pointer) error {
-	value, err := i.deref(val)
+	value, err := standalone(i, val)
 	if err != nil {
 		return err
 	}
-	d := i.decoder(r)
+	d := r.decoder(i)
 	err = set(d, value, p)
 	i.dec = d
 	return err

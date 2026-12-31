@@ -67,7 +67,7 @@ func (u *function) plant(i *Interpreter) {
 		return
 	}
 	add := func(ip, first, end int, loop bool) {
-		s := &nativeEntry{fn: u, ip: ip, first: first, end: end, loop: loop, due: i.hot, tally: &tally{}}
+		s := &nativeEntry{fn: u, ip: ip, first: first, end: end, loop: loop, due: i.jit.hot, tally: &tally{}}
 		if i.pool != nil {
 			s.tally = i.pool.tally(point{u.addr, ip, loop})
 		}
@@ -141,7 +141,7 @@ func (u *function) awaits(ip int) bool {
 func (s *nativeEntry) run(i *Interpreter) {
 	fn, ip := s.fn, s.ip
 	if !s.load(i) {
-		s.wait(max(i.hot/16, 1))
+		s.wait(max(i.jit.hot/16, 1))
 		fn.code[ip](i)
 		return
 	}

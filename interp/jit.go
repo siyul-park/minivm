@@ -32,6 +32,12 @@ type engine struct {
 	// quota is the work units a safepoint adds to Context.Budget: the tick
 	// of an interpreter with fuel or a hook, else budget.
 	quota int64
+	// hot is the work, in grain to the unit, that makes a native entry due.
+	hot int64
+	// queue is the setting of WithQueue.
+	queue int
+	// scratch is the buffer a native step of a built-in walker appends to.
+	scratch []types.Boxed
 	// stands are the records of the frames that stand in for suspended native
 	// activations, by activation.
 	stands []function
@@ -179,17 +185,17 @@ var callouts = [256]callout{
 		return i.box(stringEncodeUTF32(deref[types.String](i, args[0])))
 	}},
 	instr.ARRAY_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		v, err := arrayNewDefault(i, i.types[instr.ParseU16(code, 1)].(*types.ArrayType), args[0].I32())
+		v, err := arrayNewDefault(i, i.snap.Types[instr.ParseU16(code, 1)].(*types.ArrayType), args[0].I32())
 		if err != nil {
 			panic(err)
 		}
 		return i.box(v)
 	}},
 	instr.STRUCT_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, _ [3]types.Boxed) types.Boxed {
-		return i.box(structNewDefault(i, i.types[instr.ParseU16(code, 1)].(*types.StructType)))
+		return i.box(structNewDefault(i, i.snap.Types[instr.ParseU16(code, 1)].(*types.StructType)))
 	}},
 	instr.MAP_NEW_DEFAULT: {priceCallout, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		v, err := mapNewDefault(i, i.types[instr.ParseU16(code, 1)].(*types.MapType), args[0].I32())
+		v, err := mapNewDefault(i, i.snap.Types[instr.ParseU16(code, 1)].(*types.MapType), args[0].I32())
 		if err != nil {
 			panic(err)
 		}
@@ -206,10 +212,10 @@ var callouts = [256]callout{
 		return i.box(v)
 	}},
 	instr.REF_TEST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		return types.BoxI1(refTest(i, i.types[instr.ParseU16(code, 1)], args[0]))
+		return types.BoxI1(refTest(i, i.snap.Types[instr.ParseU16(code, 1)], args[0]))
 	}},
 	instr.REF_CAST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
-		return refCast(i, i.types[instr.ParseU16(code, 1)], args[0])
+		return refCast(i, i.snap.Types[instr.ParseU16(code, 1)], args[0])
 	}},
 }
 
@@ -788,7 +794,7 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 		if err != nil {
 			panic(err)
 		}
-		e.tcache = newTcache(len(i.types))
+		e.tcache = newTcache(len(i.snap.Types))
 		ctx.Budget = e.quota
 		ctx.Bins = base(e.tcache.table)
 		e.ctx = ctx
@@ -1017,8 +1023,8 @@ func (e *engine) next(i *Interpreter, exit *jit.Exit) (fault any) {
 		fault = recover()
 	}()
 	c, addr := e.walker(i, exit)
-	values, more := i.advance(c, addr, i.scratch[:0])
-	i.scratch = values[:0]
+	values, more := i.advance(c, addr, e.scratch[:0])
+	e.scratch = values[:0]
 	e.ctx.Results[0] = toWord(i, types.KindI1, types.BoxI1(more))
 	for j, v := range values {
 		e.ctx.Results[1+j] = toWord(i, exit.Results[1+j], v)
@@ -1361,7 +1367,7 @@ func (e *engine) leaveOSR(i *Interpreter, c *jit.Code) {
 func newShared(i *Interpreter) *shared {
 	r := &shared{
 		cache:  jit.NewCache(len(i.functions)),
-		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1, i.queue),
+		queue:  compile.NewQueue(func() compile.Machine { m, _ := host.New(); return m }, 1, i.jit.queue),
 		module: newModule(i),
 		layout: newLayout(),
 	}
@@ -1528,7 +1534,7 @@ func newModule(i *Interpreter) transform.Module {
 		Constants:     i.constants,
 		Globals:       i.snap.Globals,
 		Objects:       objects,
-		Types:         i.types,
+		Types:         i.snap.Types,
 		Tags:          i.tags,
 		Continuations: true,
 	}

@@ -48,15 +48,10 @@ type Interpreter struct {
 	profiler *prof.Profiler
 	samples  *prof.Collector
 	jit      *engine
-	// hot is the work, in grain to the unit, that makes a native entry due.
-	hot int64
-	// queue is the JIT's WithQueue setting.
-	queue  int
-	closed bool
+	closed   bool
 	// overdraft is the latest Error wrap allocated past the heap limit.
 	overdraft overdraft
 
-	types     []types.Type
 	tags      []*types.Tag
 	constants []types.Boxed
 	// pinned bounds the addresses of the constant functions, which i.constants
@@ -81,9 +76,7 @@ type Interpreter struct {
 	// suspended is the tag a suspend that reached the host root of Resume
 	// carries out; Resume takes it.
 	suspended *types.Tag
-	// scratch is the buffer a native step of a built-in walker appends to.
-	scratch []types.Boxed
-	stack   []types.Boxed
+	stack     []types.Boxed
 	// heap is assigned once by build and never copied.
 	heap types.Heap
 	// snap is the verified snapshot i was built from: interpreters share it
@@ -970,7 +963,6 @@ func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, err
 		codec:     activeCodec,
 		profiler:  opt.profiler,
 		samples:   samples,
-		types:     prog.Types,
 		tags:      prog.Tags,
 		scheduler: opt.scheduler,
 		snap:      prog,
@@ -1006,11 +998,10 @@ func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, err
 		i.registers = &registers{}
 	}
 	if jitEnabled(opt) {
-		i.queue, i.hot = opt.queue, hot*grain
+		i.jit = &engine{quota: budget, queue: opt.queue, hot: hot * grain}
 		if opt.threshold > 0 {
-			i.hot = int64(opt.threshold) * grain
+			i.jit.hot = int64(opt.threshold) * grain
 		}
-		i.jit = &engine{quota: budget}
 		if i.gas >= 0 || i.hook != nil {
 			i.jit.quota = int64(i.tick)
 		}
@@ -1315,7 +1306,7 @@ func (i *Interpreter) refill() error {
 		// safepoint does not keep in step with it.
 		i.share = 1<<10*grain - 3
 		if i.jit != nil {
-			i.share = min(i.share, int(i.hot)-3)
+			i.share = min(i.share, int(i.jit.hot)-3)
 		}
 		if i.metered() {
 			i.share = min(i.share, i.wait)
@@ -1478,29 +1469,6 @@ func (i *Interpreter) spill(stack []types.Kind) {
 	i.claim(f)
 }
 
-// encoder and decoder lend the interpreter's scratch, reset for one
-// conversion; the caller gives it back by assigning it to enc or dec when the
-// conversion is done. A nested conversion finds none and gets its own.
-func (i *Interpreter) encoder(r *Registry) *Encoder {
-	e := i.enc
-	if e == nil {
-		e = &Encoder{}
-	}
-	i.enc = nil
-	e.reset(i, r)
-	return e
-}
-
-func (i *Interpreter) decoder(r *Registry) *Decoder {
-	d := i.dec
-	if d == nil {
-		d = &Decoder{}
-	}
-	i.dec = nil
-	*d = Decoder{interp: i, registry: r}
-	return d
-}
-
 // load fills an empty heap with the null slot and the constants, then takes
 // the constant region as the baseline. Mutable constants are copied so the
 // interpreter owns every object it mutates. Constants that do not fit the heap
@@ -1647,7 +1615,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 		i.functions = append(i.functions, make([]*function, n)...)
 	}
 	u := newFunction(addr, fn)
-	c := &stackCompiler{types: i.types, constants: i.constants}
+	c := &stackCompiler{types: i.snap.Types, constants: i.constants}
 	c.compile(u)
 	i.functions[addr] = u
 	// A function without register code yet gets its native entries with it (translate).
@@ -2739,25 +2707,6 @@ func (i *Interpreter) own(addr int, val types.Value) {
 	i.owners[val] = addr
 }
 
-// deref follows a value to the one it stands for, so a caller that accepts any
-// VM value sees a standalone one however the source stored it. It is the
-// borrowing counterpart of unbox: the heap value it reports stays owned by the
-// slot that named it.
-func (i *Interpreter) deref(val types.Value) (types.Value, error) {
-	boxed, ok := val.(types.Boxed)
-	if !ok {
-		return val, nil
-	}
-	if boxed.Kind() != types.KindRef {
-		return types.Unbox(boxed), nil
-	}
-	out, err := i.Load(boxed.Ref())
-	if err != nil {
-		return nil, fmt.Errorf("load ref %d: %w", boxed.Ref(), err)
-	}
-	return out, nil
-}
-
 func (i *Interpreter) finalize(addr int, v types.Value) {
 	if _, ok := v.(*types.Function); ok {
 		i.functions[addr] = nil
@@ -2800,61 +2749,6 @@ func (i *Interpreter) cancelled() bool {
 	default:
 		return false
 	}
-}
-
-// weigh is the work of code in sixteenths of a unit: of entering it, and of each
-// branch back, by offset. A loop is the offsets from the block a back edge goes to
-// up to the edge; an instruction counts for the innermost loop holding it, or for
-// the function outside them.
-func weigh(code []byte) (start int, edges map[int]int) {
-	type loop struct{ from, to, size int }
-	var loops []loop
-	var ips []int
-	start = grain
-	instr.ForEach(code, func(ip int, inst instr.Instruction) bool {
-		start++
-		ips = append(ips, ip)
-		switch inst.Opcode() {
-		case instr.BR, instr.BR_IF, instr.BR_TABLE, instr.RESUME, instr.RESUME_THROW:
-			for _, target := range instr.Targets(code, ip) {
-				if target <= ip {
-					loops = append(loops, loop{from: target, to: ip})
-				}
-			}
-		}
-		return true
-	})
-	if len(loops) == 0 {
-		return start, nil
-	}
-	// The smaller loops take their instructions first; free[k] leads to the first
-	// instruction from k on that no loop has taken.
-	slices.SortStableFunc(loops, func(a, b loop) int { return (a.to - a.from) - (b.to - b.from) })
-	free := make([]int, len(ips)+1)
-	for k := range free {
-		free[k] = k
-	}
-	first := func(k int) int {
-		for free[k] != k {
-			free[k] = free[free[k]]
-			k = free[k]
-		}
-		return k
-	}
-	for k := range loops {
-		l := &loops[k]
-		at, _ := slices.BinarySearch(ips, l.from)
-		for at = first(at); at < len(ips) && ips[at] <= l.to; at = first(at) {
-			free[at] = at + 1
-			l.size++
-			start--
-		}
-	}
-	edges = make(map[int]int, len(loops))
-	for _, l := range loops {
-		edges[l.to] = max(edges[l.to], grain+l.size)
-	}
-	return start, edges
 }
 
 // fill copies what the container at addr of src holds into its copy.

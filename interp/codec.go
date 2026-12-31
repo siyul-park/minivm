@@ -264,7 +264,7 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	holder.Elem().Set(rv)
 	defer runtime.KeepAlive(holder)
 
-	e := i.encoder(r)
+	e := r.encoder(i)
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
 		val = nil
@@ -293,11 +293,11 @@ func (r *Registry) Unmarshal(i *Interpreter, val types.Value, dst any) (err erro
 	if err != nil {
 		return err
 	}
-	value, err := i.deref(val)
+	value, err := standalone(i, val)
 	if err != nil {
 		return fmt.Errorf("unmarshal %T into %s: %w", val, elem, err)
 	}
-	d := i.decoder(r)
+	d := r.decoder(i)
 	err = c.set(d, value, rv.UnsafePointer())
 	i.dec = d
 	if err != nil {
@@ -345,7 +345,7 @@ func (r *Registry) compile(t reflect.Type, seen map[reflect.Type]*conversion) (*
 	seen[t] = p
 
 	switch {
-	case r.registerHandlers(p), p.converting(), p.native():
+	case r.registered(p), p.converting(), p.native():
 	default:
 		if err := r.structure(p, seen); err != nil {
 			delete(seen, t)
@@ -692,8 +692,8 @@ func (r *Registry) unmarshalSeq(t, elem reflect.Type) UnmarshalerFunc {
 	}
 }
 
-// registerHandlers copies a construction-time registration into p.
-func (r *Registry) registerHandlers(p *conversion) bool {
+// registered copies a construction-time registration into p.
+func (r *Registry) registered(p *conversion) bool {
 	e, ok := r.entries[p.typ]
 	if !ok {
 		return false
@@ -703,6 +703,29 @@ func (r *Registry) registerHandlers(p *conversion) bool {
 		p.vm = types.TypeAny()
 	}
 	return true
+}
+
+// encoder and decoder lend the interpreter's scratch, reset for one
+// conversion; the caller gives it back by assigning it to enc or dec when the
+// conversion is done. A nested conversion finds none and gets its own.
+func (r *Registry) encoder(i *Interpreter) *Encoder {
+	e := i.enc
+	if e == nil {
+		e = &Encoder{}
+	}
+	i.enc = nil
+	e.reset(i, r)
+	return e
+}
+
+func (r *Registry) decoder(i *Interpreter) *Decoder {
+	d := i.dec
+	if d == nil {
+		d = &Decoder{}
+	}
+	i.dec = nil
+	*d = Decoder{interp: i, registry: r}
+	return d
 }
 
 func (r *registry) entry(t reflect.Type) *conversion {
@@ -923,7 +946,7 @@ func intBits(kind types.Kind, bits uint64) (int64, bool) {
 
 // complexOf reads the {Real, Imag} struct both complex registrations produce.
 func complexOf(d *Decoder, val types.Value) (complex128, error) {
-	value, err := d.interp.deref(val)
+	value, err := standalone(d.interp, val)
 	if err != nil {
 		return 0, err
 	}
@@ -1000,4 +1023,23 @@ func boxedBits(v types.Boxed) (types.Kind, uint64, bool) {
 // boxScalar is the boxer of the primitive Go scalar kind k.
 func boxScalar(k reflect.Kind) boxer {
 	return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) { return e.scalar(k, p) }
+}
+
+// standalone follows a value to the one it stands for, so a caller that accepts any
+// VM value sees a standalone one however the source stored it. It is the
+// borrowing counterpart of unbox: the heap value it reports stays owned by the
+// slot that named it.
+func standalone(i *Interpreter, val types.Value) (types.Value, error) {
+	boxed, ok := val.(types.Boxed)
+	if !ok {
+		return val, nil
+	}
+	if boxed.Kind() != types.KindRef {
+		return types.Unbox(boxed), nil
+	}
+	out, err := i.Load(boxed.Ref())
+	if err != nil {
+		return nil, fmt.Errorf("load ref %d: %w", boxed.Ref(), err)
+	}
+	return out, nil
 }
