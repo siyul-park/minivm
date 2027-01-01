@@ -90,11 +90,13 @@ type Slot struct {
 // container allocation names. Form selects which fields apply: FormArray an
 // array whose elements are of Elem in its canonical representation
 // (types.TypedArray[T] for a scalar kind, *types.Array for KindRef);
-// FormMap a *types.Map of key kind Key and element kind Elem;
+// FormMap a *types.Map of key kind Key and element kind Elem, and, with Type
+// and Index, the struct type of the reference key an operation on it takes;
 // FormStruct a *types.Struct of struct type Type; FormClosure a
 // *types.Closure over Function of function type Type holding at least
 // Captures upvals. An array.new_default or struct.new_default names the
-// declared type it allocates by a FormArray or FormStruct. A call whose
+// declared type it allocates by a FormArray or FormStruct. A ref.cmp of two
+// references to a struct type names it by a FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
 // every callee shares. A call that is a RESUME or RESUME_THROW of a
 // continuation carries FormResume: its callee argument is the
@@ -133,7 +135,8 @@ type Shape struct {
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int
 	// Index is the index of the declared type in the program's type table,
-	// for the FormArray or FormStruct an allocation, type test, or cast names.
+	// for the FormArray or FormStruct an allocation, type test, cast, or
+	// comparison names, and the key's struct type of a FormMap.
 	Index int
 }
 

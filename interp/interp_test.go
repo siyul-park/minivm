@@ -13600,6 +13600,18 @@ func TestWithThreshold(t *testing.T) {
 		requireNatives(t, progs)
 	})
 
+	t.Run("finds and compares a struct of scalar fields by value natively as stack code does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		requireNatives(t, structKeys(false))
+	})
+
+	t.Run("bridges a struct key native code cannot compare and ends as stack code does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		for _, p := range structKeys(true) {
+			require.NotZero(t, compareNative(t, p.prog)["bridge"])
+		}
+	})
+
 	// The three shapes the optimizer casts across, on a representative
 	// hit and miss of a scalar, a struct that extends the target, and any: a
 	// type test and branch split from the cast, the fall-through, and the taken

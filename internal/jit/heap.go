@@ -43,6 +43,7 @@ const (
 	// OffsetMapTypeKinds. A key kind alone does not fix the element: one Map
 	// layout serves map[i32]string and map[i32]i32 alike.
 	OffsetMapTyp       = unsafe.Offsetof(types.Map{}.Typ)
+	OffsetMapTypeKey   = unsafe.Offsetof(types.MapType{}.Key)
 	OffsetMapTypeKinds = unsafe.Offsetof(types.MapType{}.KeyKind)
 	// OffsetMapZero is the Boxed word MAP_GET returns for an absent key.
 	OffsetMapZero = unsafe.Offsetof(types.Map{}.Zero)
@@ -113,8 +114,12 @@ var (
 // dynamic representation without reading through a live reference:
 // the comparison value is computed here, ahead of time, in Go.
 func Itab(v types.Value) uintptr {
-	type face struct{ tab, data uintptr }
-	return (*face)(unsafe.Pointer(&v)).tab
+	return *(*uintptr)(unsafe.Pointer(&v))
+}
+
+// TypeItab is Itab of a types.Type, such as the Key of a types.MapType.
+func TypeItab(t types.Type) uintptr {
+	return *(*uintptr)(unsafe.Pointer(&t))
 }
 
 // offset is the offset in T of the field path names, each name a field of the

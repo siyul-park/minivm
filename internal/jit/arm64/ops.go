@@ -3,6 +3,7 @@ package arm64
 import (
 	"math"
 	"math/bits"
+	"unsafe"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/asm"
@@ -85,10 +86,14 @@ type table struct {
 // cell, so ptr is its value and the probe compares by the cell's value. A wide
 // operand's word is never a table word (see wide), so only that comparison can
 // hit. The key of an i64 operand is no String (scalar), so the probe has no
-// content comparison of bytes for it.
+// content comparison of bytes for it. A key of a struct type, record, compares
+// its fields at ptr when it is a value reference; exit then takes a stored
+// struct of another type, which may be equal to it.
 type key struct {
 	word, base, ptr, size asm.VReg
 	mixed, scalar         bool
+	record                *types.StructType
+	exit                  asm.Label
 }
 
 // repr is a representation a reference type admits: the itab of its Go type,
@@ -804,8 +809,13 @@ func (m *Machine) refCmp(op ssa.Operation) {
 
 	m.bnref(x, xScalar)
 	m.bnref(y, yScalar)
-	both := m.vreg()
-	m.Emit(target.AND(both, x, y), target.TSTI(both, uint64(types.ValueBit)), target.BCondLabel(target.CondNE, exit))
+	both, record := m.vreg(), exit
+	typ, composite := m.Declared(op.Shape.Index).(*types.StructType)
+	composite = composite && op.Shape.Form == ssa.FormStruct
+	if composite {
+		record = m.Label()
+	}
+	m.Emit(target.AND(both, x, y), target.TSTI(both, uint64(types.ValueBit)), target.BCondLabel(target.CondNE, record))
 	m.bcmp(target.CondEQ, x, y, done)
 	ptr, size := m.text(x, notString)
 	yptr, ysize := m.text(y, done)
@@ -819,6 +829,13 @@ func (m *Machine) refCmp(op ssa.Operation) {
 	m.loadI64(y, k, done)
 	m.Emit(target.CMP(n, k))
 	m.b(done)
+
+	if composite {
+		m.Bind(record)
+		m.equalFields(typ, m.instance(x, typ, exit, exit), m.instance(y, typ, exit, exit), done)
+		m.Emit(target.CMP(target.XZR, target.XZR))
+		m.b(done)
+	}
 
 	// x is a scalar: y may still be an I64 cell of its value.
 	m.Bind(xScalar)
@@ -2027,12 +2044,20 @@ func (m *Machine) guardStruct(addr asm.VReg, shape ssa.Shape) {
 }
 
 // guardMap deopts unless the map at heap slot addr has shape's key and element
-// kinds.
+// kinds and, when shape names the struct type of a reference key, is keyed by a
+// struct type: a string map has the same kinds.
 func (m *Machine) guardMap(addr asm.VReg, shape ssa.Shape) {
 	m.ldr(target.X16, addr, jit.OffsetData)
 	m.ldr(target.X16, target.X16, jit.OffsetMapTyp)
 	m.Emit(target.LDRH(target.W16, target.X16, int16(jit.OffsetMapTypeKinds)))
-	m.bnei(uint64(shape.Key)|uint64(shape.Elem)<<8, m.Deopt(jit.ClassDeopt))
+	deopt := m.Deopt(jit.ClassDeopt)
+	m.bnei(uint64(shape.Key)|uint64(shape.Elem)<<8, deopt)
+	if shape.Key != types.KindRef || shape.Type == 0 {
+		return
+	}
+	m.ldr(target.X16, m.data(addr), jit.OffsetMapTyp)
+	m.ldr(target.X16, target.X16, jit.OffsetMapTypeKey)
+	m.bnei(uint64(jit.TypeItab((*types.StructType)(nil))), deopt)
 }
 
 // guardClosure deopts unless the *types.Closure at heap slot addr calls
@@ -2402,8 +2427,9 @@ func (m *Machine) home(t table, k key) (index, tag asm.VReg) {
 
 // probe walks the table linearly from index, as Map.find does. It branches
 // to miss at an empty slot and to hit at a full slot holding k's word, or, for a
-// String key, a String of equal content, or, for a wide i64 key, an I64 cell of
-// equal value: that check runs only on a tag hit of another word. It leaves the
+// String key, a String of equal content, for a wide i64 key, an I64 cell of
+// equal value, or, for a value reference to a struct, one to a struct of equal
+// fields: that check runs only on a tag hit of another word. It leaves the
 // slot's index in index and its address in the returned register. A slot whose
 // control byte is not tag, a dead one included, is passed over. A set passes
 // free, holding -1, and probe leaves in it the first dead slot it passed.
@@ -2417,7 +2443,14 @@ func (m *Machine) probe(t table, k key, index, tag, free asm.VReg, hit, miss asm
 		target.LSLI(slot, index, 4), target.ADD(slot, t.slots, slot),
 		target.LDR(word, slot, 0), target.CMP(word, k.word), target.BCondLabel(target.CondEQ, hit),
 	)
-	if k.size != (asm.VReg{}) {
+	switch {
+	case k.record != nil:
+		m.Emit(target.TSTI(k.word, uint64(types.ValueBit)), target.BCondLabel(target.CondEQ, next))
+		m.bnref(word, next)
+		m.Emit(target.TSTI(word, uint64(types.ValueBit)), target.BCondLabel(target.CondEQ, next))
+		m.equalFields(k.record, k.ptr, m.instance(word, k.record, next, k.exit), next)
+		m.b(hit)
+	case k.size != (asm.VReg{}):
 		m.content(word, k, hit, next)
 	}
 	m.Bind(next)
@@ -2497,6 +2530,9 @@ func (m *Machine) keyExits(shape ssa.Shape, v ssa.Value) bool {
 // boxed).
 func (m *Machine) key(shape ssa.Shape, v ssa.Value, exit, nan asm.Label) key {
 	word := m.Reg(v)
+	if record, ok := m.Declared(shape.Index).(*types.StructType); ok && shape.Type != 0 {
+		return m.composite(word, record, exit, nan)
+	}
 	switch shape.Key {
 	case types.KindAny:
 		if m.Type(v).Kind() == types.KindRef {
@@ -2518,6 +2554,72 @@ func (m *Machine) key(shape ssa.Shape, v ssa.Value, exit, nan asm.Label) key {
 	}
 	k := m.scalar(word, shape.Key, nan)
 	return key{word: k, base: k}
+}
+
+// composite derives the key of reference operand word to a struct of type
+// record, as Heap.hash does: a pointer is its word by identity, and a value
+// reference its word hashed by its fields, with a NaN field branching to nan. A
+// word that refers to anything else bridges through exit.
+func (m *Machine) composite(word asm.VReg, record *types.StructType, exit, nan asm.Label) key {
+	m.bnref(word, exit)
+	k := key{word: word, base: m.vreg(), ptr: m.instance(word, record, exit, exit), record: record, exit: exit}
+	done, lo := m.Label(), m.vreg()
+	m.mov(k.base, word)
+	m.Emit(target.TSTI(word, uint64(types.ValueBit)), target.BCondLabel(target.CondEQ, done))
+	k0, k1, sum := m.vreg(), m.vreg(), m.vreg()
+	m.ldi(k0, types.HashMix0)
+	m.ldi(k1, types.HashMix1)
+	m.ldi(sum, types.Hashkey()^uint64(len(record.Fields)))
+	for i, f := range record.Fields {
+		m.Emit(
+			target.EOR(target.X16, m.comparand(k.ptr, i, f.Kind, nan), k1), target.EOR(target.X17, sum, k0),
+			target.MUL(lo, target.X16, target.X17), target.UMULH(sum, target.X16, target.X17), target.EOR(sum, sum, lo),
+		)
+	}
+	m.mov(k.base, sum)
+	m.Bind(done)
+	return k
+}
+
+// instance is the field data of the struct of type record that reference ref
+// names. It branches to miss when ref names no struct, and to other when it
+// names one of another type, which may yet equal record.
+func (m *Machine) instance(ref asm.Reg, record *types.StructType, miss, other asm.Label) asm.VReg {
+	addr := m.heap(ref)
+	m.bnitab(addr, jit.Itab((*types.Struct)(nil)), miss)
+	data := m.data(addr)
+	m.ldr(target.X16, data, jit.OffsetStructTyp)
+	m.bnei(uint64(uintptr(unsafe.Pointer(record))), other)
+	return m.fields(data)
+}
+
+// equalFields branches to miss, with the flags of NE, unless the fields at x
+// and y of two structs of type record are equal, as Heap.Equal compares them.
+func (m *Machine) equalFields(record *types.StructType, x, y asm.VReg, miss asm.Label) {
+	for i, f := range record.Fields {
+		m.bcmp(target.CondNE, m.comparand(x, i, f.Kind, miss), m.comparand(y, i, f.Kind, miss), miss)
+	}
+}
+
+// comparand is the word field i of kind k at base compares and hashes by, as
+// types.Heap folds it. A NaN branches to nan, with the flags of NE.
+func (m *Machine) comparand(base asm.Reg, i int, k types.Kind, nan asm.Label) asm.VReg {
+	at := address{base: base, offset: int16(i * 8)}
+	var v asm.VReg
+	switch k {
+	case types.KindF32:
+		v = m.fvreg(asm.Width32)
+	case types.KindF64:
+		v = m.fvreg(asm.Width64)
+	case types.KindI64:
+		v = m.vreg()
+		m.ldx(v, at)
+		return v
+	default:
+		v = m.ivreg(asm.Width32)
+	}
+	m.ldx(v, at)
+	return m.scalar(v, k, nan)
 }
 
 // literal derives the key of operand v when it is a constant String, in a map

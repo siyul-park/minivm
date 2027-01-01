@@ -2118,16 +2118,15 @@ blk0: ()
 			require.Equal(t, []string{fmt.Sprintf("guard map key %s elem i32", key.Kind()), "map.len", "map.set", "map.delete", "map.get", "map.lookup"}, sequence(out))
 		}
 
-		// A string map is guarded for its length, since an i32 key is no string; a
-		// map of another reference type is not guarded at all, and an any map is
-		// guarded before every operation, since it serves every key kind.
+		// A map of a reference type is guarded for its length, since no i32 key is
+		// one, and an any map before every operation, since it serves every key kind.
 		out, _, err = transform.Translate(transform.Module{}, nil, 1, mapped(types.TypeString(), types.TypeI32()), 0)
 		require.NoError(t, err)
 		require.Equal(t, []string{"guard map key ref elem i32", "map.len", "map.set", "map.delete", "map.get", "map.lookup"}, sequence(out))
 
 		out, _, err = transform.Translate(transform.Module{}, nil, 1, mapped(types.NewArrayType(types.TypeI32()), types.TypeI32()), 0)
 		require.NoError(t, err)
-		require.Equal(t, []string{"map.len", "map.set", "map.delete", "map.get", "map.lookup"}, sequence(out))
+		require.Equal(t, []string{"guard map key ref elem i32", "map.len", "map.set", "map.delete", "map.get", "map.lookup"}, sequence(out))
 
 		out, _, err = transform.Translate(transform.Module{}, nil, 1, mapped(types.TypeAny(), types.TypeI32()), 0)
 		require.NoError(t, err)
@@ -2173,6 +2172,49 @@ blk0: ()
 		require.NoError(t, err)
 		require.NoError(t, ssa.Verify(pass.NewManager(), out))
 		require.Zero(t, guards(out))
+	})
+
+	t.Run("names the struct type of a key and a comparison when it holds at most four scalars", func(t *testing.T) {
+		flat := func(n int, typ types.Type) *types.StructType {
+			return types.NewStructType(slices.Repeat([]types.StructField{types.NewStructField(typ)}, n)...)
+		}
+		record := flat(4, types.TypeI64())
+		for _, tt := range []struct {
+			typ, want *types.StructType
+			table     []types.Type
+		}{
+			{record, record, []types.Type{types.TypeI32(), record}},
+			{flat(4, types.TypeI64()), record, []types.Type{types.TypeI32(), record}},
+			{record, nil, nil},
+			{flat(5, types.TypeI64()), nil, []types.Type{types.TypeI32(), flat(5, types.TypeI64())}},
+			{flat(1, types.TypeString()), nil, []types.Type{types.TypeI32(), flat(1, types.TypeString())}},
+		} {
+			fn := &types.Function{
+				Typ: &types.FunctionType{Params: []types.Type{types.NewMapType(types.TypeAny(), types.TypeI32()), tt.typ}, Returns: []types.Type{types.TypeI32()}},
+				Code: assemble(t, func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TO_VALUE).Emit(instr.MAP_GET)
+					b.Emit(instr.LOCAL_GET, 1).Emit(instr.REF_TO_VALUE).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_EQ)
+					b.Emit(instr.I32_ADD).Emit(instr.RETURN)
+				}),
+			}
+			out, _, err := transform.Translate(transform.Module{Types: tt.table}, nil, 1, fn, 0)
+			require.NoError(t, err)
+			require.NoError(t, ssa.Verify(pass.NewManager(), out))
+
+			key := ssa.Shape{Form: ssa.FormMap, Key: types.KindAny, Elem: types.KindI32}
+			var compared ssa.Shape
+			if tt.want != nil {
+				key.Type, key.Index = uintptr(unsafe.Pointer(tt.want)), 1
+				compared = ssa.Shape{Form: ssa.FormStruct, Type: key.Type, Index: 1}
+			}
+			var got []ssa.Shape
+			for _, op := range out.Block(0).Operations {
+				if op.Op == ssa.OpGuardShape || op.Op == ssa.OpRefCmp {
+					got = append(got, op.Shape)
+				}
+			}
+			require.Equal(t, []ssa.Shape{key, compared}, got)
+		}
 	})
 
 	t.Run("does not guard a map set of an i64 value, which always bridges", func(t *testing.T) {
