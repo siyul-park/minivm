@@ -704,9 +704,23 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 // counted resolves ARRAY_NEW, MAP_NEW, and ARRAY_APPEND, which take as many
 // operands as the count on top of st says: each leaves its container. A count
 // known only at run time ends the dataflow of the path, and so does what always
-// traps: a negative count, or a type that is not of the container. The elements are checked when it runs.
+// traps: a negative count, or a type that is not of the container, which traps
+// before it takes an operand. The elements are checked when it runs.
 func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, error) {
 	op := inst.Opcode()
+	var typ types.Type
+	ok := true
+	switch op {
+	case instr.ARRAY_NEW:
+		typ = c.prog.Types[inst.Operand(0)]
+		_, ok = typ.(*types.ArrayType)
+	case instr.MAP_NEW:
+		typ = c.prog.Types[inst.Operand(0)]
+		_, ok = typ.(*types.MapType)
+	}
+	if !ok {
+		return true, nil
+	}
 	if st.len() == 0 {
 		return false, c.fail(ip, op, ErrStackUnderflow)
 	}
@@ -733,19 +747,6 @@ func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, erro
 			return false, c.fail(ip, op, ErrTypeMismatch)
 		}
 		return false, nil
-	}
-	typ := c.prog.Types[inst.Operand(0)]
-	switch typ.(type) {
-	case *types.ArrayType:
-		if op != instr.ARRAY_NEW {
-			return true, nil
-		}
-	case *types.MapType:
-		if op != instr.MAP_NEW {
-			return true, nil
-		}
-	default:
-		return true, nil
 	}
 	st.push(slot{kind: types.KindRef, typ: typ})
 	return false, nil

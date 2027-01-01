@@ -627,6 +627,18 @@ func TestVerify(t *testing.T) {
 			}),
 		},
 		{
+			name: "valid/array.new of another type traps before it takes its operands",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType())))
+			}),
+		},
+		{
+			name: "valid/map.new of another type traps before it takes its operands",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType())))
+			}),
+		},
+		{
 			name: "counts/closure.new leaves a closure of its function's type",
 			prog: assemble(func(b *program.Builder) {
 				b.Globals(types.TypeI32())
