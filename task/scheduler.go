@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/siyul-park/minivm/interp"
@@ -33,13 +32,15 @@ type sched struct {
 	root   *scope
 	cur    *task
 	// inbox receives the completions of Blocking functions: outstanding counts
-	// those not yet received and wg those still running.
+	// those not yet received.
 	inbox       chan completion
 	outstanding int
-	wg          sync.WaitGroup
 	// fault stops the loop: the context's error or a failure of the scheduler's
 	// own allocation.
 	fault error
+	// failed are the errors that hold an interp.ReleaseError. They stop the loop
+	// too, and no task sees them: guest code cannot handle what a release runs.
+	failed []error
 	// alarm is the timer idle waits on, reset for each wait.
 	alarm *time.Timer
 	// pool, limit, workers, spare, and queue are the owner's worker isolates:
@@ -93,7 +94,8 @@ var ErrWorkers = errors.New("task: pool smaller than workers")
 // first error, else the values the root task returns, or its exception. The
 // top-level code is the root task, so it can spawn and await. Canceling the
 // context of Run aborts the guest without running its finally bodies and
-// returns ctx.Err().
+// returns ctx.Err(). An interp.ReleaseError, a worker's included, ends the Run
+// as well and is returned beside any other error.
 func New(opts ...Option) interp.Scheduler {
 	x := &scheduler{}
 	for _, opt := range opts {
@@ -132,29 +134,34 @@ func (x *scheduler) Run(ctx context.Context, vm *interp.Interpreter, root types.
 func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
 	base, halt := context.WithCancel(s.base)
 	s.base = base
-	defer func() {
-		halt()
-		if s.alarm != nil {
-			s.alarm.Stop()
-		}
-		s.wg.Wait()
-	}()
+	defer s.reap(halt)
 	t := &task{cont: root, scope: s.root}
 	s.root.add(t)
 	s.ctx = context.WithValue(s.base, key{}, s)
 	s.ready = append(s.ready, wake{task: t})
 	s.loop()
+	s.reap(halt)
 	return s.result()
+}
+
+// reap ends what the Run started with halt, waits for it, and takes the release
+// failures of the workers that had not landed. Reaping again does nothing.
+func (s *sched) reap(halt context.CancelFunc) {
+	halt()
+	if s.alarm != nil {
+		s.alarm.Stop()
+	}
+	for ; s.outstanding > 0; s.outstanding-- {
+		if c := <-s.inbox; c.vm != nil {
+			s.take(c.vm, errors.Join(c.err, c.vm.Reset()))
+		}
+	}
 }
 
 // loop runs ready tasks, wakes due sleepers, and waits for the next timer until
 // the root scope is empty or the Run faults.
 func (s *sched) loop() {
 	for s.fault == nil && s.root.tasks.Len() > 0 {
-		if err := s.ctx.Err(); err != nil {
-			s.fault = err
-			break
-		}
 		select {
 		case <-s.quit:
 			s.quit = nil
@@ -163,6 +170,13 @@ func (s *sched) loop() {
 		}
 		s.fire()
 		s.drain()
+		if err := s.ctx.Err(); err != nil {
+			s.fault = err
+			break
+		}
+		if len(s.failed) > 0 {
+			break
+		}
 		switch {
 		case len(s.ready) > 0:
 			w := s.ready[0]
@@ -323,33 +337,43 @@ func (s *sched) finish(t *task, values []types.Boxed) {
 }
 
 // fail ends t with err. The first error that is not a cancellation fails the
-// scope and cancels the rest of it. Once the context is done it ends the Run,
-// with err too unless that is a cancellation.
+// scope and cancels the rest of it. A release failure ends the Run instead.
 func (s *sched) fail(t *task, err error) {
-	if done := s.ctx.Err(); done != nil {
-		switch {
-		case errors.Is(err, done):
-			s.fault = err
-		case errorCode(err) == Cancelled:
-			s.fault = done
-		default:
-			s.fault = errors.Join(done, err)
-		}
+	if s.take(s.vm, err) {
 		return
 	}
-	if errorCode(err) != Cancelled {
-		if sc := t.scope; sc.err == nil {
-			sc.err = err
-			sc.cancel(s)
-		}
+	if s.ctx.Err() != nil {
+		s.fault = s.ctx.Err()
+		return
+	}
+	sc := t.scope
+	if interp.ErrorCode(err) != Cancelled && sc.err == nil {
+		sc.err = err
+		sc.cancel(s)
 	}
 	if f := t.fut; f != nil {
 		f.done, f.err = true, err
 		f.settle(s)
 	} else {
-		t.scope.exc = err
+		sc.exc = err
 	}
 	s.exit(t)
+}
+
+// take reports whether err holds release failures of vm, and keeps them, with
+// the rest of err unless that only tells that the task was cancelled or the Run
+// ended.
+func (s *sched) take(vm *interp.Interpreter, err error) bool {
+	failed, rest := split(vm, err)
+	if len(failed) == 0 {
+		return false
+	}
+	if s.ctx.Err() == nil {
+		rest = slices.DeleteFunc(rest, func(err error) bool { return interp.ErrorCode(err) == Cancelled })
+		failed = append(rest, failed...)
+	}
+	s.failed = append(s.failed, failed...)
+	return true
 }
 
 // cancel marks t cancelled and, when it waits, wakes it with Cancelled.
@@ -450,7 +474,7 @@ func (s *sched) refuse(t *task, args []types.Boxed, err error) (wake, bool) {
 // raise returns the wake that throws err at t's suspension, or false after
 // faulting when the exception cannot be allocated.
 func (s *sched) raise(t *task, err error) (wake, bool) {
-	addr, allocErr := s.vm.Alloc(types.WrapError(errorCode(err), err))
+	addr, allocErr := s.vm.Alloc(types.WrapError(interp.ErrorCode(err), err))
 	if allocErr != nil {
 		s.fault = allocErr
 		return wake{}, false
@@ -467,10 +491,12 @@ func (s *sched) i64(value types.Boxed) int64 {
 }
 
 // result is the values the root task returned, which the caller owns, or the
-// error that ended the loop: a fault, the root scope's first error, or the
-// root's exception.
+// error that ended the loop: release failures beside a fault, a fault, the root
+// scope's first error, or the root's exception.
 func (s *sched) result() ([]types.Boxed, error) {
 	switch {
+	case len(s.failed) > 0:
+		return nil, errors.Join(s.fault, errors.Join(s.failed...))
 	case s.fault != nil:
 		return nil, s.fault
 	case s.root.err != nil:
@@ -479,6 +505,23 @@ func (s *sched) result() ([]types.Boxed, error) {
 		return s.root.result, nil
 	}
 	return nil, s.root.exc
+}
+
+// split returns the release failures of vm that err joins, and its other parts.
+func split(vm *interp.Interpreter, err error) (failed, rest []error) {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if r, ok := e.(*interp.ReleaseError); ok && r.Of(vm) {
+			return []error{r}, nil
+		}
+		if joined, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, each := range joined.Unwrap() {
+				f, r := split(vm, each)
+				failed, rest = append(failed, f...), append(rest, r...)
+			}
+			return failed, rest
+		}
+	}
+	return nil, []error{err}
 }
 
 // of returns the scheduler of the Run that i executes, or nil outside one.

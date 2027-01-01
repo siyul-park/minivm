@@ -160,6 +160,65 @@ func TestHooks(t *testing.T) {
 		}
 	})
 
+	t.Run("reject sees a host value once while it has its slot", func(t *testing.T) {
+		rejected := 0
+		h := types.NewHeap(4, 4, types.Hooks{Reject: func(types.Value, any) { rejected++ }})
+		load := func() int {
+			h.Add(types.Null)
+			h.Recount(nil)
+			return h.Add(&tracer{refs: func() []types.Ref { panic("refs") }})
+		}
+		cycle := func() {
+			for range 2 {
+				array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
+				array.Append(types.BoxRef(h.Add(array)))
+			}
+			h.Dec(h.Add(types.I32(1)))
+		}
+		var got []int
+		addr := load()
+		for _, do := range []func(){
+			cycle,
+			cycle,
+			func() { h.Dec(addr) },
+			func() { h.Dec(h.Add(&tracer{refs: func() []types.Ref { panic("refs") }})) },
+			func() { h.Reset(); load(); cycle() },
+		} {
+			do()
+			got = append(got, rejected)
+		}
+
+		require.Equal(t, []int{1, 1, 1, 2, 3}, got)
+	})
+
+	t.Run("reject sees a value once though it takes a slot whose old value is disposed of", func(t *testing.T) {
+		var h *types.Heap
+		bad := &tracer{refs: func() []types.Ref { panic("refs") }}
+		rejected, slot := 0, 0
+		collect := func() {
+			for range 8 {
+				array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
+				array.Append(types.BoxRef(h.Add(array)))
+			}
+		}
+		h = types.NewHeap(8, 8, types.Hooks{
+			Reject:   func(types.Value, any) { rejected++ },
+			Finalize: func(int, types.Value) { collect() },
+		})
+		h.Add(types.Null)
+		h.Recount(nil)
+		child := h.Add(types.NewFunction(&types.FunctionType{}, nil, nil))
+		old := &tracer{refs: func() []types.Ref { return []types.Ref{types.Ref(child)} }}
+		slot = h.Add(old)
+		h.Set(slot, bad)
+
+		h.Dispose(slot, old)
+		during := rejected
+		h.Dec(slot)
+
+		require.Equal(t, []int{1, 1}, []int{during, rejected})
+	})
+
 	t.Run("a collection traces the refs it counted though a later Refs fails", func(t *testing.T) {
 		rejected, calls := 0, 0
 		h := types.NewHeap(4, 4, types.Hooks{Reject: func(types.Value, any) { rejected++ }})

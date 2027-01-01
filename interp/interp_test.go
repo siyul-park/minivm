@@ -98,8 +98,12 @@ type traceOnly struct{ n int }
 // blob is an opaque host value that is not comparable.
 type blob []byte
 
-// blobRefs is a host value that is not comparable and whose Refs panics.
-type blobRefs []byte
+// blobRefs is a host value that is not comparable and whose Refs panics with
+// failure.
+type blobRefs struct {
+	blob
+	failure error
+}
 
 // panicRefs is a host value whose Refs panics with failure, if set.
 type panicRefs struct {
@@ -4392,13 +4396,7 @@ func (reentrantScheduler) Run(ctx context.Context, vm *interp.Interpreter, root 
 	return nil, vm.Run(ctx)
 }
 
-func (blobRefs) Kind() types.Kind { return types.KindRef }
-
-func (blobRefs) Type() types.Type { return types.TypeAny() }
-
-func (blobRefs) String() string { return "blobRefs" }
-
-func (blobRefs) Refs([]types.Ref) []types.Ref { panic("refs") }
+func (v blobRefs) Refs([]types.Ref) []types.Ref { panic(v.failure) }
 
 func (v *panicRefs) Refs([]types.Ref) []types.Ref {
 	if v.failure != nil {
@@ -23171,6 +23169,15 @@ func TestInterpreter_Invoke(t *testing.T) {
 
 		require.EqualError(t, vm.Release(addr), "close of *interp_test.panicCloser: close")
 		require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
+
+		// So does a Run that is refused.
+		addr, err = vm.Alloc(&panicCloser{})
+		require.NoError(t, err)
+		vm.Heap().Release(types.BoxRef(addr))
+		err = vm.Run(context.Background())
+		require.ErrorIs(t, err, interp.ErrInterpreterBusy)
+		require.ErrorContains(t, err, "close of *interp_test.panicCloser: close")
+		require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
 	})
 
 	t.Run("reports the bad Refs of each value a release frees", func(t *testing.T) {
@@ -23193,22 +23200,35 @@ func TestInterpreter_Invoke(t *testing.T) {
 	})
 
 	t.Run("reports the bad Refs of each of two values that fail alike", func(t *testing.T) {
-		vm := interp.MustNew(program.New(nil))
-		defer vm.Close()
-		parent := &trackedValue{}
 		failures := []error{errors.New("refs"), errors.New("refs")}
-		for _, failure := range failures {
-			addr, err := vm.Alloc(&panicRefs{failure: failure})
+		for _, bad := range []func(error) types.Value{
+			func(failure error) types.Value { return &panicRefs{failure: failure} },
+			func(failure error) types.Value { return blobRefs{failure: failure} },
+		} {
+			vm := interp.MustNew(program.New(nil, program.WithGlobals(types.TypeI32())))
+			defer vm.Close()
+			check := func(err error) {
+				for _, failure := range failures {
+					require.ErrorIs(t, err, failure)
+				}
+			}
+			parent := &trackedValue{}
+			for _, failure := range failures {
+				addr, err := vm.Alloc(bad(failure))
+				require.NoError(t, err)
+				parent.refs = append(parent.refs, types.Ref(addr))
+			}
+			addr, err := vm.Alloc(parent)
 			require.NoError(t, err)
-			parent.refs = append(parent.refs, types.Ref(addr))
-		}
-		addr, err := vm.Alloc(parent)
-		require.NoError(t, err)
+			check(vm.Release(addr))
 
-		err = vm.Release(addr)
-
-		for _, failure := range failures {
-			require.ErrorIs(t, err, failure)
+			// The second value takes the slot of the first.
+			for _, failure := range failures {
+				addr, err := vm.Alloc(bad(failure))
+				require.NoError(t, err)
+				vm.Heap().Release(types.BoxRef(addr))
+			}
+			check(vm.SetGlobal(0, types.BoxI32(0)))
 		}
 	})
 
@@ -23219,7 +23239,7 @@ func TestInterpreter_Invoke(t *testing.T) {
 			want  string
 		}{
 			{&panicRefs{}, "refs of *interp_test.panicRefs: refs"},
-			{blobRefs{1}, "refs of interp_test.blobRefs: refs"},
+			{blobRefs{failure: errors.New("refs")}, "refs of interp_test.blobRefs: refs"},
 		} {
 			vm := interp.MustNew(program.New(nil, program.WithTypes(typ), program.WithGlobals(types.TypeI32())), interp.WithHeapLimit(16))
 			defer vm.Close()
@@ -27116,6 +27136,66 @@ func TestInterpreter_Flush(t *testing.T) {
 }
 
 func TestInterpreter_Reset(t *testing.T) {
+	t.Run("restores an interpreter whose host function ended its goroutine", func(t *testing.T) {
+		for tier, opts := range tierOptions {
+			// Native code calls a callee whose code is still pending through the
+			// interpreter, so the first runs end at another depth than warm ones.
+			for n := range 10 {
+				warm, nested := n/2, n%2 == 1
+				t.Run(fmt.Sprintf("%s after %d runs nested=%v", tier, warm, nested), func(t *testing.T) {
+					exits := false
+					var inner types.Boxed
+					host := interp.NewHostFunction(&types.FunctionType{}, func(vm *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+						if exits && (!nested || vm.FP() > 3) {
+							runtime.Goexit()
+						}
+						if exits {
+							_, _, err := vm.Invoke(context.Background(), inner, nil, nil)
+							return 0, nil, err
+						}
+						return 0, nil, nil
+					})
+					call := func(fn uint64) *types.Function {
+						return types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.CONST_GET, fn).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
+					}
+					prog := program.New(nil, program.WithConstants(host, call(0), call(1)), program.WithGlobals(types.TypeI32()))
+					vm := interp.MustNew(prog, opts...)
+					defer vm.Close()
+					run := func() error {
+						outer, err := vm.Const(2)
+						require.NoError(t, err)
+						inner, err = vm.Const(1)
+						require.NoError(t, err)
+						_, _, err = vm.Invoke(context.Background(), outer, nil, nil)
+						return err
+					}
+					base := objectsOf(vm)
+					for range 4 {
+						for range warm {
+							require.NoError(t, run())
+						}
+						exits = true
+						ended := make(chan struct{})
+						go func() {
+							defer close(ended)
+							_ = run()
+						}()
+						<-ended
+						exits = false
+						require.NoError(t, vm.Reset())
+						require.Equal(t, base, objectsOf(vm))
+					}
+
+					// A failure is pending no longer than the next call.
+					addr, err := vm.Alloc(&panicCloser{})
+					require.NoError(t, err)
+					require.EqualError(t, vm.Release(addr), "close of *interp_test.panicCloser: close")
+					require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
+				})
+			}
+		}
+	})
+
 	t.Run("reloads a shared scalar array literal at its address with its initial elements", func(t *testing.T) {
 		literal := &types.ArrayLiteral{Typ: types.TypeI64Array(), Elems: []types.Value{types.I64(1 << 62)}}
 		i := interp.MustNew(program.New(nil, program.WithConstants(literal, literal)))

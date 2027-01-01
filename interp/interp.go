@@ -47,8 +47,6 @@ type Interpreter struct {
 	// panicked or Refs the heap rejected, since settle last took them. They end
 	// the run as a cancellation does.
 	failed []error
-	// rejected are the values whose Refs failed holds a failure of.
-	rejected map[any]struct{}
 	// driven is set while the Scheduler of a Run resumes its tasks, whose calls
 	// leave failed to that Run.
 	driven   bool
@@ -358,7 +356,7 @@ func (i *Interpreter) Run(ctx context.Context) error {
 	}
 	switch {
 	case i.spent && !i.driven:
-		return ErrInterpreterBusy
+		return i.settle(ErrInterpreterBusy)
 	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.functions[0].Code) == 0:
 		return i.settle(i.run(ctx))
 	}
@@ -852,6 +850,14 @@ func (i *Interpreter) Flush() {
 // Reset restores the initial interpreter state. Its error is the panic of each
 // Close it ran, and the state is restored all the same.
 func (i *Interpreter) Reset() error {
+	if i.ctx != nil {
+		// A host function ended its goroutine in the middle of the run.
+		i.end()
+		i.floor, i.suspended = 0, nil
+		if i.jit != nil {
+			i.jit.depth, i.jit.spans, i.jit.kept = 0, i.jit.spans[:0], i.jit.kept[:0]
+		}
+	}
 	i.heap.Reset()
 	if i.registers != nil {
 		i.registers.lent, i.registers.base = i.registers.lent[:0], 0
@@ -1324,18 +1330,23 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 		if caught {
 			continue
 		}
-		i.ctx = nil
-		i.done = nil
-		i.hosts = 0
-		if i.jit != nil {
-			// A panic out of native code skips the return that releases
-			// the tcache; dispatch recovered it, so return it here.
-			if i.jit.tcache.dirty {
-				i.jit.tcache.flush(i)
-			}
-			i.jit.quiesce()
-		}
+		i.end()
 		return err
+	}
+}
+
+// end ends the run the interpreter is in.
+func (i *Interpreter) end() {
+	i.ctx = nil
+	i.done = nil
+	i.hosts = 0
+	if i.jit != nil {
+		// A panic out of native code skips the return that releases
+		// the tcache; dispatch recovered it, so return it here.
+		if i.jit.tcache.dirty {
+			i.jit.tcache.flush(i)
+		}
+		i.jit.quiesce()
 	}
 }
 
@@ -2738,7 +2749,7 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 		i.closing++
 		defer func() {
 			if failure := cause(recover()); failure != nil {
-				i.failed = append(i.failed, fmt.Errorf("close of %T: %w", v, failure))
+				i.failed = append(i.failed, &ReleaseError{vm: i, Op: "close", Type: fmt.Sprintf("%T", v), Err: failure})
 			}
 			i.hosts--
 			i.closing--
@@ -2748,26 +2759,13 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 	}
 }
 
-// reject records that the heap rejected what v's Refs reports, once for v while
-// its failure is pending: collections read a live value again and again. A value
-// that is not comparable goes by the text of its failure.
+// reject records that the heap rejected what v's Refs reports.
 func (i *Interpreter) reject(v types.Value, failure any) {
 	err := cause(failure)
 	if err == nil {
 		err = ErrSegmentationFault
 	}
-	err = fmt.Errorf("refs of %T: %w", v, err)
-	key := any(v)
-	if !reflect.ValueOf(v).Comparable() {
-		key = err.Error()
-	}
-	if _, ok := i.rejected[key]; !ok {
-		if i.rejected == nil {
-			i.rejected = map[any]struct{}{}
-		}
-		i.rejected[key] = struct{}{}
-		i.failed = append(i.failed, err)
-	}
+	i.failed = append(i.failed, &ReleaseError{vm: i, Op: "refs", Type: fmt.Sprintf("%T", v), Err: err})
 	i.hosted()
 }
 
@@ -2810,7 +2808,6 @@ func (i *Interpreter) settle(err error) error {
 	}
 	if i.ctx == nil && !i.driven && i.closing == 0 {
 		i.failed = nil
-		clear(i.rejected)
 	}
 	return err
 }
