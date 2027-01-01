@@ -21,6 +21,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"weak"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/prof"
@@ -2749,7 +2750,7 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 		i.closing++
 		defer func() {
 			if failure := cause(recover()); failure != nil {
-				i.failed = append(i.failed, &ReleaseError{vm: i, Op: "close", Type: fmt.Sprintf("%T", v), Err: failure})
+				i.failed = append(i.failed, &ReleaseError{vm: weak.Make(i), Op: "close", Type: fmt.Sprintf("%T", v), Err: failure})
 			}
 			i.hosts--
 			i.closing--
@@ -2765,7 +2766,7 @@ func (i *Interpreter) reject(v types.Value, failure any) {
 	if err == nil {
 		err = ErrSegmentationFault
 	}
-	i.failed = append(i.failed, &ReleaseError{vm: i, Op: "refs", Type: fmt.Sprintf("%T", v), Err: err})
+	i.failed = append(i.failed, &ReleaseError{vm: weak.Make(i), Op: "refs", Type: fmt.Sprintf("%T", v), Err: err})
 	i.hosted()
 }
 

@@ -3,9 +3,12 @@ package interp_test
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
+	"weak"
 
 	interp "github.com/siyul-park/minivm/interp"
+	"github.com/siyul-park/minivm/program"
 	"github.com/siyul-park/minivm/types"
 	"github.com/stretchr/testify/require"
 )
@@ -45,6 +48,39 @@ func TestErrorCode(t *testing.T) {
 	}
 }
 
+func TestReleaseError_Of(t *testing.T) {
+	failed := func(vm *interp.Interpreter) *interp.ReleaseError {
+		addr, err := vm.Alloc(&panicCloser{})
+		require.NoError(t, err)
+		var failure *interp.ReleaseError
+		require.ErrorAs(t, vm.Release(addr), &failure)
+		return failure
+	}
+
+	t.Run("tells the interpreter that released the value from another", func(t *testing.T) {
+		vm, other := interp.MustNew(program.New(nil)), interp.MustNew(program.New(nil))
+		defer vm.Close()
+		defer other.Close()
+
+		err := failed(vm)
+
+		require.Equal(t, []bool{true, false}, []bool{err.Of(vm), err.Of(other)})
+	})
+
+	t.Run("does not keep a closed interpreter alive", func(t *testing.T) {
+		vm := interp.MustNew(program.New(nil))
+		held := weak.Make(vm)
+		err := failed(vm)
+		require.NoError(t, vm.Close())
+		vm = nil
+
+		runtime.GC()
+
+		require.Nil(t, held.Value())
+		require.False(t, err.Of(vm))
+	})
+}
+
 func TestRuntimeError_Error(t *testing.T) {
 	tests := []struct {
 		name string
@@ -75,4 +111,14 @@ func TestRuntimeError_Unwrap(t *testing.T) {
 
 	err := &interp.RuntimeError{Err: interp.ErrTypeMismatch}
 	require.ErrorIs(t, err, interp.ErrTypeMismatch)
+}
+
+func TestReleaseError_Error(t *testing.T) {
+	err := &interp.ReleaseError{Op: "close", Type: "*os.File", Err: errors.New("busy")}
+	require.EqualError(t, err, "close of *os.File: busy")
+}
+
+func TestReleaseError_Unwrap(t *testing.T) {
+	cause := errors.New("busy")
+	require.ErrorIs(t, &interp.ReleaseError{Op: "close", Type: "*os.File", Err: cause}, cause)
 }

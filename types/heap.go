@@ -698,14 +698,23 @@ func (h *Heap) finalize(addr int, v Value) {
 // heap's reused scratch buffer, or nil if v is not Traceable. The result is
 // only valid until the next call.
 func (h *Heap) refs(addr int, v Value) []Ref {
-	t, ok := v.(Traceable)
-	if !ok {
+	// Each release comes here: naming the containers spares them the lookup of
+	// an interface.
+	switch v := v.(type) {
+	case *Struct:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Array:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Map:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Closure:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Error:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case Traceable:
+		h.refbuf = h.foreign(addr, v, h.refbuf[:0])
+	default:
 		return nil
-	}
-	if builtin(v) {
-		h.refbuf = t.Refs(h.refbuf[:0])
-	} else {
-		h.refbuf = h.foreign(addr, t, h.refbuf[:0])
 	}
 	return h.refbuf
 }

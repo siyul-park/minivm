@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"weak"
 
 	"github.com/siyul-park/minivm/types"
 )
@@ -22,7 +23,8 @@ type ReleaseError struct {
 	// Op is "close" or "refs", and Type the Go type of the value.
 	Op, Type string
 	Err      error
-	vm       *Interpreter
+	// vm does not keep the interpreter alive for as long as the error is.
+	vm weak.Pointer[Interpreter]
 }
 
 // escape carries a throw that found no handler, or a suspend that found no
@@ -135,7 +137,7 @@ func ErrorCode(err error) types.ErrorCode {
 // Of reports whether i released the value. A failure of another interpreter,
 // which a host function may run and return the error of, is a host error to i.
 func (e *ReleaseError) Of(i *Interpreter) bool {
-	return e.vm == i
+	return e.vm == weak.Make(i)
 }
 func (e *RuntimeError) Error() string {
 	if e == nil {
