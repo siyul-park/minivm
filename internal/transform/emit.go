@@ -43,9 +43,18 @@ type emitter struct {
 	settled  map[ssa.Value]bool
 	spare    map[ssa.Value]bool
 	produced map[ssa.Value]bool
-	used     map[ssa.Value]int
-	refs     map[ssa.Value]types.Type
-	kept     map[ssa.Value]bool
+	// last is, for a value its own block alone reads, the index of the last
+	// operation that does, the terminator's being the operation count.
+	last map[ssa.Value]int
+	refs map[ssa.Value]types.Type
+	kept map[ssa.Value]bool
+	// trees is, by block, the tree result of each of its first operations.
+	trees [][]int
+	// empty lists, by block, the operations a walk of it last found the operand
+	// stack empty at, but for the walker of a walk's body.
+	empty [][]int
+	// index is the position in its block of the operation that defines a value.
+	index map[ssa.Value]int
 
 	locals []types.Type
 	code   []instr.Instruction
@@ -100,44 +109,170 @@ func emit(m *pass.Manager, function *ssa.Function, constants *pool, module bool,
 	}
 	e.layout(m)
 	e.liveness()
-	for range len(e.uses) + 1 {
-		e.params()
-		e.provision()
-		walked := e.walk()
-		if e.failed {
-			return emission{}, false
-		}
-		if walked {
-			if !e.assign() || !e.walk() || e.failed {
-				return emission{}, false
-			}
-			code, positions, ok := e.link()
-			return emission{code, e.locals, positions}, ok
-		}
-		if e.spare[e.needed] {
-			delete(e.spare, e.needed)
-			e.homed[e.needed] = true
-			continue
-		}
-		if _, ok := e.source[e.needed]; ok {
-			if e.remat[e.needed] {
-				return emission{}, false
-			}
-			e.remat[e.needed] = true
-			continue
-		}
-		if e.needed == ssa.NoValue || e.homed[e.needed] || e.walkers[e.needed] {
-			return emission{}, false
-		}
-		e.homed[e.needed] = true
+	if !e.search() || !e.assign() || !e.walk() {
+		return emission{}, false
 	}
-	return emission{}, false
+	code, positions, ok := e.link()
+	return emission{code, e.locals, positions}, ok
+}
+
+// search finds the values that need a local: it walks the blocks in emission
+// order and, where one needs a value the operand stack does not hold, homes it
+// and walks again what the home may change: the blocks that mention the value,
+// their successors, which take what they leave on the stack, and the branches
+// that stop keeping it. The block that defines it is walked from the last point
+// before the definition at which the operand stack was empty, or held only the
+// walker of the loop: nothing there waits for a later operation, so the code
+// before it is the same either way.
+func (e *emitter) search() bool {
+	clear(e.trees)
+	e.home = make(map[ssa.Value]int, len(e.homed))
+	for id := range e.function.Len() {
+		params := e.function.Block(id).Params
+		if e.loops[id] || slices.ContainsFunc(params, func(p ssa.Value) bool { return e.homed[p] }) {
+			for _, p := range params {
+				e.homed[p] = true
+			}
+		}
+	}
+	for v := range e.homed {
+		e.home[v] = 0
+	}
+
+	mentions, n := e.mentions(), len(e.order)
+	position, from, dirty := make([]int, n), make([]int, n), make([]bool, n)
+	for at, id := range e.order {
+		position[id], dirty[at] = at, true
+		e.pair(id)
+	}
+	next := 0
+	touch := func(id int) {
+		from[id], dirty[position[id]] = 0, true
+		next = min(next, position[id])
+	}
+	for next < n {
+		id := e.order[next]
+		if !dirty[next] {
+			next++
+			continue
+		}
+		e.needed = ssa.NoValue
+		if e.block(id, from[id]) {
+			dirty[next] = false
+			continue
+		}
+		v := e.needed
+		if e.failed || !e.reread(v) {
+			return false
+		}
+		changed := []ssa.Value{v}
+		if params := e.function.Block(e.defined[v]).Params; slices.Contains(params, v) {
+			changed = params
+		}
+		touch(id)
+		for _, v := range changed {
+			if !e.remat[v] {
+				e.homed[v], e.home[v] = true, 0
+			}
+			for _, block := range mentions[v] {
+				known := 0
+				if e.defined[v] == block {
+					known = e.index[v]
+				}
+				e.trees[block] = e.trees[block][:min(len(e.trees[block]), known)]
+				for _, near := range append(slices.Clone(e.function.Pred(block)), block) {
+					if e.pair(near) {
+						e.trees[near] = nil
+					} else if near != block {
+						continue
+					}
+					touch(near)
+					for _, edge := range e.terms[near].Edges {
+						touch(edge.Block)
+					}
+				}
+			}
+		}
+		if at, ok := e.index[v]; ok && e.defined[v] == id {
+			if i, _ := slices.BinarySearch(e.empty[id], at+1); i > 0 {
+				from[id] = e.empty[id][i-1]
+			}
+		}
+	}
+	return true
+}
+
+// reread decides how v, which a walk needed and did not find on the stack,
+// is read from now on: emitted again at each use when it is a source, else from
+// a local. It reports false when that is decided already, or v is a walker,
+// which the stack alone holds.
+func (e *emitter) reread(v ssa.Value) bool {
+	if e.spare[v] {
+		delete(e.spare, v)
+		e.homed[v] = true
+		return true
+	}
+	if _, ok := e.source[v]; ok {
+		again := e.remat[v]
+		e.remat[v] = true
+		return !again
+	}
+	if v == ssa.NoValue || e.homed[v] || e.walkers[v] {
+		return false
+	}
+	e.homed[v] = true
+	return true
+}
+
+// mentions returns, for each value, the blocks that define or read it, and
+// records in index the operation that defines it in its block.
+func (e *emitter) mentions() map[ssa.Value][]int {
+	mentions := map[ssa.Value][]int{}
+	e.index = map[ssa.Value]int{}
+	for id, ops := range e.ops {
+		mention := func(values []ssa.Value) {
+			for _, v := range values {
+				if at := mentions[v]; len(at) == 0 || at[len(at)-1] != id {
+					mentions[v] = append(at, id)
+				}
+			}
+		}
+		mention(e.function.Block(id).Params)
+		for at, operation := range ops {
+			mention(operation.Args)
+			mention(operation.Results)
+			for _, v := range operation.Results {
+				e.index[v] = at
+			}
+		}
+		mention(e.terms[id].Args)
+		for _, edge := range e.terms[id].Edges {
+			mention(edge.Args)
+		}
+	}
+	return mentions
+}
+
+// pair decides whether the branch that ends block id keeps its tested value
+// (see keeps), and reports whether that changed.
+func (e *emitter) pair(id int) bool {
+	// Layout decided by keeps before homing grew, so a paired branch can have
+	// stopped keeping its value; one whose hit block layout placed elsewhere (the
+	// lowest unplaced block led there first) stays a branch.
+	term := e.terms[id]
+	kept := e.keeps(id) && e.after[id] == term.Edges[0].Block
+	if len(term.Args) != 1 || term.Term != ssa.TermBrIf || kept == e.kept[term.Args[0]] {
+		return false
+	}
+	e.kept[term.Args[0]] = kept
+	return true
 }
 
 func (e *emitter) collect() bool {
 	e.subst, e.uses, e.defined, e.homed = map[ssa.Value]ssa.Value{}, map[ssa.Value]int{}, map[ssa.Value]int{}, map[ssa.Value]bool{}
 	e.source, e.remat = map[ssa.Value]ssa.Operation{}, map[ssa.Value]bool{}
-	e.spare, e.produced = map[ssa.Value]bool{}, map[ssa.Value]bool{}
+	e.spare, e.produced, e.last = map[ssa.Value]bool{}, map[ssa.Value]bool{}, map[ssa.Value]int{}
+	e.kept, e.trees, e.empty = map[ssa.Value]bool{}, make([][]int, e.function.Len()), make([][]int, e.function.Len())
 	e.ops, e.terms = make([][]ssa.Operation, e.function.Len()), make([]ssa.Terminator, e.function.Len())
 
 	for id := range e.function.Len() {
@@ -174,13 +309,13 @@ func (e *emitter) collect() bool {
 	}
 
 	for id := range e.function.Len() {
-		for _, operation := range e.ops[id] {
-			e.count(id, operation.Args)
+		for at, operation := range e.ops[id] {
+			e.count(id, at, operation.Args)
 		}
 		term := e.terms[id]
-		e.count(id, term.Args)
+		e.count(id, len(e.ops[id]), term.Args)
 		for _, edge := range term.Edges {
-			e.count(id, edge.Args)
+			e.count(id, len(e.ops[id]), edge.Args)
 		}
 	}
 	for _, step := range e.steps {
@@ -464,9 +599,10 @@ func (e *emitter) accept(id int, operation ssa.Operation) bool {
 	return true
 }
 
-func (e *emitter) count(id int, values []ssa.Value) {
+func (e *emitter) count(id, at int, values []ssa.Value) {
 	for _, v := range values {
 		e.uses[v]++
+		e.last[v] = at
 		if e.defined[v] == id || slices.Equal(e.function.Pred(id), []int{e.defined[v]}) && slices.Contains(e.carries[e.defined[v]], v) {
 			continue
 		}
@@ -626,35 +762,6 @@ func (e *emitter) beneath(id int) []ssa.Value {
 	return out
 }
 
-func (e *emitter) params() {
-	for id := range e.function.Len() {
-		params := e.function.Block(id).Params
-		homed := e.loops[id]
-		for _, p := range params {
-			homed = homed || e.homed[p]
-		}
-		if !homed {
-			continue
-		}
-		for _, p := range params {
-			e.homed[p] = true
-		}
-	}
-}
-
-// provision gives every homed value a placeholder local: whether a walk
-// finds a value out of stack order does not depend on which local it has, so
-// the retries that discover the homed set skip the costly assignment. The
-// placeholders say nothing about which values share a local, so a walk before
-// assign skips only moves that cannot change.
-func (e *emitter) provision() {
-	e.placed = false
-	e.home = make(map[ssa.Value]int, len(e.homed))
-	for v := range e.homed {
-		e.home[v] = 0
-	}
-}
-
 func (e *emitter) assign() bool {
 	e.home, e.locals = map[ssa.Value]int{}, nil
 	values := make([]ssa.Value, 0, len(e.homed))
@@ -665,7 +772,6 @@ func (e *emitter) assign() bool {
 
 	conflicts, hints := e.conflicts(), e.hints()
 	slots := e.free()
-	holders := map[int][]ssa.Value{}
 	for _, v := range values {
 		t := basic(e.function.Type(v).Kind())
 		if t == nil {
@@ -675,7 +781,15 @@ func (e *emitter) assign() bool {
 			t = ref
 		}
 		fits := func(s int) bool {
-			return e.slot(s).Equals(t) && !slices.ContainsFunc(holders[s], func(w ssa.Value) bool { return conflicts[v][w] })
+			if !e.slot(s).Equals(t) {
+				return false
+			}
+			for w := range conflicts[v] {
+				if home, ok := e.home[w]; ok && home == s {
+					return false
+				}
+			}
+			return true
 		}
 		slot := slices.IndexFunc(slots, func(s int) bool {
 			home, ok := e.home[hints[v]]
@@ -694,7 +808,6 @@ func (e *emitter) assign() bool {
 		}
 		slot = slots[slot]
 		e.home[v] = slot
-		holders[slot] = append(holders[slot], v)
 	}
 	e.placed = true
 	return true
@@ -836,41 +949,13 @@ func (e *emitter) live(id int, keep func(ssa.Value) bool, link func(a, b ssa.Val
 	return live
 }
 
+// walk emits the blocks. Every value it reads has its place.
 func (e *emitter) walk() bool {
-	e.code, e.sources, e.fixes, e.needed = nil, nil, nil, ssa.NoValue
-	e.used, e.settled = map[ssa.Value]int{}, map[ssa.Value]bool{}
+	e.fixes, e.settled = nil, map[ssa.Value]bool{}
 	e.starts = make([]int, e.function.Len()+1)
-	e.kept = map[ssa.Value]bool{}
-	for id := range e.function.Len() {
-		// Layout decided by keeps before homing grew, so a paired branch can
-		// have stopped keeping its value; one whose hit block layout placed elsewhere (the
-		// lowest unplaced block led there first) stays a branch.
-		if !e.keeps(id) {
-			continue
-		}
-		if term := e.terms[id]; e.after[id] == term.Edges[0].Block {
-			e.kept[term.Args[0]] = true
-		}
-	}
 	for _, id := range e.order {
 		e.starts[id], e.floor = len(e.code), len(e.code)
-		e.at = e.function.Block(id).Source()
-		if !e.open(id) {
-			return false
-		}
-		roots := e.rooted(id)
-		for i, operation := range e.ops[id] {
-			if e.elided(operation) {
-				continue
-			}
-			e.at = operation.Source
-			if !e.preload(roots[i], id) || !e.perform(operation) {
-				return false
-			}
-			e.settle(id, i)
-		}
-		e.at = e.terms[id].Source
-		if !e.close(id) {
+		if !e.block(id, 0) {
 			return false
 		}
 	}
@@ -892,17 +977,48 @@ func (e *emitter) walk() bool {
 		e.branch(instr.BR, miss)
 	}
 	e.starts[e.function.Len()] = len(e.code)
-	return true
+	return !e.failed
+}
+
+// block walks block id from the operation at from, where the operand stack is
+// empty but for a walker unless that is the first. It reports false, with the
+// value needed, when the stack does not hold one where it is read.
+func (e *emitter) block(id, from int) bool {
+	e.stack, e.base = nil, 0
+	if walker, ok := e.walks[id]; ok {
+		e.stack, e.base = []ssa.Value{walker}, 1
+	}
+	e.at = e.function.Block(id).Source()
+	if from == 0 && !e.open(id) {
+		return false
+	}
+	at, _ := slices.BinarySearch(e.empty[id], from)
+	e.empty[id] = e.empty[id][:at]
+	for i := from; i < len(e.ops[id]); i++ {
+		if len(e.stack) == e.base {
+			e.empty[id] = append(e.empty[id], i)
+		}
+		operation := e.ops[id][i]
+		if e.elided(operation) {
+			continue
+		}
+		e.at = operation.Source
+		if !e.preload(id, i) || !e.perform(operation, i) {
+			return false
+		}
+		e.settle(id, i)
+	}
+	e.at = e.terms[id].Source
+	return e.close(id)
 }
 
 // preload pushes, ahead of the operation at index that starts an expression
-// tree, the leading arguments of the operation after the tree: roots lists the
-// trees starting here, outermost first. The tree's result then lands beside
+// tree, the leading arguments of the operation after the tree, those of the
+// outermost tree that starts there first. The tree's result then lands beside
 // them instead of being homed. Each is a real load holding its own reference, so
 // a trap inside the tree releases it with the rest of the stack.
-func (e *emitter) preload(roots []int, id int) bool {
-	for _, root := range roots {
-		_, leading := e.consumer(id, root)
+func (e *emitter) preload(id, index int) bool {
+	for _, leading := range slices.Backward(e.leading(id, index)) {
 		for _, v := range leading {
 			if !e.fetch(v) {
 				return false
@@ -1011,10 +1127,6 @@ func (e *emitter) inverts(id int) bool {
 
 func (e *emitter) open(id int) bool {
 	params := e.function.Block(id).Params
-	e.stack, e.base = nil, 0
-	if walker, ok := e.walks[id]; ok {
-		e.stack, e.base = []ssa.Value{walker}, 1
-	}
 	if id == 0 {
 		return len(params) == 0
 	}
@@ -1109,7 +1221,6 @@ func (e *emitter) settle(id, index int) {
 			return
 		}
 	}
-	e.used[v]++
 	e.write(instr.LOCAL_SET, uint64(dest))
 	e.stack = e.stack[:len(e.stack)-1]
 	e.settled[v] = true
@@ -1234,7 +1345,6 @@ func (e *emitter) resume(id int, step ssa.Operation) bool {
 		return false
 	}
 	term := e.terms[id]
-	e.used[step.Args[0]]++
 	e.write(instr.RESUME, 1, step.Const, 1, 0)
 	e.fixes = append(e.fixes, fix{at: len(e.code) - 1, operand: 3, block: term.Edges[0].Block})
 	e.stack, e.base = nil, 0
@@ -1284,7 +1394,7 @@ func (e *emitter) keeps(id int) bool {
 	}
 	for i, operation := range e.ops[hit.Block] {
 		if !e.elided(operation) {
-			return operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index && len(e.rooted(hit.Block)[i]) == 0
+			return operation.Op == ssa.OpRefCast && operation.Args[0] == operand && operation.Shape.Index == test.Shape.Index && len(e.leading(hit.Block, i)) == 0
 		}
 	}
 	return false
@@ -1301,37 +1411,38 @@ func (e *emitter) casts(id int) ssa.Value {
 	return params[len(params)-1]
 }
 
-// rooted returns, by the index of its first operation, each expression tree of
-// block id whose result is the argument, after leading ones to load, of the next
-// operation emitted: the leading arguments are rematerialized or homed, and not
-// produced or read inside the tree. A start lists its roots outermost first.
-func (e *emitter) rooted(id int) map[int][]int {
-	roots := map[int][]int{}
-	for root, operation := range e.ops[id] {
-		if e.elided(operation) {
+// leading returns the arguments to load ahead of the operation of block id at
+// index: for each expression tree that starts there, innermost first, those
+// before the tree's result in the next operation emitted, when they are
+// rematerialized or homed, and not produced or read inside the tree.
+func (e *emitter) leading(id, index int) [][]ssa.Value {
+	var out [][]ssa.Value
+	ops := e.ops[id]
+	for root := index; root < len(ops); root++ {
+		if e.elided(ops[root]) {
 			continue
 		}
 		start := e.tree(id, root)
-		if start < 0 {
+		if start < index {
+			break
+		}
+		if start > index {
 			continue
 		}
-		consumer, leading := e.consumer(id, root)
-		if consumer < 0 || len(leading) == 0 {
-			continue
-		}
-		inside := e.ops[id][start : root+1]
-		if !slices.ContainsFunc(leading, func(v ssa.Value) bool {
-			return slices.ContainsFunc(inside, func(o ssa.Operation) bool {
+		_, leading := e.consumer(id, root)
+		if len(leading) > 0 && !slices.ContainsFunc(leading, func(v ssa.Value) bool {
+			return slices.ContainsFunc(ops[start:root+1], func(o ssa.Operation) bool {
 				return !e.elided(o) && slices.Contains(o.Results, v) || slices.Contains(o.Args, v)
 			})
 		}) {
-			roots[start] = append(roots[start], root)
+			out = append(out, leading)
+		}
+		// A larger tree holds this one only through its result.
+		if v := ops[root].Results[0]; e.homed[v] || e.remat[v] || e.uses[v] != 1 {
+			break
 		}
 	}
-	for _, list := range roots {
-		slices.Reverse(list)
-	}
-	return roots
+	return out
 }
 
 // tree returns the index of the first operation of the expression tree rooted
@@ -1340,28 +1451,30 @@ func (e *emitter) rooted(id int) map[int][]int {
 // tree, so the tree is a contiguous run of operations that leaves one value. A
 // tree does not enter a frame.
 func (e *emitter) tree(id, root int) int {
-	operation := e.ops[id][root]
-	if len(operation.Results) != 1 || operation.Writes()&instr.Frame != 0 {
-		return -1
+	ops := e.ops[id]
+	for at := len(e.trees[id]); at <= root; at++ {
+		start, operation := at, ops[at]
+		if len(operation.Results) != 1 || operation.Writes()&instr.Frame != 0 {
+			start = -1
+		}
+		for i := len(operation.Args) - 1; i >= 0 && start >= 0; i-- {
+			v := operation.Args[i]
+			if e.remat[v] || e.homed[v] {
+				continue
+			}
+			before := start - 1
+			for before >= 0 && e.elided(ops[before]) {
+				before--
+			}
+			if before < 0 || e.uses[v] != 1 || !slices.Equal(ops[before].Results, []ssa.Value{v}) {
+				start = -1
+			} else {
+				start = e.trees[id][before]
+			}
+		}
+		e.trees[id] = append(e.trees[id], start)
 	}
-	start := root
-	for i := len(operation.Args) - 1; i >= 0; i-- {
-		v := operation.Args[i]
-		if e.remat[v] || e.homed[v] {
-			continue
-		}
-		before := start - 1
-		for before >= 0 && e.elided(e.ops[id][before]) {
-			before--
-		}
-		if before < 0 || e.uses[v] != 1 || !slices.Equal(e.ops[id][before].Results, []ssa.Value{v}) {
-			return -1
-		}
-		if start = e.tree(id, before); start < 0 {
-			return -1
-		}
-	}
-	return start
+	return e.trees[id][root]
 }
 
 // consumer returns the index of the operation emitted after the one at root
@@ -1420,9 +1533,6 @@ func (e *emitter) carry(args []ssa.Value) bool {
 }
 
 func (e *emitter) load(args []ssa.Value) bool {
-	for _, v := range args {
-		e.used[v]++
-	}
 	at := 0
 	for n := min(len(args), len(e.stack)); n > 0; n-- {
 		if slices.Equal(e.stack[len(e.stack)-n:], args[:n]) {
@@ -1441,7 +1551,7 @@ func (e *emitter) load(args []ssa.Value) bool {
 // fetch pushes v, a value that is rematerialized or homed.
 func (e *emitter) fetch(v ssa.Value) bool {
 	if e.remat[v] {
-		return e.perform(e.source[v])
+		return e.perform(e.source[v], 0)
 	}
 	slot, ok := e.home[v]
 	if !ok {
@@ -1453,7 +1563,7 @@ func (e *emitter) fetch(v ssa.Value) bool {
 	return true
 }
 
-func (e *emitter) perform(operation ssa.Operation) bool {
+func (e *emitter) perform(operation ssa.Operation, index int) bool {
 	if !e.load(operation.Args) {
 		return false
 	}
@@ -1461,7 +1571,7 @@ func (e *emitter) perform(operation ssa.Operation) bool {
 	// come, is duplicated rather than homed; a later use that is not next on
 	// the stack makes the walk fail and homes it. An operation that can trap
 	// or enter a frame keeps the stack its caller left, which a trap exposes.
-	if len(operation.Args) == 1 && len(operation.Results) == 0 && !operation.Traps() && operation.Writes()&instr.Frame == 0 && e.spare[operation.Args[0]] && e.used[operation.Args[0]] < e.uses[operation.Args[0]] {
+	if len(operation.Args) == 1 && len(operation.Results) == 0 && !operation.Traps() && operation.Writes()&instr.Frame == 0 && e.spare[operation.Args[0]] && index < e.last[operation.Args[0]] {
 		e.write(instr.DUP)
 		e.stack = append(e.stack, operation.Args[0])
 	}
@@ -1609,6 +1719,9 @@ func (e *emitter) link() ([]byte, []instr.Position, bool) {
 }
 
 func (e *emitter) write(op instr.Opcode, operands ...uint64) {
+	if !e.placed {
+		return
+	}
 	source := e.at
 	if op == instr.LOCAL_GET && len(e.code) > e.floor {
 		// A reload of a typed ref recovers the type the local declares; a tee
