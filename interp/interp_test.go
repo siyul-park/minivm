@@ -7969,7 +7969,28 @@ func borrowedRows() []runTest {
 		instr.MustNew(instr.RETURN),
 	).MustBuild()
 
+	// The slot takes a scalar while its struct is on the stack, then another
+	// struct takes the heap slot a wrong release would have freed.
+	record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	replaced := assembledBy(func(b *instr.Builder) {
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, hot).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 7).Emit(instr.STRUCT_NEW, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.I32_CONST, 9).Emit(instr.STRUCT_NEW, 0).Emit(instr.DROP)
+		b.Emit(instr.REF_CAST, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 2)
+	})
+
 	return []runTest{
+		{
+			name:    "a word read from a local outlives the scalar that replaces it",
+			exits:   []string{"bridge"},
+			program: program.New(replaced, program.WithTypes(record), program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32())),
+			values:  []types.Value{types.I32(7 * hot)},
+		},
 		{
 			name:  "repeated local reads keep the local reference",
 			exits: []string{"box"},
