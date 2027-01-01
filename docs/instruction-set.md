@@ -407,6 +407,7 @@ Every tier traps at the same instruction with the same error, resource limits ap
 ## Related
 
 - `guides/add-opcode.md` — checklist for adding or changing an opcode
+- `guides/lower-values.md` — lowering value types, tuple keys, and fixed arrays
 - `guides/lower-exceptions.md` — lowering exceptions onto these opcodes
 - `guides/lower-continuations.md` — lowering generators, iteration, schedulers, and cancellation
 - `verification.md` — static validation and stack rules

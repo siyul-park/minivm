@@ -25,6 +25,8 @@ Each workload uses one flat, lower-kebab-case stem under `benchmarks/fixtures/`.
 
 `any-add-split.mvm` and `any-add-dup.mvm` run the same loop of checked `i64.add_ovf_s` over two `any` operands, as a frontend with dynamically typed values emits it. The split form tests and casts each operand with `ref.test`, `br_if`, and `ref.cast`; the dup form keeps each operand on the stack across its test (`dup; ref.test; i32.eqz; br_if; ref.cast`), as emission writes it. They have no script-runtime fixtures, since `any` and the cast opcodes are minivm's own.
 
+`map-tuple.mvm` keys a map by the pair `(x, y)`, as Go keys one by a struct and Python by a tuple: each store and lookup makes a struct and turns it into a value reference with `ref.to_value`. Half of the lookups miss. It has only a Python script-runtime fixture, since JavaScript, Lua, and Tengo maps do not compare such a key by content.
+
 Five kernels are shortened programs after published suites; each result is checked against its Go fixture.
 
 | Kernel | Origin | Exercises |
@@ -58,23 +60,23 @@ Yaegi supplies the compiled `registry.Register` and dependency symbols, evaluate
 
 ## Runtimes
 
-The corpus contains 46 workloads.
+The corpus contains 47 workloads.
 
 | Runtime | Coverage | Notes |
 |---|---:|---|
-| Register | 46 | minivm interpreter with JIT disabled |
-| Optimized | 46 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
-| JIT | 46 | minivm default execution |
-| Native Go | 46 | direct compiled Go implementation |
+| Register | 47 | minivm interpreter with JIT disabled |
+| Optimized | 47 | minivm interpreter with JIT disabled, after the O3 bytecode optimizer (`optimize.New(optimize.O3)`) runs on a separately parsed program |
+| JIT | 47 | minivm default execution |
+| Native Go | 47 | direct compiled Go implementation |
 | Wazero | 7 | exact WebAssembly implementations |
-| Tengo | 34 | string-keyed maps only; `map-ops`, `map-churn`, `map-iter`, `coroutine-gen`, `coroutine-pingpong`, `async-gather`, `channel-pingpong`, `any-add-split`, `any-add-dup`, `json-parse`, `md5`, and `richards` have no Tengo fixture |
+| Tengo | 34 | string-keyed maps only; `map-ops`, `map-churn`, `map-iter`, `map-tuple`, `coroutine-gen`, `coroutine-pingpong`, `async-gather`, `channel-pingpong`, `any-add-split`, `any-add-dup`, `json-parse`, `md5`, and `richards` have no Tengo fixture |
 | GopherLua | 35 | I32 workloads; exact I64 values are outside Lua's numeric model |
 | Goja | 42 | I32 plus BigInt-based I64 fixtures |
-| gpython | 42 | Python fixture; three cases are intentionally unmeasured |
-| CPython | 42 | same Python fixture through the `python3` on `PATH`; one case is intentionally unmeasured |
-| Yaegi | 46 | Go fixture; five cases are intentionally unmeasured |
+| gpython | 43 | Python fixture; four cases are intentionally unmeasured |
+| CPython | 43 | same Python fixture through the `python3` on `PATH`; one case is intentionally unmeasured |
+| Yaegi | 47 | Go fixture; five cases are intentionally unmeasured |
 
-A runtime cell is `—` when no meaningful implementation exists, the benchmark is intentionally inapplicable, or the host lacks the runtime (CPython needs `python3` on `PATH`). Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, and `map-iter` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
+A runtime cell is `—` when no meaningful implementation exists, the benchmark is intentionally inapplicable, or the host lacks the runtime (CPython needs `python3` on `PATH`). Yaegi skips `typed-array-sum` because its generic typed-array program is outside Yaegi's supported syntax, `recursive-fib-35` because the interpreted workload is impractical, `coroutine-gen` and `coroutine-pingpong` because Yaegi's standard library has no `iter` package, and `richards` because Yaegi panics on its linked task and packet structs. gpython skips `map-ops`, `map-churn`, `map-iter`, and `map-tuple` because its dicts accept only string keys. CPython skips `host-call` because it runs out of process and cannot call a Go function.
 
 ## Measurement
 
