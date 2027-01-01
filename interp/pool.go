@@ -198,6 +198,9 @@ func (p *Pool) drop(i *Interpreter) {
 
 // keep records err for Close to report, unless it has an earlier one.
 func (p *Pool) keep(err error) {
+	if err == nil {
+		return
+	}
 	p.sharedMu.Lock()
 	defer p.sharedMu.Unlock()
 	if p.closeErr == nil {

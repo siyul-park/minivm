@@ -373,7 +373,6 @@ func (i *Interpreter) Run(ctx context.Context) error {
 // Resume's does. Outside Run it runs fn as the root of a Run; inside a host
 // function it runs nested.
 func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, results []types.Boxed) (n int, tag *types.Tag, err error) {
-	defer func() { err = i.settle(err) }()
 	var typ *types.FunctionType
 	if fn.Kind() == types.KindRef && i.heap.Alive(fn.Ref()) {
 		typ = signature(i.heap.At(fn.Ref()))
@@ -398,16 +397,17 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, result
 		for _, param := range params {
 			i.heap.Release(param)
 		}
-		return 0, nil, ErrTypeMismatch
+		return 0, nil, i.settle(ErrTypeMismatch)
 	}
 	if len(typ.Returns) > len(results) {
 		for _, param := range params {
 			i.heap.Release(param)
 		}
-		return 0, nil, ErrStackOverflow
+		return 0, nil, i.settle(ErrStackOverflow)
 	}
 	i.heap.Inc(fn.Ref(), 1)
-	return i.launch(ctx, calls, params, fn, results)
+	n, tag, err = i.launch(ctx, calls, params, fn, results)
+	return n, tag, i.settle(err)
 }
 
 // Resume continues cont with params as its parameters, or as the values its
@@ -1191,7 +1191,6 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 // continuation without a type, and, leaving cont with the caller, one whose
 // returns results cannot hold when it would run; either refusal releases args.
 func (i *Interpreter) root(ctx context.Context, throw bool, cont types.Boxed, args, results []types.Boxed) (n int, tag *types.Tag, err error) {
-	defer func() { err = i.settle(err) }()
 	if cont.Kind() != types.KindRef || !i.heap.Alive(cont.Ref()) {
 		err = ErrTypeMismatch
 	} else if c, ok := i.heap.At(cont.Ref()).(*Continuation); ok && c.Typ == nil {
@@ -1203,13 +1202,14 @@ func (i *Interpreter) root(ctx context.Context, throw bool, cont types.Boxed, ar
 		for _, arg := range args {
 			i.heap.Release(arg)
 		}
-		return 0, nil, err
+		return 0, nil, i.settle(err)
 	}
 	code := resumes
 	if throw {
 		code = throws
 	}
-	return i.launch(ctx, code, args, cont, results)
+	n, tag, err = i.launch(ctx, code, args, cont, results)
+	return n, tag, i.settle(err)
 }
 
 // launch runs code over args and top pushed on the stack on a synthetic frame,
