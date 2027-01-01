@@ -61,6 +61,15 @@ func Join(a, b types.Kind) types.Kind {
 	return types.KindRef
 }
 
+// ScalarArrays are the types of the arrays array.slice makes of scalars. Native
+// code takes one from the bins past those of the program's types, in this order.
+func ScalarArrays() []types.Type {
+	return []types.Type{
+		types.TypeI1Array(), types.TypeI8Array(), types.TypeI32Array(),
+		types.TypeI64Array(), types.TypeF32Array(), types.TypeF64Array(),
+	}
+}
+
 // Delivered is the type of the continuation a clause of tag receives when the
 // body of a continuation of type cont suspends with it.
 func Delivered(cont *types.FunctionType, tag *types.Tag) *types.FunctionType {

@@ -13656,6 +13656,32 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	t.Run("slices an array of each scalar kind natively as stack code does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const size = 40
+		bools, bytes, ints := make(types.TypedArray[bool], size), make(types.TypedArray[int8], size), make(types.TypedArray[int32], size)
+		wides, singles, doubles := make(types.TypedArray[int64], size), make(types.TypedArray[float32], size), make(types.TypedArray[float64], size)
+		for k := range size {
+			bools[k], bytes[k], ints[k] = k%3 == 0, int8(-k), int32(-k)
+			wides[k], singles[k], doubles[k] = 1<<60+int64(k), -float32(k), -float64(k)
+		}
+		for _, source := range []types.Value{bools, bytes, ints, wides, singles, doubles} {
+			for _, r := range [][2]int32{{0, 0}, {3, 4}, {1, 8}, {2, 10}, {5, 14}, {0, size}} {
+				// Code that left at every slice would rest after a run.
+				entered := 0
+				compareRuns(t, slicedRange(source, r[0], r[1]), func(r run) bool {
+					if entered++; r.entries == 0 {
+						entered = 0
+					}
+					return entered == 3
+				})
+			}
+			for _, r := range [][2]int32{{-1, 3}, {4, 3}, {0, size + 1}, {0, -1}} {
+				compareNative(t, slicedRange(source, r[0], r[1]))
+			}
+		}
+	})
+
 	// The three shapes the optimizer casts across, on a representative
 	// hit and miss of a scalar, a struct that extends the target, and any: a
 	// type test and branch split from the cast, the fall-through, and the taken

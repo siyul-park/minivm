@@ -97,7 +97,7 @@ func (m *machine) Restore() asm.Label {
 }
 
 func (m *machine) Lower(op ssa.Operation) {
-	if op.Op == ssa.OpMapGet || op.Op == ssa.OpMapSet && !m.native || op.Op == ssa.OpExec && op.Code == instr.MAP_NEW_DEFAULT {
+	if op.Op == ssa.OpMapGet || op.Op == ssa.OpMapSet && !m.native || op.Op == ssa.OpExec && (op.Code == instr.MAP_NEW_DEFAULT || op.Code == instr.ARRAY_SLICE) {
 		m.Serve()
 		return
 	}
@@ -720,6 +720,23 @@ func TestLower(t *testing.T) {
 		require.Equal(t, jit.ExitBridge, assembly.Exits[0].Kind)
 		require.Equal(t, instr.STRUCT_NEW_DEFAULT, assembly.Exits[0].Code)
 		require.Equal(t, []types.Kind{types.KindRef}, assembly.Exits[0].Results)
+	})
+
+	t.Run("says whether a slice it bridges takes its result from a bin", func(t *testing.T) {
+		var draws []bool
+		for _, form := range []ssa.Form{ssa.FormArray, ssa.FormNone} {
+			b := ssa.New("f")
+			entry := b.Block()
+			source, start, end := constant(b, entry, types.BoxRef(1)), constant(b, entry, types.BoxI32(2)), constant(b, entry, types.BoxI32(3))
+			at := state(b, entry, 0, ssa.Operand{Value: source}, ssa.Operand{Value: start}, ssa.Operand{Value: end})
+			got := b.Value(ssa.TypeRef)
+			b.Add(entry, ssa.Operation{Op: ssa.OpExec, Code: instr.ARRAY_SLICE, Shape: ssa.Shape{Form: form}, Args: []ssa.Value{source, start, end}, State: at, Results: []ssa.Value{got}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermReturn, Args: []ssa.Value{got}})
+			assembly, err := compile.Lower(pass.NewManager(), b.Build(), compile.Unit{Function: function(0, 0, instr.MustNew(instr.ARRAY_SLICE))}, new(machine))
+			require.NoError(t, err)
+			draws = append(draws, assembly.Exits[0].Draws)
+		}
+		require.Equal(t, []bool{true, false}, draws)
 	})
 
 	t.Run("admits default allocation bridges only for matching type indexes", func(t *testing.T) {

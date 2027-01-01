@@ -870,6 +870,7 @@ func (l *lowering) exit(k jit.Kind) int {
 			l.fail(fmt.Errorf("%w: bridge of %s at ip %d", ErrInlined, l.op.Op, frame.IP))
 			return id
 		}
+		e.Draws = l.op.Code == instr.ARRAY_SLICE && l.op.Shape.Form == ssa.FormArray
 	}
 	l.operands(id, stack)
 	l.locals(id, frame.Locals)

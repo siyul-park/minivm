@@ -25,6 +25,9 @@ type Exit struct {
 	// Adopts is how many of those arguments, topmost, hand Code their count
 	// (transform.Adopts): native code gives each its own reference.
 	Adopts int
+	// Draws reports that Code, an ARRAY_SLICE, takes its result from a bin of
+	// Context.Bins, which serving it then fills.
+	Draws bool
 	// Callee is the function address an ExitCall calls, zero when the call
 	// names none: its callee is whatever Target holds.
 	Callee int

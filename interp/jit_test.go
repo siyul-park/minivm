@@ -1574,6 +1574,36 @@ func structKeys(bridged bool) []nativeProg {
 	return progs
 }
 
+// slicedRange slices source from start through end in a hot loop and leaves the last
+// slice, or how often the slice trapped.
+func slicedRange(source types.Value, start, end int32) *program.Program {
+	const (
+		last = iota
+		n
+		traps
+	)
+	b := instr.NewBuilder()
+	loop, done, from, to, catch, next, whole := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
+	b.Bind(from)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, i32operand(start)).Emit(instr.I32_CONST, i32operand(end)).Emit(instr.ARRAY_SLICE).Emit(instr.LOCAL_SET, last)
+	b.Bind(to).Br(next)
+	b.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.LOCAL_GET, traps).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, traps)
+	b.Bind(next).Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, n).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, traps).Emit(instr.I32_EQZ).BrIf(whole)
+	b.Emit(instr.LOCAL_GET, traps).Emit(instr.LOCAL_SET, last)
+	b.Bind(whole).Emit(instr.LOCAL_GET, last)
+	b.Try(from, to, catch, 0)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code,
+		program.WithConstants(source),
+		program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32()),
+		program.WithHandlers(b.Handlers()...),
+	)
+}
+
 // i64Const returns a load of the i64 v.
 func i64Const(v int64) func(b *instr.Builder) {
 	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }

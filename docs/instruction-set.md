@@ -295,7 +295,7 @@ One opcode per row, in opcode-value order.
 | Arrays | `ARRAY_COPY` | `array.copy` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_APPEND` | `array.append` | ◐ | writes into the spare capacity of an array of declared type, else bridges and resumes native code (`jit-internals.md`, Translate) |
 | Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | bridges and resumes native code; an array of unknown element type falls back |
-| Arrays | `ARRAY_SLICE` | `array.slice` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
+| Arrays | `ARRAY_SLICE` | `array.slice` | ◐ | copies a declared array of scalars into one from the tcache (`jit-internals.md`, Reserve); any other slice is served as a callout and resumes native code (`jit-internals.md`, Exits) |
 | Arrays | `ARRAY_ITER` | `array.iter` | ⬜ | bridges and resumes native code |
 | Structs | `STRUCT_NEW` | `struct.new` | ◐ | for a declared struct type, takes a struct from the tcache and writes its fields, else bridges and resumes native code (`jit-internals.md`, Reserve) |
 | Structs | `STRUCT_NEW_DEFAULT` | `struct.new_default` | ◐ | every field starts as `types.Zero` of its kind (`value-representation.md`, Zero); takes a prebuilt struct from the type's tcache, else calls out and resumes native code (`jit-internals.md`, Reserve) |
