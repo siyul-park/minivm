@@ -8,6 +8,7 @@ import (
 	target "github.com/siyul-park/minivm/internal/asm/amd64"
 	"github.com/siyul-park/minivm/internal/jit"
 	"github.com/siyul-park/minivm/internal/jit/compile"
+	"github.com/siyul-park/minivm/internal/jit/object"
 	"github.com/siyul-park/minivm/internal/ssa"
 	"github.com/siyul-park/minivm/types"
 )
@@ -172,8 +173,13 @@ var (
 	}
 )
 
-// Move copies src into dst of the same bank.
+// Move copies the bits of src into dst, zero-extending those of a float
+// narrower than the integer register dst.
 func (m *Machine) Move(dst, src asm.VReg) {
+	if src.Type() == asm.RegTypeFloat {
+		m.Emit(target.MOVF(dst, src))
+		return
+	}
 	m.mov(dst, src)
 }
 
@@ -181,7 +187,7 @@ func (m *Machine) Move(dst, src asm.VReg) {
 func (m *Machine) Const(dst asm.VReg, word uint64) {
 	to := dst
 	if dst.Type() == asm.RegTypeFloat {
-		to = m.ivreg(dst.Width())
+		to = m.Temp(asm.RegTypeInt, dst.Width())
 	}
 	if dst.Width() == asm.Width32 {
 		word = uint64(uint32(word))
@@ -190,6 +196,87 @@ func (m *Machine) Const(dst asm.VReg, word uint64) {
 	if to != dst {
 		m.Emit(target.MOVF(dst, to))
 	}
+}
+
+// Pass writes the arguments of c, boxed, to the slots of the callee frame.
+func (m *Machine) Pass(c compile.Call) {
+	var made []int
+	for i, v := range c.Args {
+		m.str(m.Boxed(v, made...), slot(c.Base+i))
+		if m.Type(v) == ssa.TypeI64 {
+			made = append(made, c.Base+i)
+		}
+	}
+}
+
+// Native loads the callee's entry from Context.Natives, and leaves c to the
+// interpreter when it has none.
+func (m *Machine) Native(c compile.Call) asm.VReg {
+	code := m.vreg()
+	m.ldr(code, context(jit.OffsetNatives))
+	m.ldr(code, at(code, uintptr(8*c.Callee)))
+	m.bz(code, c.Stub)
+	return code
+}
+
+// Room leaves c to the interpreter unless the callee's frame and record fit
+// below Context.Top and Context.Edge, and spends one unit of the budget.
+func (m *Machine) Room(c compile.Call, safepoint, resume asm.Label) {
+	end, next := m.vreg(), m.vreg()
+	m.Emit(target.LEA(end, slot(c.End)))
+	m.bcmp(target.CondA, end, context(jit.OffsetTop), c.Stub)
+	m.ldr(next, context(jit.OffsetNext))
+	m.bcmp(target.CondAE, next, context(jit.OffsetEdge), c.Stub)
+	m.Budget(safepoint, 1)
+	m.Bind(resume)
+}
+
+// Transfer calls the native code of c, this function's own when code is zero, at
+// the callee's frame. Its argument registers stay live past a reload of its
+// target. A suspension that may unwind through the call finds its pad at the
+// return address.
+func (m *Machine) Transfer(c compile.Call, code asm.VReg) {
+	m.Shift(c.Base)
+	m.arguments(c)
+	if code == (asm.VReg{}) {
+		m.Emit(target.CALL(m.entry))
+	} else {
+		m.Emit(target.CALL(code))
+	}
+	m.Bind(c.Return)
+	if c.Point != nil {
+		m.Emit(target.MARK(c.Point.Pad))
+	}
+	for i := range c.Arguments {
+		m.use(register(i))
+	}
+	for i := range c.Registers {
+		m.Emit(target.DEF(register(i)))
+	}
+	for _, u := range c.Live {
+		m.use(u)
+	}
+	m.Shift(-c.Base)
+}
+
+// Take moves register-convention register i to v, by v's type and width.
+func (m *Machine) Take(v asm.Reg, i int) {
+	if v.Type() == asm.RegTypeFloat {
+		m.Emit(target.MOVF(v, register(i)))
+		return
+	}
+	m.mov(v, register(i))
+}
+
+func (m *Machine) Element(p object.Address, elem types.Kind, dst asm.Reg) {
+	switch {
+	case elem == types.KindI8:
+		m.Emit(indexed(target.MOVSXB(dst, mem(p)), p, 1))
+		return
+	case jit.Stride(elem) == 1:
+		p.Size = 1
+	}
+	m.Load(dst, p)
 }
 
 // unary is the unit of an operation one instruction performs.
@@ -228,9 +315,7 @@ func shift(row func(dst asm.Reg, count asm.Operand) asm.Instruction) unit {
 			m.Emit(row(dst, asm.Imm(n&uint64(dst.Width()-1))))
 			return
 		}
-		m.mov(narrow(target.RCX, dst.Width()), m.Reg(op.Args[1]))
-		m.mov(dst, x)
-		m.Emit(row(dst, target.RCX))
+		m.shift(row, dst, x, m.Reg(op.Args[1]))
 	}
 }
 
@@ -258,7 +343,7 @@ func signedDivision(row func(src asm.Reg) asm.Instruction, result asm.PReg) unit
 		m.bz(y, m.Deopt(jit.ClassTrap))
 		m.bcmp(target.CondE, y, asm.Imm(-1), negate)
 		divide()
-		m.b(done)
+		m.Jump(done)
 		m.Bind(negate)
 		if result == target.RAX {
 			m.mov(dst, x)
@@ -309,10 +394,10 @@ func (m *Machine) structNew(op ssa.Operation) {
 	b := m.bin(op)
 	m.stock(b)
 	m.pick(op, b)
-	fields := m.fields(m.container(m.Reg(op.Results[0])))
+	fields := m.fields(m.objects.Container(m.Reg(op.Results[0])))
 	for i, f := range record.Fields {
 		if f.Kind == types.KindRef {
-			m.retain(m.Reg(op.Args[i]))
+			m.Retain(m.Reg(op.Args[i]))
 		}
 		m.str(m.field(op.Args[i], f.Kind), at(fields, uintptr(8*i)))
 	}
@@ -341,8 +426,8 @@ func (m *Machine) arrayAppend(op ssa.Operation) {
 
 	full, resume := m.Bridge()
 	ref := m.Reg(op.Args[0])
-	header := m.container(ref)
-	m.elems(header, shape.Elem)
+	header := m.objects.Container(ref)
+	m.objects.Elems(header, shape.Elem)
 	ln, grown, next := m.vreg(), m.vreg(), m.vreg()
 	m.ldr(ln, at(header, jit.OffsetSliceLen))
 	m.mov(grown, ln)
@@ -352,10 +437,10 @@ func (m *Machine) arrayAppend(op ssa.Operation) {
 	stride := jit.Stride(shape.Elem)
 	m.Emit(target.Index(target.LEA(next, at(next, 0)), ln, stride))
 	for i, v := range values {
-		m.append(address{Mem: at(next, uintptr(i*stride))}, shape.Elem, v)
+		m.append(object.At(next, uintptr(i*stride)), shape.Elem, v)
 	}
 	m.str(grown, at(header, jit.OffsetSliceLen))
-	m.retain(ref)
+	m.Retain(ref)
 	m.Move(m.Reg(op.Results[0]), ref)
 	m.Bind(resume)
 }
@@ -369,7 +454,7 @@ func (m *Machine) load(op ssa.Operation) {
 		m.Serve()
 		return
 	}
-	m.ldr(m.Reg(op.Results[0]), p)
+	m.Load(m.Reg(op.Results[0]), p)
 }
 
 // store overwrites a slot, releasing its old reference when its declared
@@ -380,11 +465,11 @@ func (m *Machine) store(op ssa.Operation) {
 		m.Serve()
 		return
 	}
-	word := m.box(op.Args[0])
+	word := m.Boxed(op.Args[0])
 	if k := m.Slot(op.Slot); k == ssa.TypeRef || k == ssa.TypeI64 {
-		m.releaseAt(p)
+		m.objects.DropAt(p)
 	}
-	m.str(word, p)
+	m.Store(p, word)
 }
 
 // guardKind lowers guard.kind: a raw i64 slot word unboxes as stack-code borrowI64
@@ -394,7 +479,7 @@ func (m *Machine) store(op ssa.Operation) {
 func (m *Machine) guardKind(op ssa.Operation) {
 	src, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	if m.Type(op.Args[0]) != ssa.TypeRef {
-		m.borrowI64(src, dst, m.Deopt(jit.ClassDeopt))
+		m.BorrowI64(src, dst, m.Deopt(jit.ClassDeopt))
 		return
 	}
 	k := m.Type(op.Results[0]).Kind()
@@ -404,7 +489,7 @@ func (m *Machine) guardKind(op ssa.Operation) {
 	}
 	hit := m.Label()
 	m.inline(src, k, hit)
-	m.b(m.Deopt(jit.ClassDeopt))
+	m.Jump(m.Deopt(jit.ClassDeopt))
 	m.Bind(hit)
 	m.unboxInline(dst, src, k)
 }
@@ -421,15 +506,15 @@ func (m *Machine) guardShape(op ssa.Operation) {
 	}
 	ref := m.Reg(op.Args[0])
 	if op.Shape.Form == ssa.FormClosure {
-		m.bnref(ref, m.Deopt(jit.ClassDeopt))
+		m.ExpectRef(ref, m.Deopt(jit.ClassDeopt))
 	}
-	addr := m.heap(ref)
-	m.bnitab(addr, expected, m.Deopt(jit.ClassDeopt))
+	addr := m.Heap(ref)
+	m.Expect(addr, expected, m.Deopt(jit.ClassDeopt))
 	switch {
 	case op.Shape.Form == ssa.FormStruct && op.Shape.Type != 0:
-		m.bne(at(m.data(addr), jit.OffsetStructTyp), uint64(op.Shape.Type), m.Deopt(jit.ClassDeopt))
+		m.bne(at(m.objects.Data(addr), jit.OffsetStructTyp), uint64(op.Shape.Type), m.Deopt(jit.ClassDeopt))
 	case op.Shape.Form == ssa.FormMap:
-		m.guardMap(addr, op.Shape)
+		m.objects.GuardMap(addr, op.Shape)
 	case op.Shape.Form == ssa.FormClosure:
 		m.guardClosure(addr, op.Shape)
 	}
@@ -452,11 +537,11 @@ func (m *Machine) guardValue(op ssa.Operation) {
 }
 
 func (m *Machine) refRetain(op ssa.Operation) {
-	m.retain(m.Reg(op.Args[0]))
+	m.Retain(m.Reg(op.Args[0]))
 }
 
 func (m *Machine) refRelease(op ssa.Operation) {
-	m.release(m.Reg(op.Args[0]))
+	m.Drop(m.Reg(op.Args[0]))
 }
 
 // arrayView loads a guarded array's element pointer and length for the array
@@ -482,7 +567,7 @@ func (m *Machine) arrayBound(op ssa.Operation) {
 
 // refBox boxes a scalar into an owned reference.
 func (m *Machine) refBox(op ssa.Operation) {
-	m.mov(m.Reg(op.Results[0]), m.box(op.Args[0]))
+	m.mov(m.Reg(op.Results[0]), m.Boxed(op.Args[0]))
 }
 
 // choose is the select operation: the first operand when the third is not zero,
@@ -509,20 +594,21 @@ func (m *Machine) callKnown(op ssa.Operation) {
 		return
 	}
 	safepoint, resume := m.Safepoint()
-	m.pass(c)
-	// This function's own entry is a label.
-	code := asm.Operand(m.entry)
+	m.Pass(c)
+	// This function's own entry is a label: the register stays zero.
+	var code asm.VReg
 	if c.Callee != m.fn.Address || m.fn.OSR {
-		code = m.native(c)
+		code = m.Native(c)
 	}
-	m.room(c, safepoint, resume)
+	m.Room(c, safepoint, resume)
 	if op.Shape.Captures > 0 {
-		upvals := m.container(m.Reg(c.Target))
+		upvals := m.objects.Container(m.Reg(c.Target))
 		m.ldr(upvals, at(upvals, jit.OffsetClosureUpvals))
 		m.str(upvals, context(jit.OffsetUpvals))
 	}
-	m.enter(c, code)
+	m.Transfer(c, code)
 	m.returned(c)
+	m.objects.Unwinding(c)
 }
 
 // callAny has the interpreter call a callee known by its signature alone.
@@ -531,8 +617,8 @@ func (m *Machine) callAny(op ssa.Operation) {
 	if !ok {
 		return
 	}
-	m.pass(c)
-	m.b(c.Stub)
+	m.Pass(c)
+	m.Jump(c.Stub)
 	m.join(c)
 }
 
@@ -542,7 +628,7 @@ func (m *Machine) callAny(op ssa.Operation) {
 func (m *Machine) intClz(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	width := int64(dst.Width())
-	none := m.ivreg(dst.Width())
+	none := m.Temp(asm.RegTypeInt, dst.Width())
 	m.Emit(
 		target.MOVI(none, 2*width-1), target.BSR(dst, x), target.CMOVCC(dst, none, target.CondE),
 		target.XOR(dst, asm.Imm(width-1)),
@@ -553,7 +639,7 @@ func (m *Machine) intClz(op ssa.Operation) {
 // operand.
 func (m *Machine) intCtz(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
-	none := m.ivreg(dst.Width())
+	none := m.Temp(asm.RegTypeInt, dst.Width())
 	m.Emit(target.MOVI(none, int64(dst.Width())), target.BSF(dst, x), target.CMOVCC(dst, none, target.CondE))
 }
 
@@ -563,7 +649,7 @@ func (m *Machine) intPopcnt(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
 	width := dst.Width()
 	each := func(b uint64) asm.Operand { return m.lane(width, b*0x0101010101010101) }
-	half, pairs := m.ivreg(width), each(0x33)
+	half, pairs := m.Temp(asm.RegTypeInt, width), each(0x33)
 	m.mov(dst, x)
 	m.mov(half, x)
 	m.Emit(target.SHR(half, asm.Imm(1)), target.AND(half, each(0x55)), target.SUB(dst, half))
@@ -571,7 +657,7 @@ func (m *Machine) intPopcnt(op ssa.Operation) {
 	m.Emit(target.SHR(half, asm.Imm(2)), target.AND(half, pairs), target.AND(dst, pairs), target.ADD(dst, half))
 	m.mov(half, dst)
 	m.Emit(target.SHR(half, asm.Imm(4)), target.ADD(dst, half), target.AND(dst, each(0x0F)))
-	ones := m.ivreg(width)
+	ones := m.Temp(asm.RegTypeInt, width)
 	m.Const(ones, 0x0101010101010101)
 	m.Emit(target.IMUL(dst, ones), target.SHR(dst, asm.Imm(width-8)))
 }
@@ -602,7 +688,7 @@ func (m *Machine) intUIToFP(op ssa.Operation) {
 	m.Emit(target.TEST(x, x))
 	m.bc(target.CondS, big)
 	m.Emit(target.CVTSI2F(dst, x))
-	m.b(done)
+	m.Jump(done)
 	m.Bind(big)
 	m.mov(wide, x)
 	m.mov(odd, x)
@@ -652,7 +738,7 @@ func (m *Machine) floatDiv(op ssa.Operation) {
 	divisor := op.Args[1]
 	if word, ok := m.Word(divisor); !ok || m.Type(divisor).Zero(word) {
 		y := m.Reg(divisor)
-		bits := m.ivreg(y.Width())
+		bits := m.Temp(asm.RegTypeInt, y.Width())
 		// Adding the bits to themselves drops the sign, which leaves zero for
 		// 0 and -0 alone.
 		m.Emit(target.MOVF(bits, y), target.ADD(bits, bits))
@@ -683,7 +769,7 @@ func (m *Machine) floatMin(op ssa.Operation) {
 // floatMax of two singles is the lesser of the two negated, negated.
 func (m *Machine) floatMax(op ssa.Operation) {
 	if dst := m.Reg(op.Results[0]); dst.Width() == asm.Width32 {
-		x, y, mask := m.fvreg(asm.Width32), m.fvreg(asm.Width32), m.fvreg(asm.Width32)
+		x, y, mask := m.Temp(asm.RegTypeFloat, asm.Width32), m.Temp(asm.RegTypeFloat, asm.Width32), m.Temp(asm.RegTypeFloat, asm.Width32)
 		m.Const(mask, signBit(asm.Width32))
 		m.mov(x, m.Reg(op.Args[0]))
 		m.mov(y, m.Reg(op.Args[1]))
@@ -701,7 +787,7 @@ func (m *Machine) floatMax(op ssa.Operation) {
 func (m *Machine) floatCopysign(op ssa.Operation) {
 	x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
 	top := asm.Imm(dst.Width() - 1)
-	mag, sign := m.ivreg(dst.Width()), m.ivreg(dst.Width())
+	mag, sign := m.Temp(asm.RegTypeInt, dst.Width()), m.Temp(asm.RegTypeInt, dst.Width())
 	m.Emit(target.MOVF(mag, x))
 	if dst.Width() == asm.Width64 {
 		m.canonical(mag)
@@ -717,7 +803,7 @@ func (m *Machine) floatCopysign(op ssa.Operation) {
 // makes types.BoxedNaN, the NaN stack code negates.
 func (m *Machine) floatNeg(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
-	bits := m.ivreg(dst.Width())
+	bits := m.Temp(asm.RegTypeInt, dst.Width())
 	m.Emit(target.MOVF(bits, x))
 	if x.Width() == asm.Width64 {
 		m.canonical(bits)
@@ -728,7 +814,7 @@ func (m *Machine) floatNeg(op ssa.Operation) {
 // floatAbs clears the sign.
 func (m *Machine) floatAbs(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
-	bits := m.ivreg(dst.Width())
+	bits := m.Temp(asm.RegTypeInt, dst.Width())
 	m.Emit(target.MOVF(bits, x), target.ADD(bits, bits), target.SHR(bits, asm.Imm(1)), target.MOVF(dst, bits))
 }
 
@@ -782,7 +868,7 @@ func (m *Machine) floatCmp(op ssa.Operation) {
 // positive NaN, whose payload the conversion would otherwise keep.
 func (m *Machine) floatFPTrunc(op ssa.Operation) {
 	x, dst := m.Reg(op.Args[0]), m.Reg(op.Results[0])
-	bits, exact := m.vreg(), m.fvreg(asm.Width64)
+	bits, exact := m.vreg(), m.Temp(asm.RegTypeFloat, asm.Width64)
 	m.Emit(target.MOVF(bits, x))
 	m.canonical(bits)
 	m.Emit(target.MOVF(exact, bits), target.CVTF2F(dst, exact))
@@ -800,7 +886,7 @@ func (m *Machine) floatFPToSISat(op ssa.Operation) {
 	m.bc(target.CondP, nan)
 	m.bc(target.CondB, done)
 	m.Const(dst, signBit(dst.Width())-1)
-	m.b(done)
+	m.Jump(done)
 	m.Bind(nan)
 	m.Const(dst, 0)
 	m.Bind(done)
@@ -827,12 +913,12 @@ func (m *Machine) floatFPToUISat(op ssa.Operation) {
 	m.Emit(target.UCOMIF(x, zero))
 	m.bc(target.CondBE, done)
 	if dst.Width() == asm.Width64 {
-		rest := m.fvreg(x.Width())
+		rest := m.Temp(asm.RegTypeFloat, x.Width())
 		m.mov(rest, x)
 		m.Emit(target.SUBF(rest, m.float(x.Width(), 1<<63)), target.CVTTF2SI(dst, rest), target.TEST(dst, dst))
 		m.bc(target.CondS, high)
 		m.Emit(target.OR(dst, m.word(signBit(asm.Width64))))
-		m.b(done)
+		m.Jump(done)
 	}
 	m.Bind(high)
 	m.Const(dst, math.MaxUint64)
@@ -843,8 +929,7 @@ func (m *Machine) floatBitcast(op ssa.Operation) {
 	m.Emit(target.MOVF(m.Reg(op.Results[0]), m.Reg(op.Args[0])))
 }
 
-// refCmp compares a constant null by word, and has the interpreter perform any
-// other comparison.
+// refCmp compares a constant null by word, so that a branch may read the flags.
 func (m *Machine) refCmp(op ssa.Operation) {
 	for _, v := range op.Args {
 		if word, ok := m.Word(v); ok && types.Boxed(word) == types.BoxedNull {
@@ -853,7 +938,7 @@ func (m *Machine) refCmp(op ssa.Operation) {
 			return
 		}
 	}
-	m.Serve()
+	m.objects.Lower(op)
 }
 
 // refIsNull compares the whole boxed word with the null word, so a scalar
@@ -886,7 +971,7 @@ func (m *Machine) refTest(op ssa.Operation) {
 		}
 	}
 	m.Const(dst, 1)
-	m.b(done)
+	m.Jump(done)
 	m.Bind(miss)
 	m.Const(dst, 0)
 	m.Bind(done)
@@ -910,7 +995,7 @@ func (m *Machine) refCast(op ssa.Operation) {
 		case m.Type(op.Results[0]) == ssa.TypeRef:
 			m.Move(dst, src)
 		case k == types.KindI64:
-			m.borrowI64(src, dst, m.Deopt(jit.ClassTrap))
+			m.BorrowI64(src, dst, m.Deopt(jit.ClassTrap))
 		default:
 			m.unbox(src, dst, k)
 		}
@@ -921,9 +1006,9 @@ func (m *Machine) refCast(op ssa.Operation) {
 			return
 		}
 		m.Move(dst, src)
-		m.b(done)
+		m.Jump(done)
 		m.Bind(miss)
-		m.b(m.Deopt(jit.ClassTrap))
+		m.Jump(m.Deopt(jit.ClassTrap))
 		m.Bind(done)
 	}
 }
@@ -937,7 +1022,7 @@ func (m *Machine) stringCmp(op ssa.Operation) {
 	cond := integer[op.Cond]
 	var size, ptr [2]asm.VReg
 	for i := range size {
-		ptr[i], size[i] = m.text(m.Reg(op.Args[i]), m.Deopt(jit.ClassTrap))
+		ptr[i], size[i] = m.objects.Text(m.Reg(op.Args[i]), m.Deopt(jit.ClassTrap))
 	}
 	m.strcmp(size, ptr, cond)
 	m.set(op.Results[0], test{cond: cond})
@@ -947,9 +1032,9 @@ func (m *Machine) stringCmp(op ssa.Operation) {
 // holding anything else, null included, is the operation's own type
 // mismatch, a trap. The 32-bit load of the length word is int32(len).
 func (m *Machine) stringLen(op ssa.Operation) {
-	addr := m.heap(m.Reg(op.Args[0]))
-	m.bnitab(addr, jit.Itab(types.String("")), m.Deopt(jit.ClassTrap))
-	m.ldr(m.Reg(op.Results[0]), at(m.data(addr), jit.OffsetStringLen))
+	addr := m.Heap(m.Reg(op.Args[0]))
+	m.Expect(addr, jit.Itab(types.String("")), m.Deopt(jit.ClassTrap))
+	m.ldr(m.Reg(op.Results[0]), at(m.objects.Data(addr), jit.OffsetStringLen))
 }
 
 // arrayNewDefault takes an array of the length operand from the bin of its
@@ -978,9 +1063,9 @@ func (m *Machine) arrayGet(op ssa.Operation) {
 		return
 	}
 	dst := m.Reg(op.Results[0])
-	m.get(m.element(op, a), a.elem, dst)
+	m.Element(m.element(op, a), a.elem, dst)
 	if a.elem == types.KindRef {
-		m.retain(dst)
+		m.Retain(dst)
 	}
 }
 
@@ -994,13 +1079,13 @@ func (m *Machine) arraySet(op ssa.Operation) {
 	}
 	p := m.element(op, a)
 	if a.elem == types.KindRef {
-		m.replace(p, m.box(op.Args[2]))
+		m.objects.Replace(p, m.Boxed(op.Args[2]))
 		return
 	}
 	val := m.Reg(op.Args[2])
 	if a.elem == types.KindI1 && m.Type(op.Args[2]).Kind() != types.KindI1 {
-		bit := m.ivreg(asm.Width32)
-		m.nonzero(bit, val)
+		bit := m.Temp(asm.RegTypeInt, asm.Width32)
+		m.Truth(bit, val)
 		val = bit
 	}
 	m.put(p, a.elem, val)
@@ -1030,9 +1115,9 @@ func (m *Machine) structGet(op ssa.Operation) {
 		return
 	}
 	dst, kind := m.Reg(op.Results[0]), m.Type(op.Results[0]).Kind()
-	m.get(m.fieldAt(op), kind, dst)
+	m.Element(m.fieldAt(op), kind, dst)
 	if kind == types.KindRef {
-		m.retain(dst)
+		m.Retain(dst)
 	}
 }
 
@@ -1058,63 +1143,6 @@ func (m *Machine) structSet(op ssa.Operation) {
 	m.setField(m.fieldAt(op), op.Args[2], op.Shape.Elem)
 }
 
-// pass writes the arguments of c, boxed, to the slots of the callee frame.
-func (m *Machine) pass(c compile.Call) {
-	var made []int
-	for i, v := range c.Args {
-		m.str(m.box(v, made...), slot(c.Base+i))
-		if m.Type(v) == ssa.TypeI64 {
-			made = append(made, c.Base+i)
-		}
-	}
-}
-
-// native loads the callee's entry from Context.Natives, and leaves c to the
-// interpreter when it has none.
-func (m *Machine) native(c compile.Call) asm.VReg {
-	code := m.vreg()
-	m.ldr(code, context(jit.OffsetNatives))
-	m.ldr(code, at(code, uintptr(8*c.Callee)))
-	m.bz(code, c.Stub)
-	return code
-}
-
-// room leaves c to the interpreter unless the callee's frame and record fit
-// below Context.Top and Context.Edge, and spends one unit of the budget.
-func (m *Machine) room(c compile.Call, safepoint, resume asm.Label) {
-	end, next := m.vreg(), m.vreg()
-	m.Emit(target.LEA(end, slot(c.End)))
-	m.bcmp(target.CondA, end, context(jit.OffsetTop), c.Stub)
-	m.ldr(next, context(jit.OffsetNext))
-	m.bcmp(target.CondAE, next, context(jit.OffsetEdge), c.Stub)
-	m.Budget(safepoint, 1)
-	m.Bind(resume)
-}
-
-// enter calls the native code of c at the callee's frame. Its argument
-// registers stay live past a reload of its target. No suspension unwinds
-// through the call, as the interpreter performs each one.
-func (m *Machine) enter(c compile.Call, code asm.Operand) {
-	size := asm.Imm(8 * c.Base)
-	m.Emit(target.ADD(base, size))
-	m.arguments(c)
-	m.Emit(target.CALL(code))
-	m.Bind(c.Return)
-	if c.Point != nil {
-		c.Point.Rewinds = false
-	}
-	for i := range c.Arguments {
-		m.use(register(i))
-	}
-	for i := range c.Registers {
-		m.Emit(target.DEF(register(i)))
-	}
-	for _, u := range c.Live {
-		m.use(u)
-	}
-	m.Emit(target.SUB(base, size))
-}
-
 // arguments moves each register-convention argument of c to its register, a
 // scalar for a ref parameter as its boxed slot word.
 func (m *Machine) arguments(c compile.Call) {
@@ -1131,14 +1159,14 @@ func (m *Machine) arguments(c compile.Call) {
 // takes the results.
 func (m *Machine) returned(c compile.Call) {
 	if c.Owned {
-		m.release(m.Reg(c.Target))
+		m.Drop(m.Reg(c.Target))
 	}
 	if len(c.Registers) == 0 {
 		m.join(c)
 		return
 	}
 	for i, v := range c.Results {
-		m.take(m.Reg(v), i)
+		m.Take(m.Reg(v), i)
 	}
 	m.Bind(c.Join)
 }
@@ -1162,46 +1190,28 @@ func (m *Machine) give(i int, v asm.Reg) {
 	m.mov(narrow(reg, v.Width()), v)
 }
 
-// take moves register-convention register i to v, by v's type and width.
-func (m *Machine) take(v asm.Reg, i int) {
-	if v.Type() == asm.RegTypeFloat {
-		m.Emit(target.MOVF(v, register(i)))
-		return
-	}
-	m.mov(v, register(i))
-}
-
 // place is where slot is in memory: in this activation, the globals, or the
 // upvals.
-func (m *Machine) place(slot ssa.Slot) (asm.Mem, bool) {
+func (m *Machine) place(slot ssa.Slot) (object.Address, bool) {
 	offset := uintptr(8 * slot.Index)
 	switch {
 	case slot.Space == ssa.SpaceGlobal:
 		globals := m.vreg()
 		m.ldr(globals, context(jit.OffsetGlobals))
-		return at(globals, offset), true
+		return object.At(globals, offset), true
 	case slot.Space == ssa.SpaceLocal && slot.Base == 0:
-		return at(base, offset), true
+		return object.At(base, offset), true
 	case slot.Space == ssa.SpaceUpval && m.upvals != asm.VReg{}:
-		return at(m.upvals, offset), true
+		return object.At(m.upvals, offset), true
 	}
-	return asm.Mem{}, false
-}
-
-// guardMap deopts unless the map at heap slot addr has shape's key and element
-// kinds.
-func (m *Machine) guardMap(addr asm.VReg, shape ssa.Shape) {
-	typ, kinds := m.vreg(), m.ivreg(asm.Width32)
-	m.ldr(typ, at(m.data(addr), jit.OffsetMapTyp))
-	m.Emit(target.MOVZXW(kinds, at(typ, jit.OffsetMapTypeKinds)))
-	m.bcmp(target.CondNE, kinds, asm.Imm(int(shape.Key)|int(shape.Elem)<<8), m.Deopt(jit.ClassDeopt))
+	return object.Address{}, false
 }
 
 // guardClosure deopts unless the *types.Closure at heap slot addr calls
 // shape.Function, has type shape.Type, and holds at least shape.Captures
 // upvals.
 func (m *Machine) guardClosure(addr asm.VReg, shape ssa.Shape) {
-	data, fn := m.data(addr), m.ivreg(asm.Width32)
+	data, fn := m.objects.Data(addr), m.Temp(asm.RegTypeInt, asm.Width32)
 	m.ldr(fn, at(data, jit.OffsetClosureFn))
 	m.bcmp(target.CondNE, fn, asm.Imm(shape.Function), m.Deopt(jit.ClassDeopt))
 	m.bne(at(data, jit.OffsetClosureTyp), uint64(shape.Type), m.Deopt(jit.ClassDeopt))
@@ -1222,8 +1232,8 @@ func (m *Machine) elements(op ssa.Operation) (array, bool) {
 		m.Serve()
 		return array{}, false
 	}
-	header := m.container(m.Reg(op.Args[0]))
-	m.elems(header, shape.Elem)
+	header := m.objects.Container(m.Reg(op.Args[0]))
+	m.objects.Elems(header, shape.Elem)
 	a := array{ptr: m.vreg(), ln: m.vreg(), elem: shape.Elem}
 	m.ldr(a.ptr, at(header, 0))
 	m.ldr(a.ln, at(header, jit.OffsetSliceLen))
@@ -1232,40 +1242,36 @@ func (m *Machine) elements(op ssa.Operation) (array, bool) {
 
 // element traps unless op's index is within a, and addresses its element. An
 // index a bound proves within op's view takes no check.
-func (m *Machine) element(op ssa.Operation, a array) address {
+func (m *Machine) element(op ssa.Operation, a array) object.Address {
 	v, stride := op.Args[1], jit.Stride(a.elem)
 	if b, ok := m.bounds[v]; ok && b.view == op.Args[0] {
-		return address{Mem: at(a.ptr, 0), index: b.index, scale: stride}
+		return object.Address{Base: a.ptr, Index: b.index}
 	}
 	if offset, ok := m.offset(v, stride); ok {
 		m.bcmp(target.CondBE, a.ln, m.operand(v), m.Deopt(jit.ClassTrap))
-		return address{Mem: at(a.ptr, offset)}
+		return object.At(a.ptr, offset)
 	}
-	return address{Mem: at(a.ptr, 0), index: m.index(v, a.ln), scale: stride}
+	return object.Address{Base: a.ptr, Index: m.index(v, a.ln)}
 }
 
 // append stores v at p, an element of kind elem past the array's length.
-func (m *Machine) append(p address, elem types.Kind, v ssa.Value) {
+func (m *Machine) append(p object.Address, elem types.Kind, v ssa.Value) {
 	if elem == types.KindRef {
-		word := m.box(v)
-		m.retain(word)
-		m.stx(word, p)
+		word := m.Boxed(v)
+		m.Retain(word)
+		m.Store(p, word)
 		return
 	}
 	m.put(p, elem, m.field(v, elem))
 }
 
 // put stores val at an element of kind elem, of its storage width.
-func (m *Machine) put(p address, elem types.Kind, val asm.Reg) {
-	switch {
-	case jit.Stride(elem) == 1:
-		m.Emit(p.row(target.MOVB(p.Mem, val)))
+func (m *Machine) put(p object.Address, elem types.Kind, val asm.Reg) {
 	// A float register names its own width.
-	case jit.Stride(elem) == 4 && val.Type() == asm.RegTypeInt:
-		m.Emit(p.row(target.MOVL(p.Mem, val)))
-	default:
-		m.stx(val, p)
+	if stride := jit.Stride(elem); stride < 8 && val.Type() == asm.RegTypeInt {
+		p.Size = stride
 	}
+	m.Store(p, val)
 }
 
 // record reports whether a guard proved the operand of op a struct, and has the
@@ -1279,14 +1285,14 @@ func (m *Machine) record(op ssa.Operation) bool {
 }
 
 // fieldAt addresses the field op names.
-func (m *Machine) fieldAt(op ssa.Operation) address {
-	fields := m.fields(m.container(m.Reg(op.Args[0])))
+func (m *Machine) fieldAt(op ssa.Operation) object.Address {
+	fields := m.fields(m.objects.Container(m.Reg(op.Args[0])))
 	if offset, ok := m.offset(op.Args[1], 8); ok {
-		return address{Mem: at(fields, offset)}
+		return object.At(fields, offset)
 	}
 	index := m.vreg()
 	m.Emit(target.MOVSXD(index, m.Reg(op.Args[1])))
-	return address{Mem: at(fields, 0), index: index, scale: 8}
+	return m.advance(fields, index)
 }
 
 // offset is the constant index v scaled by size, when an address holds it.
@@ -1299,18 +1305,25 @@ func (m *Machine) offset(v ssa.Value, size int) (uintptr, bool) {
 // declaredAt addresses the field op names by the runtime field table of its
 // struct: it traps on an index past it, and deopts a field of another declared
 // kind than kind.
-func (m *Machine) declaredAt(op ssa.Operation, kind types.Kind) address {
-	data, typ := m.container(m.Reg(op.Args[0])), m.vreg()
+func (m *Machine) declaredAt(op ssa.Operation, kind types.Kind) object.Address {
+	data, typ := m.objects.Container(m.Reg(op.Args[0])), m.vreg()
 	m.ldr(typ, at(data, jit.OffsetStructTyp))
 	index := m.index(op.Args[1], at(typ, jit.OffsetStructTypeFields+jit.OffsetSliceLen))
-	row, declared := m.vreg(), m.ivreg(asm.Width32)
+	row, declared := m.vreg(), m.Temp(asm.RegTypeInt, asm.Width32)
 	m.Const(row, uint64(jit.SizeofStructField))
 	m.Emit(
 		target.IMUL(row, index), target.ADD(row, at(typ, jit.OffsetStructTypeFields)),
 		target.MOVZXB(declared, at(row, jit.OffsetStructFieldKind)),
 	)
 	m.bcmp(target.CondNE, declared, asm.Imm(kind), m.Deopt(jit.ClassDeopt))
-	return address{Mem: at(m.fields(data), 0), index: index, scale: 8}
+	return m.advance(m.fields(data), index)
+}
+
+// advance moves base past index words: an index of an access scales by its
+// size, and a field narrower than its word is one of fewer bytes.
+func (m *Machine) advance(base, index asm.VReg) object.Address {
+	m.Emit(target.Index(target.LEA(base, at(base, 0)), index, 8))
+	return object.At(base, 0)
 }
 
 // index sign-extends the i32 index v and traps unless it is within
@@ -1332,13 +1345,13 @@ func (m *Machine) fields(data asm.VReg) asm.VReg {
 
 // setField writes v to the field of kind k at p, which adopts a reference and
 // releases the one it held.
-func (m *Machine) setField(p address, v ssa.Value, k types.Kind) {
+func (m *Machine) setField(p object.Address, v ssa.Value, k types.Kind) {
 	val := m.field(v, k)
 	if k == types.KindRef {
-		m.replace(p, val)
+		m.objects.Replace(p, val)
 		return
 	}
-	m.stx(val, p)
+	m.Store(p, val)
 }
 
 // field returns v widened to a struct.Data slot's 64 bits for a field of kind
@@ -1356,12 +1369,12 @@ func (m *Machine) field(v ssa.Value, k types.Kind) asm.Reg {
 		return word
 	}
 	if k == types.KindI8 || from == types.KindI8 {
-		low := m.ivreg(asm.Width32)
+		low := m.Temp(asm.RegTypeInt, asm.Width32)
 		m.Emit(target.MOVSXB(low, src))
 		src = low
 	}
 	if k == types.KindI1 && from != types.KindI1 {
-		m.nonzero(word, src)
+		m.Truth(word, src)
 	} else {
 		m.Emit(target.MOVL(word, src))
 	}
@@ -1390,7 +1403,7 @@ func (m *Machine) pick(op ssa.Operation, b bin) {
 	m.Emit(target.SUB(b.n, asm.Imm(1)))
 	m.str(b.n, past(b.entry, jit.OffsetBinN))
 	m.ldr(b.refs, b.entry)
-	m.ldx(m.Reg(op.Results[0]), address{Mem: at(b.refs, 0), index: b.n, scale: 8})
+	m.Load(m.Reg(op.Results[0]), object.Address{Base: b.refs, Index: b.n})
 }
 
 // castable reports whether op tests a boxed word against a type native code
@@ -1419,18 +1432,18 @@ func (m *Machine) cast(op ssa.Operation, src asm.VReg, miss asm.Label) (done asm
 	if !decisive {
 		slow, done = m.Bridge()
 	}
-	m.bnref(src, miss)
-	addr := m.heap(src)
+	m.ExpectRef(src, miss)
+	addr := m.Heap(src)
 	for _, r := range list {
 		next := m.Label()
-		m.bnitab(addr, r.itab, next)
+		m.Expect(addr, r.itab, next)
 		if !r.exact {
-			m.bne(at(m.data(addr), r.typ), uint64(op.Shape.Type), slow)
+			m.bne(at(m.objects.Data(addr), r.typ), uint64(op.Shape.Type), slow)
 		}
-		m.b(hit)
+		m.Jump(hit)
 		m.Bind(next)
 	}
-	m.b(slow)
+	m.Jump(slow)
 	m.Bind(hit)
 	return done, true
 }
@@ -1470,8 +1483,8 @@ func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 func (m *Machine) castKind(src asm.Reg, k types.Kind, miss asm.Label) {
 	hit := m.Label()
 	m.inline(src, k, hit)
-	m.bnref(src, miss)
-	m.bnitab(m.heap(src), jit.Cells[k], miss)
+	m.ExpectRef(src, miss)
+	m.Expect(m.Heap(src), jit.Cells[k], miss)
 	m.Bind(hit)
 }
 
@@ -1494,25 +1507,13 @@ func (m *Machine) inline(src asm.Reg, k types.Kind, hit asm.Label) {
 // points at, loaded at its own width.
 func (m *Machine) unbox(src, dst asm.Reg, k types.Kind) {
 	inline, done := m.Label(), m.Label()
-	m.bnref(src, inline)
-	m.get(address{Mem: at(m.container(src), 0)}, k, dst)
-	m.b(done)
+	m.ExpectRef(src, inline)
+	m.Element(object.At(m.objects.Container(src), 0), k, dst)
+	m.Jump(done)
 
 	m.Bind(inline)
 	m.unboxInline(dst, src, k)
 	m.Bind(done)
-}
-
-// get loads the element of kind elem at p.
-func (m *Machine) get(p address, elem types.Kind, dst asm.Reg) {
-	switch {
-	case elem == types.KindI8:
-		m.Emit(p.row(target.MOVSXB(dst, p.Mem)))
-	case jit.Stride(elem) == 1:
-		m.Emit(p.row(target.MOVZXB(dst, p.Mem)))
-	default:
-		m.ldx(dst, p)
-	}
 }
 
 // unboxInline unboxes into dst the scalar of kind k the boxed word src holds
@@ -1523,23 +1524,10 @@ func (m *Machine) unboxInline(dst, src asm.Reg, k types.Kind) {
 	case types.KindF32, types.KindF64:
 		m.Emit(target.MOVF(dst, src))
 	case types.KindI64:
-		m.mov(dst, src)
-		m.payload(dst)
+		m.SignExtend(dst, src, types.VBits)
 	default:
 		m.mov(dst, src)
 	}
-}
-
-// text loads the bytes of the String ref refers to: its data pointer and its
-// size. It branches to miss when ref refers to anything else, null included.
-func (m *Machine) text(ref asm.Reg, miss asm.Label) (ptr, size asm.VReg) {
-	addr := m.heap(ref)
-	m.bnitab(addr, jit.Itab(types.String("")), miss)
-	data := m.data(addr)
-	size, ptr = m.vreg(), m.vreg()
-	m.ldr(size, at(data, jit.OffsetStringLen))
-	m.ldr(ptr, at(data, 0))
-	return ptr, size
 }
 
 // strcmp compares the strings of data pointers ptr and sizes size, which it
@@ -1565,18 +1553,18 @@ func (m *Machine) strcmp(size, ptr [2]asm.VReg, cond uint8) {
 	m.ldr(y, at(ptr[1], 0))
 	m.bcmp(target.CondE, x, y, step)
 	m.Emit(target.BSWAP(x), target.BSWAP(y), target.CMP(x, y))
-	m.b(out)
+	m.Jump(out)
 
 	m.Bind(step)
 	m.Emit(target.ADD(ptr[0], asm.Imm(8)), target.ADD(ptr[1], asm.Imm(8)), target.SUB(rest, asm.Imm(8)))
-	m.b(words)
+	m.Jump(words)
 
 	m.Bind(bytes)
 	m.bz(rest, tail)
 	m.Emit(target.MOVZXB(x, at(ptr[0], 0)), target.MOVZXB(y, at(ptr[1], 0)))
 	m.bcmp(target.CondNE, x, y, out)
 	m.Emit(target.ADD(ptr[0], asm.Imm(1)), target.ADD(ptr[1], asm.Imm(1)), target.SUB(rest, asm.Imm(1)))
-	m.b(bytes)
+	m.Jump(bytes)
 
 	m.Bind(tail)
 	m.Emit(target.CMP(size[0], size[1]))
@@ -1626,7 +1614,7 @@ func (m *Machine) divisor(v ssa.Value, safe func(n int64) bool) bool {
 // they are unordered or equal, so the two orders differ only there, and the
 // bits of both make a NaN or a -0.
 func (m *Machine) lesser(dst, x, y asm.VReg) {
-	least := m.fvreg(dst.Width())
+	least := m.Temp(asm.RegTypeFloat, dst.Width())
 	m.mov(least, x)
 	m.Emit(target.MINF(least, y))
 	m.mov(dst, least)
@@ -1644,10 +1632,10 @@ func (m *Machine) extreme(op ssa.Operation, row, combine func(dst, src asm.Reg) 
 	m.mov(dst, x)
 	m.bc(target.CondE, equal)
 	m.Emit(row(dst, y))
-	m.b(done)
+	m.Jump(done)
 	m.Bind(equal)
 	m.Emit(combine(dst, y))
-	m.b(done)
+	m.Jump(done)
 
 	m.Bind(nan)
 	bits, infinity := m.vreg(), m.vreg()
@@ -1671,7 +1659,7 @@ func (m *Machine) round(op ssa.Operation) rounding {
 	if width == asm.Width32 {
 		whole = 0x1p23
 	}
-	r := rounding{x: x, dst: dst, sign: m.fvreg(width), mag: m.fvreg(width), mask: m.fvreg(width), done: m.Label()}
+	r := rounding{x: x, dst: dst, sign: m.Temp(asm.RegTypeFloat, width), mag: m.Temp(asm.RegTypeFloat, width), mask: m.Temp(asm.RegTypeFloat, width), done: m.Label()}
 	fraction, limit := m.Label(), m.float(width, whole)
 	m.Const(r.mask, signBit(width))
 	m.mov(r.sign, r.mask)
@@ -1680,7 +1668,7 @@ func (m *Machine) round(op ssa.Operation) rounding {
 	m.bc(target.CondA, fraction)
 	m.mov(dst, x)
 	m.Emit(target.ADDF(dst, m.float(width, 0)))
-	m.b(r.done)
+	m.Jump(r.done)
 
 	m.Bind(fraction)
 	m.mov(dst, r.mag)
@@ -1699,7 +1687,7 @@ func (m *Machine) stepDown(r, x asm.VReg) {
 
 // float is a fresh float register that holds f.
 func (m *Machine) float(width asm.RegWidth, f float64) asm.VReg {
-	r, bits := m.fvreg(width), math.Float64bits(f)
+	r, bits := m.Temp(asm.RegTypeFloat, width), math.Float64bits(f)
 	if width == asm.Width32 {
 		bits = uint64(math.Float32bits(float32(f)))
 	}
