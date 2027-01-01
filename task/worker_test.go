@@ -309,6 +309,33 @@ func TestSubmit(t *testing.T) {
 		require.Empty(t, marks)
 	})
 
+	t.Run("returns the error of the context itself when a scope failed with it first", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		host := func(do func() error) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, do()
+			})
+		}
+		root := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild)
+			b.Emit(instr.DROP)
+			catchCode(b, func() { sleep(b, hour) })
+			b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		child := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, _, err := play(t, ctx, nil, root, child, host(func() error { return context.Canceled }), host(func() error {
+			cancel()
+			return nil
+		}))
+
+		require.Equal(t, context.Canceled, err)
+	})
+
 	t.Run("starts no queued task once a release failed", func(t *testing.T) {
 		landed := make(chan struct{}, 2)
 		signal := func(do func()) *interp.HostFunction {

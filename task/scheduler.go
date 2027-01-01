@@ -516,7 +516,7 @@ func (s *sched) i64(value types.Boxed) int64 {
 // failures, joined, or the root's exception.
 func (s *sched) result() ([]types.Boxed, error) {
 	errs := s.failed
-	if err := s.root.err; err != nil && !errors.Is(s.fault, err) {
+	if err := s.root.err; err != nil && !errors.Is(s.fault, err) && !errors.Is(err, s.fault) {
 		errs = append([]error{err}, errs...)
 	}
 	if s.fault != nil {
