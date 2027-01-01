@@ -1007,6 +1007,33 @@ func TestHostMap_Load(t *testing.T) {
 }
 
 func TestHostMap_Store(t *testing.T) {
+	t.Run("a pointer is no key of a map whose keys are copied", func(t *testing.T) {
+		type pair struct{ A int32 }
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		src := map[pair]int32{{A: 1}: 7}
+		view, err := interp.NewRegistry().Marshal(i, src)
+		require.NoError(t, err)
+		host := view.(*interp.HostMap)
+		addr, err := i.Alloc(types.NewStruct(i.Heap(), host.Type().(*types.MapType).Key.(*types.StructType), types.BoxI32(1)))
+		require.NoError(t, err)
+		pointer := types.BoxRef(addr)
+
+		require.ErrorIs(t, host.Store(i, pointer, types.BoxI32(8)), interp.ErrTypeMismatch)
+		require.NoError(t, host.Delete(i, pointer))
+		_, found, err := host.Load(i, pointer)
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Equal(t, map[pair]int32{{A: 1}: 7}, src)
+		_, _, err = host.Load(i, types.BoxRef(99))
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+
+		require.NoError(t, host.Store(i, pointer.ToValue(), types.BoxI32(8)))
+		require.Equal(t, map[pair]int32{{A: 1}: 8}, src)
+		require.NoError(t, host.Delete(i, pointer.ToValue()))
+		require.Empty(t, src)
+	})
+
 	t.Run("writes through to the Go value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		r := interp.NewRegistry()

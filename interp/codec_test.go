@@ -1987,12 +1987,11 @@ func TestRegistry_Marshal(t *testing.T) {
 			}
 		}
 
-		// A view decodes a key into its Go type, so it ignores the form and
-		// compares a Keyer pointer as Go does.
+		// A view compares a Keyer pointer as Go does.
 		require.Equal(t, map[string][]bool{
-			"array":   {true, false, true, true},
-			"struct":  {true, false, true, true},
-			"complex": {true, false, true, true},
+			"array":   {true, false, true, false},
+			"struct":  {true, false, true, false},
+			"complex": {true, false, true, false},
 			"keyer":   {true, false, false, false},
 		}, got)
 	})

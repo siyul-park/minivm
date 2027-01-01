@@ -200,6 +200,9 @@ func (h *HostMap) Len() int {
 
 // Load returns the value for key and whether it exists.
 func (h *HostMap) Load(i *Interpreter, key types.Boxed) (types.Boxed, bool, error) {
+	if !h.accepts(i, key) {
+		return 0, false, nil
+	}
 	k, err := h.key(i, key)
 	if err != nil {
 		return 0, false, err
@@ -217,8 +220,12 @@ func (h *HostMap) Load(i *Interpreter, key types.Boxed) (types.Boxed, bool, erro
 	return result, true, nil
 }
 
-// Store stores val for key.
+// Store stores val for key. A pointer, which no key the Go map copies equals, is
+// ErrTypeMismatch.
 func (h *HostMap) Store(i *Interpreter, key, val types.Boxed) error {
+	if !h.accepts(i, key) {
+		return ErrTypeMismatch
+	}
 	k, err := h.key(i, key)
 	if err != nil {
 		return err
@@ -237,6 +244,9 @@ func (h *HostMap) Store(i *Interpreter, key, val types.Boxed) error {
 
 // Delete removes the entry of key.
 func (h *HostMap) Delete(i *Interpreter, key types.Boxed) error {
+	if !h.accepts(i, key) {
+		return nil
+	}
 	k, err := h.key(i, key)
 	if err != nil {
 		return err
@@ -373,6 +383,16 @@ func (h *HostArray) slice() (reflect.Value, bool) {
 // Go side replaced is the one every access reaches.
 func (h *HostMap) value() reflect.Value {
 	return reflect.NewAt(h.rtyp, h.ptr).Elem()
+}
+
+// accepts reports whether the Go map can hold key: one it copies is a value, and
+// a pointer to an object with both forms equals none.
+func (h *HostMap) accepts(i *Interpreter, key types.Boxed) bool {
+	if key.ByValue() || !copied(h.rtyp.Key()) || key.IsRef() && !i.heap.Alive(key.Ref()) {
+		return true
+	}
+	pointer, value := i.heap.Forms(key)
+	return !pointer || !value
 }
 
 // key decodes a VM key into the Go key type, which is what makes a key the
