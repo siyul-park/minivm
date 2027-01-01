@@ -51,7 +51,7 @@ type emitter struct {
 	// trees is, by block, the tree result of each of its first operations.
 	trees [][]int
 	// empty lists, by block, the operations a walk of it last found the operand
-	// stack empty at.
+	// stack empty at, but for the walker of a walk's body.
 	empty [][]int
 	// index is the position in its block of the operation that defines a value.
 	index map[ssa.Value]int
@@ -121,8 +121,9 @@ func emit(m *pass.Manager, function *ssa.Function, constants *pool, module bool,
 // and walks again what the home may change: the blocks that mention the value,
 // their successors, which take what they leave on the stack, and the branches
 // that stop keeping it. The block that defines it is walked from the last point
-// before the definition at which the operand stack was empty: nothing there
-// waits for a later operation, so the code before it is the same either way.
+// before the definition at which the operand stack was empty, or held only the
+// walker of the loop: nothing there waits for a later operation, so the code
+// before it is the same either way.
 func (e *emitter) search() bool {
 	clear(e.trees)
 	e.home = make(map[ssa.Value]int, len(e.homed))
@@ -980,10 +981,13 @@ func (e *emitter) walk() bool {
 }
 
 // block walks block id from the operation at from, where the operand stack is
-// empty unless that is the first. It reports false, with the value needed, when
-// the stack does not hold one where it is read.
+// empty but for a walker unless that is the first. It reports false, with the
+// value needed, when the stack does not hold one where it is read.
 func (e *emitter) block(id, from int) bool {
 	e.stack, e.base = nil, 0
+	if walker, ok := e.walks[id]; ok {
+		e.stack, e.base = []ssa.Value{walker}, 1
+	}
 	e.at = e.function.Block(id).Source()
 	if from == 0 && !e.open(id) {
 		return false
@@ -991,7 +995,7 @@ func (e *emitter) block(id, from int) bool {
 	at, _ := slices.BinarySearch(e.empty[id], from)
 	e.empty[id] = e.empty[id][:at]
 	for i := from; i < len(e.ops[id]); i++ {
-		if len(e.stack) == 0 {
+		if len(e.stack) == e.base {
 			e.empty[id] = append(e.empty[id], i)
 		}
 		operation := e.ops[id][i]
@@ -1123,10 +1127,6 @@ func (e *emitter) inverts(id int) bool {
 
 func (e *emitter) open(id int) bool {
 	params := e.function.Block(id).Params
-	e.stack, e.base = nil, 0
-	if walker, ok := e.walks[id]; ok {
-		e.stack, e.base = []ssa.Value{walker}, 1
-	}
 	if id == 0 {
 		return len(params) == 0
 	}

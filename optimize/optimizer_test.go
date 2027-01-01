@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -744,9 +743,16 @@ func TestOptimizer_Add(t *testing.T) {
 func BenchmarkOptimizer_Optimize(b *testing.B) {
 	// rounds is a function of n instructions that mixes its locals as a hash
 	// does, whose rotations read a value twice, with a branch every block
-	// instructions.
-	rounds := func(n, block int) *program.Program {
-		f := types.NewFunctionBuilder(&types.FunctionType{Params: slices.Repeat([]types.Type{types.TypeI32()}, 2), Returns: []types.Type{types.TypeI32()}})
+	// instructions. With walk it does so in the body of a loop over an array.
+	rounds := func(n, block int, walk bool) *program.Program {
+		i32 := types.TypeI32()
+		f := instr.NewBuilder()
+		loop, body, done := f.Label(), f.Label(), f.Label()
+		if walk {
+			f.Emit(instr.CONST_GET, 1).Emit(instr.ARRAY_ITER, 0)
+			f.Bind(loop).Resume([]uint64{0}, body).Br(done)
+			f.Bind(body).Emit(instr.SWAP).Emit(instr.LOCAL_SET, 0)
+		}
 		for at, next := 0, block; at < n; at += 16 {
 			f.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_MUL).Emit(instr.I32_CONST, uint64(at)).Emit(instr.I32_ADD)
 			f.Emit(instr.DUP).Emit(instr.I32_CONST, 7).Emit(instr.I32_SHL)
@@ -758,22 +764,40 @@ func BenchmarkOptimizer_Optimize(b *testing.B) {
 				f.Emit(instr.LOCAL_GET, 0).BrIf(skip).Emit(instr.I32_CONST, uint64(at)).Emit(instr.LOCAL_SET, 1).Bind(skip)
 			}
 		}
-		f.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
-		return program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithConstants(f.MustBuild()))
-	}
-	for _, n := range []int{1_000, 10_000, 100_000} {
-		for name, block := range map[string]int{"blocks": 64, "block": n} {
-			b.Run(fmt.Sprintf("%s/%d", name, n), func(b *testing.B) {
-				for b.Loop() {
-					// Optimize rewrites the program in place.
-					b.StopTimer()
-					prog := rounds(n, block)
-					b.StartTimer()
-					_, err := optimize.New(optimize.O2).Optimize(prog)
-					require.NoError(b, err)
-				}
-			})
+		if walk {
+			f.Br(loop).Bind(done)
 		}
+		code, err := f.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.RETURN).Assemble()
+		require.NoError(b, err)
+		function := types.NewFunction(&types.FunctionType{Params: []types.Type{i32, i32}, Returns: []types.Type{i32}}, nil, code)
+		item := &types.Tag{Type: &types.FunctionType{Params: []types.Type{i32}}}
+		return program.New([]instr.Instruction{instr.MustNew(instr.NOP)},
+			program.WithConstants(function, types.TypedArray[int32]{1, 2, 3}), program.WithTags(item))
+	}
+	for _, bb := range []struct {
+		name     string
+		n, block int
+		walk     bool
+	}{
+		{"blocks/1000", 1_000, 64, false},
+		{"blocks/10000", 10_000, 64, false},
+		{"blocks/100000", 100_000, 64, false},
+		{"block/1000", 1_000, 1_000, false},
+		{"block/10000", 10_000, 10_000, false},
+		{"block/100000", 100_000, 100_000, false},
+		{"walk/1000", 1_000, 1_000, true},
+		{"walk/10000", 10_000, 10_000, true},
+	} {
+		b.Run(bb.name, func(b *testing.B) {
+			for b.Loop() {
+				// Optimize rewrites the program in place.
+				b.StopTimer()
+				prog := rounds(bb.n, bb.block, bb.walk)
+				b.StartTimer()
+				_, err := optimize.New(optimize.O2).Optimize(prog)
+				require.NoError(b, err)
+			}
+		})
 	}
 }
 
