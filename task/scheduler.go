@@ -143,8 +143,8 @@ func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
 	s.ready = append(s.ready, wake{task: t})
 	s.loop()
 	s.reap(halt)
-	if s.fault == nil && len(s.failed) > 0 {
-		// A release that reap ran may have ended the context.
+	if s.fault == nil && s.broken() {
+		// A release after the loop's last look may have ended the context.
 		s.fault = ctx.Err()
 	}
 	return s.result()
@@ -379,16 +379,11 @@ func (s *sched) take(vm *interp.Interpreter, err error) bool {
 	if err == nil {
 		return false
 	}
-	failed, rest := split(vm, err)
+	failed, rest, _ := split(vm, err, s.ctx.Err())
 	if len(failed) == 0 {
 		return false
 	}
-	done := s.ctx.Err()
-	for _, each := range rest {
-		if interp.ErrorCode(each) != Cancelled && (done == nil || !errors.Is(each, done)) {
-			s.failed = append(s.failed, each)
-		}
-	}
+	s.failed = append(s.failed, rest...)
 	for _, each := range failed {
 		if !slices.Contains(s.failed, each) {
 			s.failed = append(s.failed, each)
@@ -533,21 +528,30 @@ func (s *sched) result() ([]types.Boxed, error) {
 	return nil, s.root.exc
 }
 
-// split returns the release failures of vm that err joins, and its other parts.
-func split(vm *interp.Interpreter, err error) (failed, rest []error) {
+// split returns the release failures of vm that err joins, and the rest of err
+// without a cancellation and the echo of done, the error of the ended context.
+// whole reports that err is all rest, which then is err itself.
+func split(vm *interp.Interpreter, err, done error) (failed, rest []error, whole bool) {
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if r, ok := e.(*interp.ReleaseError); ok && r.Of(vm) {
-			return []error{r}, nil
+			return []error{r}, nil, false
 		}
 		if joined, ok := e.(interface{ Unwrap() []error }); ok {
+			whole = true
 			for _, each := range joined.Unwrap() {
-				f, r := split(vm, each)
-				failed, rest = append(failed, f...), append(rest, r...)
+				f, r, w := split(vm, each, done)
+				failed, rest, whole = append(failed, f...), append(rest, r...), whole && w
 			}
-			return failed, rest
+			if whole {
+				rest = []error{err}
+			}
+			return failed, rest, whole
 		}
 	}
-	return nil, []error{err}
+	if interp.ErrorCode(err) == Cancelled || done != nil && errors.Is(err, done) {
+		return nil, nil, false
+	}
+	return nil, []error{err}, true
 }
 
 // of returns the scheduler of the Run that i executes, or nil outside one.

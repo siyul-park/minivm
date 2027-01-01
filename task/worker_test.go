@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -517,6 +518,53 @@ func TestSubmit(t *testing.T) {
 			require.NotErrorIs(t, err, context.Canceled)
 			var failure *interp.ReleaseError
 			require.ErrorAs(t, err, &failure)
+		})
+
+		t.Run("the end of the context the release of the last task cancels", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			root := fn(t, func(b *instr.Builder) {
+				spawn(b, cChild)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			returns := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.RETURN)
+			})
+			closes := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+				func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+					addr, err := i.Alloc(&closer{types.Null, cancel})
+					results[0] = types.BoxRef(addr)
+					return 1, nil, err
+				})
+
+			_, _, err := play(t, ctx, nil, root, returns, closes)
+
+			require.EqualError(t, err, "context canceled\nclose of *task_test.closer: close")
+		})
+
+		t.Run("the whole error of a host function", func(t *testing.T) {
+			failed := fmt.Errorf("host: %w", errors.Join(boom, errors.New("bang")))
+			cancelled := fmt.Errorf("host: %w", errors.Join(types.WrapError(task.Cancelled, errors.New("stop")), boom))
+			for _, tt := range []struct {
+				err   error
+				whole bool
+			}{{failed, true}, {cancelled, false}} {
+				root := fn(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, cChild).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				})
+				fails := interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+					addr, err := i.Alloc(&closer{Value: types.Null})
+					require.NoError(t, err)
+					i.Heap().Release(types.BoxRef(addr))
+					return 0, nil, tt.err
+				})
+
+				_, _, err := play(t, context.Background(), nil, root, fails)
+
+				require.ErrorIs(t, err, errClose)
+				require.ErrorIs(t, err, boom)
+				require.Equal(t, tt.whole, errors.Is(err, tt.err))
+			}
 		})
 
 		t.Run("the first error of the scope", func(t *testing.T) {
