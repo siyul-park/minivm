@@ -944,6 +944,42 @@ func TestHeap_Equal(t *testing.T) {
 	})
 }
 
+func TestHeap_Forms(t *testing.T) {
+	h := newHeap()
+	add := func(v types.Value) types.Boxed { return types.BoxRef(h.Add(v)) }
+	structs := types.NewStructType(types.NewStructField(types.TypeI32()))
+	maps := types.NewMapType(types.TypeI32(), types.TypeI32())
+
+	for _, tt := range []struct {
+		name           string
+		word           types.Boxed
+		pointer, value bool
+	}{
+		{"null", types.BoxedNull, true, true},
+		{"scalar", types.BoxI32(1), false, true},
+		{"float", types.BoxF64(1), false, true},
+		{"string", add(types.String("a")), false, true},
+		{"i64 cell", add(types.I64(1 << 50)), false, true},
+		{"struct", add(types.NewStruct(h, structs)), true, true},
+		{"array", add(types.NewArray(h, types.NewArrayType(types.TypeAny()), 0)), true, true},
+		{"typed array of i1", add(types.TypedArray[bool]{}), true, true},
+		{"typed array of i8", add(types.TypedArray[int8]{}), true, true},
+		{"typed array of i32", add(types.TypedArray[int32]{}), true, true},
+		{"typed array of i64", add(types.TypedArray[int64]{}), true, true},
+		{"typed array of f32", add(types.TypedArray[float32]{}), true, true},
+		{"typed array of f64", add(types.TypedArray[float64]{}), true, true},
+		{"keyer", add(&keyer{name: "a"}), true, true},
+		{"map", add(types.NewMap(h, maps, 0)), true, false},
+		{"error", add(types.NewError(h, types.ErrorCodeNone, "x", types.BoxedNull)), true, false},
+		{"function", add(types.NewFunction(&types.FunctionType{}, nil, nil)), true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pointer, value := h.Forms(tt.word)
+			require.Equal(t, [2]bool{tt.pointer, tt.value}, [2]bool{pointer, value})
+		})
+	}
+}
+
 // TestOwnership states the one rule of everything that holds references: a
 // method borrows what it is given, counts what the container keeps, releases
 // what the change removed, and returns a removed word with its reference.

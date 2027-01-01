@@ -57,7 +57,7 @@ A boxed NaN keeps its sign but not its payload:
 └─────────┴───────┴───────────┴───┴────────────────────┘
 ```
 
-V, bit 32, says how the reference compares: a clear V makes a pointer, which compares by identity, and a set V a value reference, which compares by content. V belongs to the word, not to the object or its type, so one object can be reached both ways. `Boxed.ToValue` sets V, `Boxed.ToPointer` clears it, and `Boxed.ByValue` reads it; all three leave a null and a non-reference alone. Reference counting and object access read the heap index only. `types.Ref` holds the index only, so a reference that passes through it (`Unbox`) comes back a pointer. `Interpreter.Copy` keeps V on every word it copies.
+V, bit 32, says how the reference compares: a clear V makes a pointer, which compares by identity, and a set V a value reference, which compares by content. V belongs to the word, not to the object or its type, so one object can be reached both ways. `Boxed.ToValue` sets V, `Boxed.ToPointer` clears it, and `Boxed.ByValue` reads it; all three leave a null and a non-reference alone. In bytecode, `ref.to_value` and `ref.to_pointer` set and clear it, and `Heap.Forms` decides which forms an object has (`instruction-set.md`). Reference counting and object access read the heap index only. `types.Ref` holds the index only, so a reference that passes through it (`Unbox`) comes back a pointer. `Interpreter.Copy` keeps V on every word it copies.
 
 ## Zero
 
@@ -122,7 +122,7 @@ A map key is one table word whose form depends on the map's key kind (`memory-mo
 
 A map keeps the key word it was first stored with, V included, and iteration returns that word.
 
-Keys compare as `types.Heap.Equal` does, in every map:
+Keys compare as `types.Heap.Equal` does, in every map, and `ref.eq` and `ref.ne` apply the same rule to their operands in every execution tier:
 
 | Operands | Equal when |
 |---|---|
@@ -139,8 +139,6 @@ A value reference holding a `NaN` equals nothing, itself included.
 The hash of a key is its base hash: the table word, except the content hash `String.Hash` (which mixes the process `Hashkey`) for a `String`, the value for a wide `I64` cell, a hash of the content for a value reference to a struct, array, or `Keyer` (a struct and an array mix their field or element hashes in order with `Hashkey`, a `Keyer` uses its `Hash`), and the entry's order position for a `NaN` or a value reference holding one. No key finds such an entry, so each store adds one that only `map.clear` removes, and those entries spread across the table instead of sharing one probe.
 
 A comparison or hash has a budget: each struct, array of references, field, and reference element costs one, and so does every 64 bytes of a `String` or of a scalar array's elements. Visiting a field or element past the budget, as a value reference that holds itself does, panics with `types.ErrCompareLimit` before the map changes. A `String` or scalar array is compared and hashed whole, so one is within the budget at any length, alone or as the last field or element.
-
-Native code does not yet follow this rule for a value reference key in an `any` map: it both hashes and matches by the key word.
 
 ## Native Representation
 

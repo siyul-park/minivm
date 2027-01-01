@@ -85,7 +85,7 @@ Query them with `op.Reads(effect)` and `op.Writes(effect)`. Rules:
 - allocating a container writes `Heap`; overwriting the contents of one both reads and writes it, which is where a replaced reference is released;
 - `call`, `return_call`, `resume`, and `resume_throw` write `Frame`: each enters a function, a continuation's for the last two, and takes every operand it pops;
 - `op.IsPure()` is derived, not declared: an opcode that reads nothing, writes nothing, and pushes at least one value computes from its operands alone, so a consumer `MAY` number, fold, or reorder it.
-- `op.Traps()` is declared: integer `div` and `rem`, and float `div`, `rem`, and `mod`, trap on a zero divisor of either sign (a NaN divisor is no zero), `ref.cast` on a value its type does not admit, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
+- `op.Traps()` is declared: integer `div` and `rem`, and float `div`, `rem`, and `mod`, trap on a zero divisor of either sign (a NaN divisor is no zero), `ref.cast` on a value its type does not admit, `ref.eq` and `ref.ne` past the comparison limit (`value-representation.md`, Map Key Words), `ref.to_value` and `ref.to_pointer` on an object without the form asked for, and `resume` and `resume_throw` on a consumed, running, or mistyped continuation. A trapping opcode can still be pure, so a consumer `MAY` number equal occurrences, but it `MUST NOT` remove one whose result is unused or hoist one the program might not run.
 
 New opcodes `MUST` declare effects beside stack effects in `instr/type.go`; consumers `MUST` query `instr` rather than re-derive effects.
 
@@ -124,8 +124,10 @@ One opcode per row, in opcode-value order.
 | References | `REF_TEST` | `ref.test` | ◐ | pushes an `i1` that is true exactly when `REF_CAST` of the same type would not trap: a struct that extends the type tests true, and a scalar word tests true for its own scalar type and for `any` only; lowered for scalar types, inline or a heap cell, and for struct, array, map, function, string and error types by itab and declared type (`jit-internals.md`, Cast inline); any other object is served |
 | References | `REF_CAST` | `ref.cast` | ◐ | lowered for scalar types, inline or a heap cell, a miss deoptimizes to the trap; a cast to a scalar type yields the value, so a cell is unboxed and released and its identity is not carried past the cast, except that a wide i64 stays a cell; a cast to any other type leaves the operand as it was; a cast of an operand that already has a scalar kind is served; a cast to a reference type is inline as `REF_TEST` is |
 | References | `REF_IS_NULL` | `ref.is_null` | ✅ | |
-| References | `REF_EQ` | `ref.eq` | ✅ | two `i64` cells compare by value, any other words by identity |
-| References | `REF_NE` | `ref.ne` | ✅ | two `i64` cells compare by value, any other words by identity |
+| References | `REF_EQ` | `ref.eq` | ◐ | equality of `value-representation.md`, Map Key Words; traps `ErrCompareLimit` past the comparison budget; native code compares two value references in the interpreter |
+| References | `REF_NE` | `ref.ne` | ◐ | the negation of `ref.eq`, with the same trap |
+| References | `REF_TO_VALUE` | `ref.to_value` | ◐ | yields the operand as a value reference and keeps its static type; null, a scalar, a `String`, and an `I64` cell pass unchanged, a struct, array, or `types.Keyer` becomes a value reference, and any other object traps `ErrTypeMismatch`; copies nothing; lowered for null, scalars, structs, and arrays, any other operand is served |
+| References | `REF_TO_POINTER` | `ref.to_pointer` | ◐ | yields the operand as a pointer and keeps its static type; a scalar, a `String`, and an `I64` cell trap `ErrTypeMismatch`, null and every other object pass as pointers; copies nothing; lowered for null, value references to objects, structs, and arrays, any other operand is served |
 | Integers | `I32_CONST` | `i32.const` | ✅ | |
 | Integers | `I32_ADD` | `i32.add` | ✅ | |
 | Integers | `I32_SUB` | `i32.sub` | ✅ | |
@@ -372,7 +374,7 @@ A negative size or count of an array or map operation `MUST` trap with `ErrIndex
 
 ### Strings
 
-All string comparisons are by content and require string operands. Mismatches `MUST` trap `ErrTypeMismatch`; `REF_EQ`/`REF_NE` test identity, except that two heap `i64` cells are equal when their integers are: a wide `i64` is a cell only by representation. Ordering compares bytes as unsigned values, lexicographically.
+All string comparisons are by content and require string operands. Mismatches `MUST` trap `ErrTypeMismatch`; `REF_EQ`/`REF_NE` follow `value-representation.md`, Map Key Words. Ordering compares bytes as unsigned values, lexicographically.
 
 `string.len` is the UTF-8 byte length, not the code point count.
 

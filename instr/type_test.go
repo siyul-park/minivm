@@ -211,6 +211,16 @@ func TestOpcode_Traps(t *testing.T) {
 		require.True(t, instr.RESUME_THROW.Traps())
 	})
 
+	t.Run("marks ref.eq and ref.ne, which trap on a comparison that reaches too much", func(t *testing.T) {
+		require.True(t, instr.REF_EQ.Traps())
+		require.True(t, instr.REF_NE.Traps())
+	})
+
+	t.Run("marks ref.to_value and ref.to_pointer, which trap on an object without the form", func(t *testing.T) {
+		require.True(t, instr.REF_TO_VALUE.Traps())
+		require.True(t, instr.REF_TO_POINTER.Traps())
+	})
+
 	t.Run("leaves an operation total over its operands unmarked", func(t *testing.T) {
 		require.False(t, instr.I32_ADD.Traps())
 		require.False(t, instr.F64_MUL.Traps())

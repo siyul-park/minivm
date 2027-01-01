@@ -411,6 +411,20 @@ func (h *Heap) Equal(x, y Boxed) bool {
 	return h.equal(x, y, &budget)
 }
 
+// Forms reports whether v can be a pointer and whether it can be a value
+// reference. A scalar, a String, and an I64 cell are values only; a struct, an
+// array, and a Keyer can be either; anything else is a pointer only; null is
+// both.
+func (h *Heap) Forms(v Boxed) (pointer, value bool) {
+	switch {
+	case v.Kind() != KindRef:
+		return false, true
+	case v.Ref() == 0:
+		return true, true
+	}
+	return forms(h.At(v.Ref()))
+}
+
 // exhaust calls Hooks.Exhaust for Add of v, and releases what v references
 // when it panics.
 func (h *Heap) exhaust(v Value) {
@@ -650,13 +664,20 @@ func (h *Heap) refs(v Value) []Ref {
 // content returns the value the reference v names and whether it compares by
 // content.
 func (h *Heap) content(v Boxed) (Value, bool) {
-	switch x := h.At(v.Ref()).(type) {
+	x := h.At(v.Ref())
+	pointer, value := forms(x)
+	return x, value && (!pointer || v.ByValue())
+}
+
+// forms is Forms of the object x.
+func forms(x Value) (pointer, value bool) {
+	switch x.(type) {
 	case String, I64:
-		return x, true
+		return false, true
 	case *Struct, *Array, TypedArray[bool], TypedArray[int8], TypedArray[int32], TypedArray[int64], TypedArray[float32], TypedArray[float64], Keyer:
-		return x, v.ByValue()
+		return true, true
 	default:
-		return x, false
+		return true, false
 	}
 }
 

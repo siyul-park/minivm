@@ -282,6 +282,8 @@ const (
 	OpRefIsNull
 	OpRefTest
 	OpRefCast
+	OpRefToValue
+	OpRefToPointer
 
 	OpStringCmp
 	OpStringLen
@@ -395,6 +397,7 @@ var opNames = [...]string{
 	OpFloatCmp: "float.cmp", OpFloatFPExt: "float.fpext", OpFloatFPTrunc: "float.fptrunc",
 	OpFloatFPToSISat: "float.fptosi.sat", OpFloatFPToUISat: "float.fptoui.sat", OpFloatBitcast: "float.bitcast",
 	OpRefCmp: "ref.cmp", OpRefIsNull: "ref.is_null", OpRefTest: "ref.test", OpRefCast: "ref.cast",
+	OpRefToValue: "ref.to_value", OpRefToPointer: "ref.to_pointer",
 	OpStringCmp: "string.cmp", OpStringLen: "string.len",
 	OpArrayNewDefault: "array.new_default", OpArrayGet: "array.get", OpArraySet: "array.set", OpArrayLen: "array.len",
 	OpStructNewDefault: "struct.new_default", OpStructGet: "struct.get", OpStructSet: "struct.set",
@@ -441,7 +444,9 @@ var effects = [OpNext + 1]effect{
 	OpCall:             {reads: instr.Global | instr.Upval | instr.Heap, writes: instr.Global | instr.Upval | instr.Heap | instr.Frame | instr.Branch},
 	OpRefTest:          {reads: instr.Heap},
 	OpRefCast:          {reads: instr.Heap, traps: true},
-	OpRefCmp:           {reads: instr.Heap},
+	OpRefCmp:           {reads: instr.Heap, traps: true},
+	OpRefToValue:       {reads: instr.Heap, traps: true},
+	OpRefToPointer:     {reads: instr.Heap, traps: true},
 	OpStringCmp:        {reads: instr.Heap},
 	OpStringLen:        {reads: instr.Heap},
 	OpArrayNewDefault:  {writes: instr.Heap},

@@ -98,6 +98,8 @@ func TestModule_Step(t *testing.T) {
 		{"a field read of a constant index yields the field", instr.MustNew(instr.STRUCT_GET), stack{ref(record), k}, 2, []types.Type{str}},
 		{"a field read of a computed index yields a result known only at run time", instr.MustNew(instr.STRUCT_GET), stack{ref(record), n}, 2, []types.Type{nil}},
 		{"a map lookup yields the element and whether it was there", instr.MustNew(instr.MAP_LOOKUP), stack{ref(counts), ref(str)}, 2, []types.Type{i64, types.TypeI1()}},
+		{"a change to a value reference keeps the operand's type", instr.MustNew(instr.REF_TO_VALUE), stack{ref(record)}, 1, []types.Type{record}},
+		{"a change to a pointer of an unknown reference yields any", instr.MustNew(instr.REF_TO_POINTER), stack{ref(nil)}, 1, []types.Type{types.TypeAny()}},
 		{"a cast of a reference yields the type it names", instr.MustNew(instr.REF_CAST, 1), stack{ref(nil)}, 1, []types.Type{record}},
 		{"an array of a constant count takes its elements", instr.MustNew(instr.ARRAY_NEW, 0), stack{of(types.KindF64), k}, 2, []types.Type{floats}},
 		{"a struct takes a value per field", instr.MustNew(instr.STRUCT_NEW, 1), stack{n, ref(str)}, 2, []types.Type{record}},

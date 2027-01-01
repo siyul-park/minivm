@@ -16,6 +16,9 @@ const (
 	VBits = 52 - TBits
 	// VMask selects the payload bits.
 	VMask = (1 << VBits) - 1
+	// ValueBit marks a reference word that compares by content, above the 32
+	// bits that address the heap.
+	ValueBit = 1 << 32
 )
 
 const (
@@ -36,9 +39,6 @@ const (
 	exponent = 0x7FF << 52
 	// refTag is the top of a reference word once its payload is shifted away.
 	refTag = (exponent | uint64(KindRef)<<VBits) >> VBits
-	// valueBit marks a reference word that compares by content, above the 32
-	// bits that address the heap.
-	valueBit = 1 << 32
 )
 
 var _ Value = Boxed(0)
@@ -213,7 +213,7 @@ func (v Boxed) Ref() int {
 // a v that is not a reference are returned unchanged.
 func (v Boxed) ToValue() Boxed {
 	if v.IsRef() && v.Ref() != 0 {
-		return v | valueBit
+		return v | ValueBit
 	}
 	return v
 }
@@ -222,7 +222,7 @@ func (v Boxed) ToValue() Boxed {
 // that is not a reference are returned unchanged.
 func (v Boxed) ToPointer() Boxed {
 	if v.IsRef() && v.Ref() != 0 {
-		return v &^ valueBit
+		return v &^ ValueBit
 	}
 	return v
 }
@@ -230,7 +230,7 @@ func (v Boxed) ToPointer() Boxed {
 // ByValue reports whether v is a value reference. A null and a v that is not a
 // reference are not.
 func (v Boxed) ByValue() bool {
-	return v.IsRef() && v.Ref() != 0 && v&valueBit != 0
+	return v.IsRef() && v.Ref() != 0 && v&ValueBit != 0
 }
 
 // Word returns v's native word: i1 as 0 or 1, i8 and i32 as a zero-extended

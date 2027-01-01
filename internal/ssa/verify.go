@@ -242,7 +242,7 @@ func modelled(function *Function, o Operation) error {
 	switch {
 	case o.Op >= OpIntClz && o.Op <= OpIntSExt32, o.Op >= OpFloatNeg && o.Op <= OpFloatNearest,
 		o.Op == OpIntSExt, o.Op == OpIntZExt, o.Op == OpIntWrap, o.Op == OpIntSIToFP, o.Op == OpIntUIToFP, o.Op == OpIntBitcast,
-		o.Op >= OpFloatFPExt && o.Op <= OpFloatBitcast, o.Op == OpRefIsNull, o.Op == OpRefTest, o.Op == OpRefCast, o.Op == OpStringLen,
+		o.Op >= OpFloatFPExt && o.Op <= OpFloatBitcast, o.Op == OpRefIsNull, o.Op == OpRefTest, o.Op == OpRefCast, o.Op == OpRefToValue, o.Op == OpRefToPointer, o.Op == OpStringLen,
 		o.Op == OpArrayNewDefault, o.Op == OpArrayLen, o.Op == OpMapLen:
 		in = 1
 	case o.Op == OpSelect:
@@ -344,7 +344,7 @@ func modelled(function *Function, o Operation) error {
 			return bad("compares non-refs into a non-i1")
 		}
 		if o.Cond != CondEQ && o.Cond != CondNE {
-			return bad("compares refs by identity only")
+			return bad("orders refs")
 		}
 	case o.Op == OpRefIsNull:
 		if arg(0) != TypeRef || res(0) != TypeI1 {
@@ -357,6 +357,10 @@ func modelled(function *Function, o Operation) error {
 	case o.Op == OpRefCast:
 		if res(0) != arg(0) && (arg(0) != TypeRef || res(0) != TypeOf(o.Shape.Elem)) {
 			return bad("casts into another type")
+		}
+	case o.Op == OpRefToValue || o.Op == OpRefToPointer:
+		if arg(0) != TypeRef || res(0) != TypeRef {
+			return bad("changes the form of a non-ref")
 		}
 	case o.Op == OpStringCmp:
 		if arg(0) != TypeRef || arg(1) != TypeRef || res(0) != TypeI1 {

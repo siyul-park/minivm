@@ -32,6 +32,9 @@ import (
 
 type upperCodec byte
 
+// keyed is a host value compared by its name.
+type keyed struct{ name string }
+
 type trackedValue struct {
 	refs   []types.Ref
 	closed int
@@ -4225,7 +4228,23 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "call"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), suspendedParamRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), suspendedParamRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations(), formRows(), trappedForms(), transportRows(), cyclicRows(), aliasRows())
+
+func (k *keyed) Kind() types.Kind { return types.KindRef }
+
+func (k *keyed) Type() types.Type { return types.TypeAny() }
+
+func (k *keyed) String() string { return "keyed(" + k.name + ")" }
+
+func (k *keyed) Hash() uint64 { return uint64(len(k.name)) }
+
+func (k *keyed) Equal(other types.Value) bool {
+	if k.name == "fails" {
+		panic(errPause)
+	}
+	o, ok := other.(*keyed)
+	return ok && o.name == k.name
+}
 
 func (v *traceOnly) Kind() types.Kind { return types.KindRef }
 
@@ -7597,7 +7616,7 @@ func comparedRows() []runTest {
 		}
 		rows = append(rows, runTest{name: instr.TypeOf(op).Mnemonic + " tells refs, nulls and i64 values apart", program: compareProgram(types.TypeAny(), []types.Value{types.String("same"), types.String("same")}, len(want), load, op), values: hits(want)})
 	}
-	return rows
+	return append(rows, equalityRows()...)
 }
 
 // compareProgram loads every pair into locals of its own ahead of the first
@@ -10446,6 +10465,681 @@ func constantOf(typ types.Type) instr.Instruction {
 		return instr.MustNew(instr.F64_CONST, 0x3ff8000000000000)
 	}
 	return instr.MustNew(instr.CONST_GET, 0)
+}
+
+// equalityRows apply ref.eq and ref.ne, stored and branched on, to every ordered
+// pair of values read from an array, so no operand is a constant, and, in the
+// rows with a lookup, agree with a map[any] looking up y after storing x. Values
+// of one nonzero class are equal and no others are. Native code compares the
+// rows without a lookup and without value references with no exit.
+func equalityRows() []runTest {
+	const passes = 4
+	record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	float := types.NewStructType(types.NewStructField(types.TypeF64()))
+	anys := types.NewArrayType(types.TypeAny())
+	ints := types.NewArrayType(types.TypeI32())
+	table := types.NewMapType(types.TypeAny(), types.TypeI32())
+	empty := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+	constants := []types.Value{
+		types.I1(true), types.I8(1), types.I32(1), types.I64(1), types.F32(1), types.F64(1), types.String("same"), types.String("other"),
+		&keyed{"a"}, &keyed{"a"}, &keyed{"b"}, empty,
+	}
+	type item struct {
+		class int
+		push  func(b *instr.Builder)
+	}
+	constant := func(n uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(instr.CONST_GET, n) }
+	}
+	op := func(code instr.Opcode, word uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(code, word) }
+	}
+	built := func(n uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, n).Emit(instr.STRING_ENCODE_UTF32).Emit(instr.STRING_NEW_UTF32)
+		}
+	}
+	object := func(typ uint64, field func(b *instr.Builder)) func(b *instr.Builder) {
+		return func(b *instr.Builder) {
+			field(b)
+			b.Emit(instr.STRUCT_NEW, typ)
+		}
+	}
+	// kept builds an object into shared slot n; shared pushes it again.
+	const slot = 9
+	kept := func(n uint64, push func(b *instr.Builder)) func(b *instr.Builder) {
+		return func(b *instr.Builder) {
+			push(b)
+			b.Emit(instr.LOCAL_TEE, slot+n)
+		}
+	}
+	shared := func(n uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, slot+n) }
+	}
+	byValue := func(push func(b *instr.Builder)) func(b *instr.Builder) {
+		return func(b *instr.Builder) {
+			push(b)
+			b.Emit(instr.REF_TO_VALUE)
+		}
+	}
+	failure := func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ERROR_NEW) }
+	sized := func(code instr.Opcode, typ uint64, n uint64) func(b *instr.Builder) {
+		return func(b *instr.Builder) { b.Emit(instr.I32_CONST, n).Emit(code, typ) }
+	}
+	null := item{1, op(instr.REF_NULL, 0)}
+	null.push = func(b *instr.Builder) { b.Emit(instr.REF_NULL) }
+	words := []item{
+		null,
+		{2, constant(0)}, {2, constant(1)}, {2, constant(2)},
+		{3, constant(3)},
+		{4, constant(5)},
+		{5, op(instr.F64_CONST, 0)}, {5, op(instr.F64_CONST, 1<<63)},
+		{0, op(instr.F64_CONST, math.Float64bits(math.NaN()))},
+		{6, built(6)}, {6, built(6)}, {7, built(7)},
+		{8, object(0, op(instr.I32_CONST, 1))}, {9, object(0, op(instr.I32_CONST, 1))},
+		{10, sized(instr.ARRAY_NEW_DEFAULT, 5, 1)},
+		{11, sized(instr.MAP_NEW_DEFAULT, 4, 1)},
+		{12, constant(11)},
+		{13, op(instr.F32_CONST, uint64(math.Float32bits(1)))},
+		{14, op(instr.F32_CONST, 0)}, {14, op(instr.F32_CONST, uint64(math.Float32bits(float32(math.Copysign(0, -1)))))},
+		{0, op(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN()))))},
+		{15, failure}, {16, failure},
+		{17, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 11).Emit(instr.CONT_NEW) }},
+		{18, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 11).Emit(instr.CONT_NEW) }},
+		{26, constant(8)},
+	}
+	cells := []item{
+		null,
+		{19, op(instr.I64_CONST, 1<<50)}, {19, op(instr.I64_CONST, 1<<50)}, {20, op(instr.I64_CONST, 1<<50+1)},
+		{2, constant(2)}, {3, constant(3)}, {4, constant(5)},
+		{6, built(6)}, {25, object(0, op(instr.I32_CONST, 1))},
+	}
+	values := []item{
+		{8, kept(0, object(0, op(instr.I32_CONST, 1)))},
+		{30, byValue(shared(0))}, {30, byValue(object(0, op(instr.I32_CONST, 1)))}, {31, byValue(object(0, op(instr.I32_CONST, 2)))},
+		{8, func(b *instr.Builder) { byValue(shared(0))(b); b.Emit(instr.REF_TO_POINTER) }},
+		{0, byValue(object(3, op(instr.F64_CONST, math.Float64bits(math.NaN()))))},
+		{32, kept(1, sized(instr.ARRAY_NEW_DEFAULT, 5, 2))},
+		{33, byValue(shared(1))}, {33, byValue(sized(instr.ARRAY_NEW_DEFAULT, 5, 2))}, {34, byValue(sized(instr.ARRAY_NEW_DEFAULT, 5, 3))},
+		{35, byValue(sized(instr.ARRAY_NEW_DEFAULT, 1, 1))}, {35, byValue(sized(instr.ARRAY_NEW_DEFAULT, 1, 1))},
+		{36, constant(8)}, {37, byValue(constant(8))}, {37, byValue(constant(9))}, {38, byValue(constant(10))},
+		null, {39, byValue(op(instr.REF_NULL, 0))},
+		{2, constant(2)}, {6, byValue(built(6))}, {19, op(instr.I64_CONST, 1<<50)},
+	}
+	// A null by value is the null.
+	values[len(values)-4] = item{1, func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.REF_TO_VALUE) }}
+
+	build := func(items []item, lookup bool) (*program.Program, types.TypedArray[int32]) {
+		const (
+			array = iota
+			out
+			i
+			j
+			pass
+			count
+			x
+			y
+			seen
+		)
+		n := uint64(len(items))
+		b := instr.NewBuilder()
+		for _, it := range items {
+			it.push(b)
+		}
+		b.Emit(instr.I32_CONST, n).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, array)
+		b.Emit(instr.I32_CONST, n*n).Emit(instr.ARRAY_NEW_DEFAULT, 5).Emit(instr.LOCAL_SET, out)
+		add := func(v uint64) {
+			b.Emit(instr.I32_CONST, v).Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
+		}
+		load := func() {
+			b.Emit(instr.LOCAL_GET, array).Emit(instr.LOCAL_GET, i).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, x)
+			b.Emit(instr.LOCAL_GET, array).Emit(instr.LOCAL_GET, j).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, y)
+		}
+		pair := func(code instr.Opcode) { b.Emit(instr.LOCAL_GET, x).Emit(instr.LOCAL_GET, y).Emit(code) }
+		branch := func(code instr.Opcode, v uint64) {
+			hit, next := b.Label(), b.Label()
+			pair(code)
+			b.BrIf(hit).Br(next)
+			b.Bind(hit)
+			add(v)
+			b.Bind(next)
+		}
+		outer, inner, again, innerDone, againDone, done := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		b.Bind(outer)
+		b.Emit(instr.LOCAL_GET, i).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, j)
+		b.Bind(inner)
+		b.Emit(instr.LOCAL_GET, j).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(innerDone)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, pass).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, count)
+		if lookup {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW_DEFAULT, 4).Emit(instr.LOCAL_SET, seen)
+		}
+		b.Bind(again)
+		b.Emit(instr.LOCAL_GET, pass).Emit(instr.I32_CONST, passes).Emit(instr.I32_GE_S).BrIf(againDone)
+		load()
+		pair(instr.REF_EQ)
+		b.Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
+		branch(instr.REF_NE, 10)
+		branch(instr.REF_EQ, 1000)
+		pair(instr.REF_NE)
+		b.Emit(instr.I32_CONST, 10000).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
+		if lookup {
+			hit, next := b.Label(), b.Label()
+			b.Emit(instr.LOCAL_GET, seen).Emit(instr.LOCAL_GET, x).Emit(instr.I32_CONST, 1).Emit(instr.MAP_SET)
+			b.Emit(instr.LOCAL_GET, seen).Emit(instr.LOCAL_GET, y).Emit(instr.MAP_LOOKUP).BrIf(hit)
+			b.Emit(instr.DROP).Br(next)
+			b.Bind(hit)
+			b.Emit(instr.DROP)
+			add(100)
+			b.Bind(next)
+		}
+		b.Emit(instr.LOCAL_GET, pass).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, pass).Br(again)
+		b.Bind(againDone)
+		b.Emit(instr.LOCAL_GET, out).Emit(instr.LOCAL_GET, i).Emit(instr.I32_CONST, n).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, j).Emit(instr.I32_ADD).Emit(instr.LOCAL_GET, count).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_GET, j).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, j).Br(inner)
+		b.Bind(innerDone)
+		b.Emit(instr.LOCAL_GET, i).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, i).Br(outer)
+		b.Bind(done)
+		b.Emit(instr.LOCAL_GET, out)
+		code, err := b.Assemble()
+		must(err)
+
+		want := make(types.TypedArray[int32], 0, n*n)
+		for _, first := range items {
+			for _, second := range items {
+				equal, unequal := int32(1001), int32(10010)
+				if lookup {
+					equal += 100
+				}
+				got := unequal
+				if first.class != 0 && first.class == second.class {
+					got = equal
+				}
+				want = append(want, got*passes)
+			}
+		}
+		return program.New(code,
+			program.WithConstants(constants...),
+			program.WithTypes(record, anys, record, float, table, ints),
+			program.WithLocals(anys, ints, types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeAny(), types.TypeAny(), table, types.TypeAny(), types.TypeAny()),
+		), want
+	}
+
+	var rows []runTest
+	for _, tt := range []struct {
+		name   string
+		items  []item
+		lookup bool
+		exits  []string
+	}{
+		{name: "ref.eq, ref.ne and a map[any] lookup agree on words, strings, pointers and wide i64 cells", items: slices.Concat(words, cells), lookup: true, exits: []string{"bridge"}},
+		{name: "ref.eq, ref.ne and a map[any] lookup agree on value references and pointers", items: values, lookup: true, exits: []string{"bridge"}},
+		{name: "ref.eq and ref.ne compare words, strings and pointers in native code", items: words},
+		{name: "ref.eq and ref.ne compare wide i64 cells and references in native code", items: cells},
+		{name: "ref.eq and ref.ne compare value references against pointers", items: values, exits: []string{"bridge"}},
+	} {
+		prog, want := build(tt.items, tt.lookup)
+		rows = append(rows, runTest{name: tt.name, program: prog, values: []types.Value{want}, exits: tt.exits})
+	}
+	return append(rows, cellRow())
+}
+
+// cellRow applies ref.eq in a callee to an I64 cell a host made, whose value
+// fits inline, and its integer of either kind.
+func cellRow() runTest {
+	const iterations = 1000
+	cell := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+		addr, err := vm.Alloc(types.I64(1))
+		results[0] = types.BoxRef(addr)
+		return 1, nil, err
+	})
+	compare := function(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_EQ)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_EQ).Emit(instr.I32_ADD).Emit(instr.RETURN)
+	})
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 2).Emit(instr.CONST_GET, 1).Emit(instr.CALL)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+	b.Bind(done)
+	b.Emit(instr.LOCAL_GET, 2)
+	code, err := b.Assemble()
+	must(err)
+	prog := program.New(code, program.WithConstants(cell, compare, types.I64(1)), program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32()))
+	return runTest{name: "ref.eq compares a host i64 cell with its integer of each kind", program: prog, values: []types.Value{types.I32(2 * iterations)}, exits: []string{"deopt"}}
+}
+
+// formRows change the form of each kind of operand in a hot loop, through a
+// protected region: the row's result is how often ref.eq holds of the result
+// and the operand, or, for a trap, that often its code.
+func formRows() []runTest {
+	const iterations = 1000
+	record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	anys := types.NewArrayType(types.TypeAny())
+	ints := types.NewArrayType(types.TypeI32())
+	table := types.NewMapType(types.TypeI32(), types.TypeI32())
+	empty := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+	captured := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).Emit(instr.RETURN).MustBuild()
+	constants := []types.Value{types.String("a"), &keyed{"a"}, &plainValue{1}, empty, captured}
+	operands := []struct {
+		name string
+		// toValue and toPointer say whether the result of the op equals the
+		// operand, or the trap it raises.
+		toValue, toPointer any
+		push               func(b *instr.Builder)
+	}{
+		{"a struct pointer", false, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_NEW, 0) }},
+		{"a struct value", true, false, func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_NEW, 0).Emit(instr.REF_TO_VALUE)
+		}},
+		{"an i32 array", false, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 2) }},
+		{"a ref array", false, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 1) }},
+		{"a Keyer", false, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1) }},
+		{"null", true, true, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }},
+		{"an i32", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }},
+		{"an f32", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1))) }},
+		{"a wide i64", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }},
+		{"a string", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
+		{"a map", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW_DEFAULT, 3) }},
+		{"a function", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3) }},
+		{"a closure", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 4).Emit(instr.CLOSURE_NEW) }},
+		{"a continuation", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW) }},
+		{"an error", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ERROR_NEW) }},
+		{"a host value", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) }},
+	}
+	build := func(op instr.Opcode, push func(b *instr.Builder)) *program.Program {
+		const (
+			x = iota
+			n
+			count
+		)
+		b := instr.NewBuilder()
+		loop, done, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+		push(b)
+		b.Emit(instr.LOCAL_SET, x)
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+		b.Bind(from)
+		b.Emit(instr.LOCAL_GET, x).Emit(op).Emit(instr.LOCAL_GET, x).Emit(instr.REF_EQ)
+		b.Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
+		b.Bind(to).Br(next)
+		b.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
+		b.Bind(next)
+		b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, n).Br(loop)
+		b.Bind(done)
+		b.Emit(instr.LOCAL_GET, count)
+		b.Try(from, to, catch, 0)
+		code, err := b.Assemble()
+		must(err)
+		return program.New(code,
+			program.WithConstants(constants...),
+			program.WithTypes(record, anys, ints, table),
+			program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32()),
+			program.WithHandlers(b.Handlers()...),
+		)
+	}
+	// The rows native code runs without leaving.
+	inline := []string{
+		"ref.to_value of a struct pointer", "ref.to_pointer of a struct pointer", "ref.to_pointer of a struct value",
+		"ref.to_value of an i32 array", "ref.to_pointer of an i32 array", "ref.to_value of a ref array", "ref.to_pointer of a ref array",
+		"ref.to_value of null", "ref.to_pointer of null", "ref.to_value of an i32", "ref.to_value of an f32",
+	}
+	var rows []runTest
+	for _, operand := range operands {
+		for _, form := range []struct {
+			op   instr.Opcode
+			want any
+		}{{instr.REF_TO_VALUE, operand.toValue}, {instr.REF_TO_POINTER, operand.toPointer}} {
+			sum := int32(0)
+			switch want := form.want.(type) {
+			case bool:
+				if want {
+					sum = iterations
+				}
+			case error:
+				sum = iterations * int32(interp.ErrorCode(want))
+			}
+			name := instr.TypeOf(form.op).Mnemonic + " of " + operand.name
+			var exits []string
+			if !slices.Contains(inline, name) {
+				exits = []string{"bridge"}
+			}
+			rows = append(rows, runTest{name: name, program: build(form.op, operand.push), values: []types.Value{types.I32(sum)}, exits: exits})
+		}
+	}
+	return rows
+}
+
+// trappedForms leave a trap no handler takes: a change of form, and a
+// comparison that runs a Keyer that fails.
+func trappedForms() []runTest {
+	trap := func(name string, err error, code ...instr.Instruction) runTest {
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+		b.Bind(done)
+		for _, inst := range code {
+			b.Emit(inst.Opcode(), inst.Operands()...)
+		}
+		assembled, fail := b.Assemble()
+		must(fail)
+		return runTest{
+			name:    name,
+			program: program.New(assembled, program.WithConstants(&keyed{"fails"}), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32())), program.WithLocals(types.TypeI32())),
+			err:     err,
+			exits:   []string{"bridge"},
+		}
+	}
+	table := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW_DEFAULT, 0)}
+	keyer := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.REF_TO_VALUE)}
+	return []runTest{
+		trap("ref.to_value of a map traps", interp.ErrTypeMismatch, append(table, instr.MustNew(instr.REF_TO_VALUE))...),
+		trap("ref.eq raises what a Keyer panics with", errPause, slices.Concat(keyer, keyer, []instr.Instruction{instr.MustNew(instr.REF_EQ)})...),
+	}
+}
+
+// transportRows carry a value reference and a pointer to equal structs through
+// each place a word travels, in a hot loop, and check that each arrives in the
+// form it left: equal to the other value reference, or to the pointer itself.
+// The row's result counts one for the first and four for the second per
+// iteration.
+func transportRows() []runTest {
+	const iterations = 1000
+	record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	holder := types.NewStructType(types.NewStructField(types.TypeAny()))
+	anys := types.NewArrayType(types.TypeAny())
+	table := types.NewMapType(types.TypeI32(), types.TypeAny())
+	identity := function(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	typed := function(&types.FunctionType{Params: []types.Type{record}, Returns: []types.Type{record}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
+	})
+	captured := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).Captures(types.TypeAny()).Emit(instr.UPVAL_GET, 0).Emit(instr.RETURN).MustBuild()
+	stored := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}).Captures(types.TypeAny()).
+		Emit(instr.LOCAL_GET, 0).Emit(instr.UPVAL_SET, 0).Emit(instr.UPVAL_GET, 0).Emit(instr.RETURN).MustBuild()
+	swap := &types.Tag{Name: "swap", Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}}
+	body := function(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}}, nil, func(b *instr.Builder) {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
+	})
+	resumed := types.NewContinuationType(&types.FunctionType{Params: []types.Type{types.TypeAny()}, Returns: []types.Type{types.TypeAny()}})
+
+	const (
+		pointer = iota
+		other
+		count
+		n
+		slot
+		boxed
+		list
+		byKey
+		cont
+	)
+	type channel struct {
+		name string
+		emit func(b *instr.Builder)
+	}
+	// The channels whose rows leave native code other than by a bridge.
+	exits := map[string][]string{"suspend and resume": {"bridge", "resume"}, "a deopt": {"deopt"}}
+	set := func(b *instr.Builder) { b.Emit(instr.LOCAL_SET, slot) }
+	load := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, slot) }
+	through := []channel{
+		{"local.set and local.get", func(b *instr.Builder) { set(b); load(b) }},
+		{"local.tee over the other form", func(b *instr.Builder) {
+			set(b)
+			load(b)
+			load(b)
+			b.Emit(instr.REF_TO_POINTER).Emit(instr.LOCAL_SET, slot).Emit(instr.LOCAL_TEE, slot).Emit(instr.DROP)
+			load(b)
+		}},
+		{"global.set, global.get and global.tee", func(b *instr.Builder) {
+			b.Emit(instr.GLOBAL_TEE, 0).Emit(instr.GLOBAL_SET, 0).Emit(instr.GLOBAL_GET, 0)
+		}},
+		{"struct.set and struct.get", func(b *instr.Builder) {
+			set(b)
+			b.Emit(instr.LOCAL_GET, boxed).Emit(instr.I32_CONST, 0)
+			load(b)
+			b.Emit(instr.STRUCT_SET).Emit(instr.LOCAL_GET, boxed).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET)
+		}},
+		{"struct.new", func(b *instr.Builder) { b.Emit(instr.STRUCT_NEW, 1).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET) }},
+		{"array.set and array.get", func(b *instr.Builder) {
+			set(b)
+			b.Emit(instr.LOCAL_GET, list).Emit(instr.I32_CONST, 0)
+			load(b)
+			b.Emit(instr.ARRAY_SET).Emit(instr.LOCAL_GET, list).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+		}},
+		{"array.new", func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 2).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+		}},
+		{"map.set and map.get", func(b *instr.Builder) {
+			set(b)
+			b.Emit(instr.LOCAL_GET, byKey).Emit(instr.I32_CONST, 0)
+			load(b)
+			b.Emit(instr.MAP_SET).Emit(instr.LOCAL_GET, byKey).Emit(instr.I32_CONST, 0).Emit(instr.MAP_GET)
+		}},
+		{"a call of an any parameter", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CALL) }},
+		{"a call of a typed parameter", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1).Emit(instr.CALL) }},
+		{"a closure capture", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2).Emit(instr.CLOSURE_NEW).Emit(instr.CALL) }},
+		{"upval.set and upval.get", func(b *instr.Builder) {
+			set(b)
+			load(b)
+			b.Emit(instr.REF_NULL).Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+		}},
+		{"ref.cast", func(b *instr.Builder) { b.Emit(instr.REF_CAST, 4).Emit(instr.REF_CAST, 0) }},
+		{"select", func(b *instr.Builder) {
+			set(b)
+			load(b)
+			b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+		}},
+		{"suspend and resume", func(b *instr.Builder) {
+			yielded, never, end := b.Label(), b.Label(), b.Label()
+			set(b)
+			load(b)
+			b.Emit(instr.CONST_GET, 4).Emit(instr.CONT_NEW).Resume([]uint64{0}, yielded).Emit(instr.UNREACHABLE)
+			b.Bind(yielded).Emit(instr.LOCAL_SET, cont)
+			b.Emit(instr.LOCAL_GET, cont).Resume([]uint64{0}, never).Br(end)
+			b.Bind(never).Emit(instr.DROP).Emit(instr.DROP).Emit(instr.UNREACHABLE)
+			b.Bind(end)
+		}},
+		{"a deopt", func(b *instr.Builder) {
+			from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
+			b.Bind(from).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_DIV_S).Emit(instr.DROP)
+			b.Bind(to).Br(next)
+			b.Bind(catch).Emit(instr.DROP)
+			b.Bind(next)
+			b.Try(from, to, catch, cont+2)
+		}},
+	}
+	build := func(ch channel) *program.Program {
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_NEW, 0).Emit(instr.LOCAL_SET, pointer)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.STRUCT_NEW, 0).Emit(instr.REF_TO_VALUE).Emit(instr.LOCAL_SET, other)
+		b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.LOCAL_SET, boxed)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 2).Emit(instr.LOCAL_SET, list)
+		b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW_DEFAULT, 3).Emit(instr.LOCAL_SET, byKey)
+		b.Bind(loop)
+		b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+		for _, leg := range []struct {
+			byValue bool
+			against uint64
+			add     uint64
+		}{{true, other, 1}, {true, pointer, 2}, {false, pointer, 4}, {false, other, 8}} {
+			b.Emit(instr.LOCAL_GET, pointer)
+			if leg.byValue {
+				b.Emit(instr.REF_TO_VALUE)
+			}
+			ch.emit(b)
+			b.Emit(instr.LOCAL_GET, leg.against).Emit(instr.REF_EQ).Emit(instr.I32_CONST, leg.add).Emit(instr.I32_MUL)
+			b.Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
+		}
+		b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, n).Br(loop)
+		b.Bind(done)
+		for _, local := range []uint64{pointer, other, slot, boxed, list, byKey, cont} {
+			b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, local)
+		}
+		b.Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 0)
+		b.Emit(instr.LOCAL_GET, count)
+		code, err := b.Assemble()
+		must(err)
+		return program.New(code,
+			program.WithConstants(identity, typed, captured, stored, body),
+			program.WithTags(swap),
+			program.WithTypes(record, holder, anys, table, types.TypeAny()),
+			program.WithHandlers(b.Handlers()...),
+			program.WithGlobals(types.TypeAny()),
+			program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeI32(), types.TypeI32(), types.TypeAny(), holder, anys, table, resumed),
+		)
+	}
+	var rows []runTest
+	for _, ch := range through {
+		left, ok := exits[ch.name]
+		if !ok {
+			left = []string{"bridge"}
+		}
+		rows = append(rows, runTest{
+			name:    "keeps the form of a reference through " + ch.name,
+			program: build(ch),
+			values:  []types.Value{types.I32(5 * iterations)},
+			exits:   left,
+		})
+		if ch.name == "array.new" {
+			// Native code has no array.new.
+			rows[len(rows)-1].exits, rows[len(rows)-1].interpreted = nil, true
+		}
+	}
+	return rows
+}
+
+// cyclicComparisons compares a value reference to a struct that holds itself, by
+// op and as a map key, in a hot loop a handler folds the trap code of, and
+// unties it.
+func cyclicComparisons(op instr.Opcode) *program.Program {
+	const iterations = 1000
+	record := types.NewStructType(types.NewStructField(types.TypeAny()))
+	table := types.NewMapType(types.TypeAny(), types.TypeI32())
+	b := instr.NewBuilder()
+	loop, done, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+	b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TO_VALUE).Emit(instr.STRUCT_SET)
+	b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, 1).Emit(instr.LOCAL_SET, 3)
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+	b.Bind(from)
+	if op == instr.MAP_SET {
+		b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TO_VALUE).Emit(instr.I32_CONST, 1).Emit(instr.MAP_SET)
+	} else {
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TO_VALUE).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TO_VALUE).Emit(op).Emit(instr.DROP)
+	}
+	b.Bind(to).Br(next)
+	b.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
+	b.Bind(next)
+	b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+	b.Bind(done)
+	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.STRUCT_SET)
+	b.Emit(instr.LOCAL_GET, 2)
+	b.Try(from, to, catch, 0)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithTypes(record, table), program.WithLocals(record, types.TypeI32(), types.TypeI32(), table), program.WithHandlers(b.Handlers()...))
+}
+
+func cyclicRows() []runTest {
+	var rows []runTest
+	for _, op := range []instr.Opcode{instr.REF_EQ, instr.REF_NE, instr.MAP_SET} {
+		rows = append(rows, runTest{
+			name:    instr.TypeOf(op).Mnemonic + " traps on a value reference that holds itself",
+			program: cyclicComparisons(op),
+			values:  []types.Value{types.I32(1000 * int32(interp.TrapCodeCompareLimit))},
+			exits:   []string{"bridge"},
+		})
+	}
+	return rows
+}
+
+// aliasRows compare two value references around a write to one of them, and
+// read and write one object through its pointer and its value reference, in a
+// hot loop, as assembled and as optimized.
+func aliasRows() []runTest {
+	const (
+		a = iota
+		b
+		n
+		total
+	)
+	record := types.NewStructType(types.NewStructField(types.TypeI32()))
+	ints := types.NewArrayType(types.TypeI32())
+	build := func(setup, body func(c *instr.Builder)) *program.Program {
+		c := instr.NewBuilder()
+		loop, done := c.Label(), c.Label()
+		setup(c)
+		c.Bind(loop).Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		body(c)
+		c.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, n).Br(loop)
+		c.Bind(done).Emit(instr.LOCAL_GET, total)
+		code, err := c.Assemble()
+		must(err)
+		return program.New(code, program.WithTypes(record, ints), program.WithLocals(types.TypeAny(), types.TypeAny(), types.TypeI32(), types.TypeI32()))
+	}
+	// add adds scale times the i32 on the stack to the total.
+	add := func(c *instr.Builder, scale uint64) {
+		c.Emit(instr.I32_CONST, scale).Emit(instr.I32_MUL).Emit(instr.LOCAL_GET, total).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, total)
+	}
+	written := func(typ int, set instr.Opcode, alloc func(c *instr.Builder)) *program.Program {
+		return build(func(c *instr.Builder) {
+			for _, slot := range []uint64{a, b} {
+				alloc(c)
+				c.Emit(instr.REF_TO_VALUE).Emit(instr.LOCAL_SET, slot)
+			}
+		}, func(c *instr.Builder) {
+			for _, v := range []uint64{0, 1} {
+				c.Emit(instr.LOCAL_GET, a).Emit(instr.REF_CAST, uint64(typ)).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, v).Emit(set)
+				c.Emit(instr.LOCAL_GET, a).Emit(instr.LOCAL_GET, b).Emit(instr.REF_EQ)
+				add(c, 1+v)
+			}
+		})
+	}
+	aliased := func() *program.Program {
+		return build(func(c *instr.Builder) {
+			c.Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0).Emit(instr.LOCAL_TEE, a).Emit(instr.REF_TO_VALUE).Emit(instr.LOCAL_SET, b)
+		}, func(c *instr.Builder) {
+			for _, way := range [][2]uint64{{b, a}, {a, b}} {
+				c.Emit(instr.LOCAL_GET, way[0]).Emit(instr.REF_CAST, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, n).Emit(instr.STRUCT_SET)
+				c.Emit(instr.LOCAL_GET, way[1]).Emit(instr.REF_CAST, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET).Emit(instr.LOCAL_GET, n).Emit(instr.I32_EQ)
+				add(c, 1)
+			}
+		})
+	}
+	programs := []struct {
+		name  string
+		build func() *program.Program
+		want  int32
+		exits []string
+	}{
+		{"ref.eq sees a struct written between two comparisons", func() *program.Program {
+			return written(0, instr.STRUCT_SET, func(c *instr.Builder) { c.Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_NEW, 0) })
+		}, 1000, []string{"bridge"}},
+		{"ref.eq sees an array written between two comparisons", func() *program.Program {
+			return written(1, instr.ARRAY_SET, func(c *instr.Builder) { c.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 1) })
+		}, 1000, []string{"bridge"}},
+		{"a pointer and a value reference see each other's writes", aliased, 2000, nil},
+	}
+	var rows []runTest
+	for _, p := range programs {
+		optimized, err := optimize.New(optimize.O3).Optimize(p.build())
+		must(err)
+		rows = append(rows,
+			runTest{name: p.name, program: p.build(), values: []types.Value{types.I32(p.want)}, exits: p.exits},
+			runTest{name: p.name + ", optimized", program: optimized, values: []types.Value{types.I32(p.want)}, exits: p.exits},
+		)
+	}
+	return rows
 }
 
 func TestWithHook(t *testing.T) {
@@ -17463,6 +18157,81 @@ func TestInterpreter_Run(t *testing.T) {
 		var ve *program.VerifyError
 		require.ErrorAs(t, err, &ve)
 		require.Equal(t, 1, ve.Slot)
+	})
+
+	t.Run("changes the form of a value a host made a value reference", func(t *testing.T) {
+		const iterations = 500
+		// The result counts how often the op keeps the word it was given, or
+		// that often the code of its trap.
+		build := func(op instr.Opcode) *program.Program {
+			b := instr.NewBuilder()
+			loop, done, from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
+			b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+			b.Bind(from).Emit(instr.GLOBAL_GET, 0).Emit(op).Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_EQ).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Bind(to).Br(next)
+			b.Bind(catch).Emit(instr.ERROR_CODE).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
+			b.Bind(next).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, 1)
+			b.Try(from, to, catch, 2)
+			code, err := b.Assemble()
+			require.NoError(t, err)
+			return program.New(code, program.WithGlobals(types.TypeAny()), program.WithLocals(types.TypeI32(), types.TypeI32()), program.WithHandlers(b.Handlers()...))
+		}
+		mismatch := iterations * int32(interp.ErrorCode(interp.ErrTypeMismatch))
+		for _, tt := range []struct {
+			name  string
+			value types.Value
+			op    instr.Opcode
+			want  int32
+		}{
+			{"to_value keeps a string", types.String("a"), instr.REF_TO_VALUE, iterations},
+			{"to_pointer refuses a string", types.String("a"), instr.REF_TO_POINTER, mismatch},
+			{"to_pointer refuses a wide i64 cell", types.I64(1 << 60), instr.REF_TO_POINTER, mismatch},
+			{"to_value refuses a map", &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeI32())}, instr.REF_TO_VALUE, mismatch},
+			{"to_pointer clears a map", &types.MapLiteral{Typ: types.NewMapType(types.TypeI32(), types.TypeI32())}, instr.REF_TO_POINTER, 0},
+		} {
+			for tier, opts := range tierOptions {
+				t.Run(tt.name+"/"+tier, func(t *testing.T) {
+					vm := interp.MustNew(build(tt.op), opts...)
+					defer vm.Close()
+					value := tt.value
+					if literal, ok := value.(*types.MapLiteral); ok {
+						value = types.NewMap(vm.Heap(), literal.Typ, 0)
+					}
+					addr, err := vm.Alloc(value)
+					require.NoError(t, err)
+					require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr).ToValue()))
+					require.NoError(t, vm.Run(context.Background()))
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, types.I32(tt.want), got)
+				})
+			}
+		}
+	})
+
+	t.Run("compiles the code before a loop that compares and changes forms", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const iterations = 1000
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_TO_VALUE).Emit(instr.REF_TO_POINTER).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_EQ).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, iterations).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 1)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		collected := prof.New()
+		vm := interp.MustNew(program.New(code, program.WithLocals(types.TypeAny(), types.TypeI1(), types.TypeI32())), interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(collected))
+		for range 3 {
+			require.NoError(t, vm.Run(context.Background()))
+			vm.Reset()
+		}
+		require.NoError(t, vm.Close())
+
+		refused, _ := collected.Metric("vm_jit_compiles_total", prof.Label{Key: "outcome", Value: "unsupported"})
+		require.Zero(t, refused)
+		require.Positive(t, nativeEntries(collected))
 	})
 
 	t.Run("covers every runtime opcode", func(t *testing.T) {

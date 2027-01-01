@@ -1103,6 +1103,18 @@ func TestVerify(t *testing.T) {
 		{name: "local.set/an i64 for a ref", prog: store(instr.LOCAL_SET, types.TypeI32Array(), wide), wantErr: program.ErrTypeMismatch},
 		{name: "local.set/a match", prog: store(instr.LOCAL_SET, types.TypeF32(), wrong)},
 		{name: "local.set/an unknown value", prog: store(instr.LOCAL_SET, types.TypeI32(), unknown)},
+		{name: "ref.to_value/keeps the operand type", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) {
+			typ := b.Type(types.TypeI32Array())
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_TO_VALUE).Emit(instr.REF_TO_POINTER)
+		})},
+		{name: "ref.to_value/keeps the operand type, rejected by another", prog: store(instr.LOCAL_SET, types.NewArrayType(types.TypeF32()), func(b *program.Builder) {
+			typ := b.Type(types.TypeI32Array())
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_TO_VALUE)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "ref.to_value/a null", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) { b.Emit(instr.REF_NULL).Emit(instr.REF_TO_VALUE) })},
+		{name: "ref.to_value/an i32", prog: store(instr.LOCAL_SET, types.TypeI32(), func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.REF_TO_VALUE) }), wantErr: program.ErrTypeMismatch},
+		{name: "ref.to_pointer/an i32", prog: store(instr.LOCAL_SET, types.TypeI32(), func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.REF_TO_POINTER) }), wantErr: program.ErrTypeMismatch},
+		{name: "ref.to_pointer/an empty stack", prog: program.New([]instr.Instruction{instr.MustNew(instr.REF_TO_POINTER)}), wantErr: program.ErrStackUnderflow},
 		{name: "local.set/a value declared any", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) {
 			b.Locals(types.TypeAny()).Emit(instr.LOCAL_GET, 1)
 		})},

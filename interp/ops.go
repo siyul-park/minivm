@@ -889,20 +889,38 @@ func refNe(i *Interpreter, x, y types.Boxed) bool {
 
 //op:ref.eq
 func refEq(i *Interpreter, x, y types.Boxed) bool {
-	// Two I64 cells of one integer are one value: which wide i64 share a cell is
-	// not the program's to choose.
-	if x == y {
-		return true
+	return i.heap.Equal(x, y)
+}
+
+//op:ref.to_value
+func refToValue(i *Interpreter, x types.Boxed) types.Boxed {
+	out := reform(i, x, true)
+	i.heap.Retain(out)
+	return out
+}
+
+//op:ref.to_pointer
+func refToPointer(i *Interpreter, x types.Boxed) types.Boxed {
+	out := reform(i, x, false)
+	i.heap.Retain(out)
+	return out
+}
+
+// reform is x as a value reference, or else as a pointer, and traps when its
+// object has no such form. A value only, such as a String, stays as it is. It
+// moves no count.
+func reform(i *Interpreter, x types.Boxed, byValue bool) types.Boxed {
+	pointer, value := i.heap.Forms(x)
+	switch {
+	case byValue && !value, !byValue && !pointer:
+		panic(ErrTypeMismatch)
+	case !byValue:
+		return x.ToPointer()
+	case pointer:
+		return x.ToValue()
+	default:
+		return x
 	}
-	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
-		return false
-	}
-	a, ok := i.heap.At(x.Ref()).(types.I64)
-	if !ok {
-		return false
-	}
-	b, ok := i.heap.At(y.Ref()).(types.I64)
-	return ok && a == b
 }
 
 //op:ref.is_null

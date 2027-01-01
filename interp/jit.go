@@ -172,8 +172,9 @@ var bridgeable = func() (out [256]bool) {
 	return out
 }()
 
-// callouts serve the bridges of allocating operations and of type tests and
-// casts without a scratch frame, operand retains, or a handler run.
+// callouts serve the bridges of allocating operations, type tests, casts, and
+// reference comparisons and changes of form without a scratch frame, operand
+// retains, or a handler run.
 var callouts = [256]callout{
 	instr.STRING_CONCAT: {priceCallout, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
 		return i.box(stringConcat(i, deref[types.String](i, args[0]), deref[types.String](i, args[1])))
@@ -216,6 +217,18 @@ var callouts = [256]callout{
 	}},
 	instr.REF_CAST: {priceCast, func(i *Interpreter, code []byte, args [3]types.Boxed) types.Boxed {
 		return refCast(i, i.snap.Types[instr.ParseU16(code, 1)], args[0])
+	}},
+	instr.REF_EQ: {priceCast, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return types.BoxI1(refEq(i, args[0], args[1]))
+	}},
+	instr.REF_NE: {priceCast, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return types.BoxI1(refNe(i, args[0], args[1]))
+	}},
+	instr.REF_TO_VALUE: {priceCast, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return reform(i, args[0], true)
+	}},
+	instr.REF_TO_POINTER: {priceCast, func(i *Interpreter, _ []byte, args [3]types.Boxed) types.Boxed {
+		return reform(i, args[0], false)
 	}},
 }
 
