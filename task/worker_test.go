@@ -212,6 +212,29 @@ func TestSubmit(t *testing.T) {
 		}
 	})
 
+	t.Run("fails with the panic of a Close that cancels the context of the Run", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancels := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := i.Alloc(&closer{types.Null, cancel})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		// The worker's Reset releases the global.
+		keeps := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, _, err := work(t, ctx, 1, nil, root, keeps, cancels)
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, errClose)
+	})
+
 	t.Run("refuses a channel or future in a capture or a result", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, cChannel).Emit(instr.CALL)

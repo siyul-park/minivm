@@ -47,6 +47,8 @@ type Interpreter struct {
 	// panicked or Refs the heap rejected, since settle last took them. They end
 	// the run as a cancellation does.
 	failed []error
+	// rejected are the values whose Refs failed holds a failure of.
+	rejected map[any]struct{}
 	// driven is set while the Scheduler of a Run resumes its tasks, whose calls
 	// leave failed to that Run.
 	driven   bool
@@ -506,20 +508,20 @@ func (i *Interpreter) Global(idx int) (types.Boxed, error) {
 // global: SetGlobal returns ErrHostCall until it returns.
 func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 	if i.closing > 0 {
-		return ErrHostCall
+		return i.settle(ErrHostCall)
 	}
 	if idx < 0 || idx >= len(i.globals) {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	actual := val.Type()
 	if val.Kind() == types.KindRef {
 		if !i.heap.Alive(val.Ref()) {
-			return ErrSegmentationFault
+			return i.settle(ErrSegmentationFault)
 		}
 		actual = i.heap.At(val.Ref()).Type()
 	}
 	if !i.snap.Globals[idx].Cast(actual) {
-		return ErrTypeMismatch
+		return i.settle(ErrTypeMismatch)
 	}
 	old := i.globals[idx]
 	i.globals[idx] = val
@@ -557,15 +559,15 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 // returns.
 func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 	if i.hosts > 0 {
-		return ErrHostCall
+		return i.settle(ErrHostCall)
 	}
 	f := i.fr
 	addr := f.bp + idx
 	if addr < 0 || addr >= i.sp {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	if val.Kind() == types.KindRef && !i.heap.Alive(val.Ref()) {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	old := i.stack[addr]
 	i.stack[addr] = val
@@ -701,7 +703,7 @@ func (i *Interpreter) Retain(addr int) (types.Value, error) {
 // that of every call that releases does; the reference is released all the same.
 func (i *Interpreter) Release(addr int) error {
 	if !i.heap.Alive(addr) {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	i.heap.Release(types.BoxRef(addr))
 	return i.settle(nil)
@@ -802,7 +804,7 @@ func (i *Interpreter) Push(val types.Value) (err error) {
 // the error of a Close that panicked.
 func (i *Interpreter) Pop() (types.Value, error) {
 	if i.sp == 0 {
-		return nil, ErrStackUnderflow
+		return nil, i.settle(ErrStackUnderflow)
 	}
 	i.sp--
 	boxed := i.stack[i.sp]
@@ -2746,15 +2748,24 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 	}
 }
 
-// reject records that the heap rejected what v's Refs reports, once: collections
-// read a live value again and again.
+// reject records that the heap rejected what v's Refs reports, once for v while
+// its failure is pending: collections read a live value again and again. A value
+// that is not comparable goes by the text of its failure.
 func (i *Interpreter) reject(v types.Value, failure any) {
 	err := cause(failure)
 	if err == nil {
 		err = ErrSegmentationFault
 	}
 	err = fmt.Errorf("refs of %T: %w", v, err)
-	if !slices.ContainsFunc(i.failed, func(failure error) bool { return failure.Error() == err.Error() }) {
+	key := any(v)
+	if !reflect.ValueOf(v).Comparable() {
+		key = err.Error()
+	}
+	if _, ok := i.rejected[key]; !ok {
+		if i.rejected == nil {
+			i.rejected = map[any]struct{}{}
+		}
+		i.rejected[key] = struct{}{}
 		i.failed = append(i.failed, err)
 	}
 	i.hosted()
@@ -2799,6 +2810,7 @@ func (i *Interpreter) settle(err error) error {
 	}
 	if i.ctx == nil && !i.driven && i.closing == 0 {
 		i.failed = nil
+		clear(i.rejected)
 	}
 	return err
 }

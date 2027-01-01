@@ -98,8 +98,14 @@ type traceOnly struct{ n int }
 // blob is an opaque host value that is not comparable.
 type blob []byte
 
-// panicRefs is a host value whose Refs panics.
-type panicRefs struct{ trackedValue }
+// blobRefs is a host value that is not comparable and whose Refs panics.
+type blobRefs []byte
+
+// panicRefs is a host value whose Refs panics with failure, if set.
+type panicRefs struct {
+	trackedValue
+	failure error
+}
 
 // panicCloser is a host value whose Close panics.
 type panicCloser struct{ trackedValue }
@@ -4386,7 +4392,18 @@ func (reentrantScheduler) Run(ctx context.Context, vm *interp.Interpreter, root 
 	return nil, vm.Run(ctx)
 }
 
+func (blobRefs) Kind() types.Kind { return types.KindRef }
+
+func (blobRefs) Type() types.Type { return types.TypeAny() }
+
+func (blobRefs) String() string { return "blobRefs" }
+
+func (blobRefs) Refs([]types.Ref) []types.Ref { panic("refs") }
+
 func (v *panicRefs) Refs([]types.Ref) []types.Ref {
+	if v.failure != nil {
+		panic(v.failure)
+	}
 	panic("refs")
 }
 
@@ -23175,21 +23192,49 @@ func TestInterpreter_Invoke(t *testing.T) {
 		}
 	})
 
+	t.Run("reports the bad Refs of each of two values that fail alike", func(t *testing.T) {
+		vm := interp.MustNew(program.New(nil))
+		defer vm.Close()
+		parent := &trackedValue{}
+		failures := []error{errors.New("refs"), errors.New("refs")}
+		for _, failure := range failures {
+			addr, err := vm.Alloc(&panicRefs{failure: failure})
+			require.NoError(t, err)
+			parent.refs = append(parent.refs, types.Ref(addr))
+		}
+		addr, err := vm.Alloc(parent)
+		require.NoError(t, err)
+
+		err = vm.Release(addr)
+
+		for _, failure := range failures {
+			require.ErrorIs(t, err, failure)
+		}
+	})
+
 	t.Run("reports the bad Refs of a live value once however often a collection reads it", func(t *testing.T) {
 		typ := types.NewArrayType(types.TypeAny())
-		vm := interp.MustNew(program.New(nil, program.WithTypes(typ), program.WithGlobals(types.TypeI32())), interp.WithHeapLimit(16))
-		defer vm.Close()
-		_, err := vm.Alloc(&panicRefs{})
-		require.NoError(t, err)
-		for range 100 {
-			cycle := types.NewArray(vm.Heap(), typ, 0)
-			addr, err := vm.Alloc(cycle)
+		for _, bad := range []struct {
+			value types.Value
+			want  string
+		}{
+			{&panicRefs{}, "refs of *interp_test.panicRefs: refs"},
+			{blobRefs{1}, "refs of interp_test.blobRefs: refs"},
+		} {
+			vm := interp.MustNew(program.New(nil, program.WithTypes(typ), program.WithGlobals(types.TypeI32())), interp.WithHeapLimit(16))
+			defer vm.Close()
+			_, err := vm.Alloc(bad.value)
 			require.NoError(t, err)
-			cycle.Append(types.BoxRef(addr))
-			vm.Heap().Release(types.BoxRef(addr))
-		}
+			for range 100 {
+				cycle := types.NewArray(vm.Heap(), typ, 0)
+				addr, err := vm.Alloc(cycle)
+				require.NoError(t, err)
+				cycle.Append(types.BoxRef(addr))
+				vm.Heap().Release(types.BoxRef(addr))
+			}
 
-		require.EqualError(t, vm.SetGlobal(0, types.BoxI32(0)), "refs of *interp_test.panicRefs: refs")
+			require.EqualError(t, vm.SetGlobal(0, types.BoxI32(0)), bad.want)
+		}
 	})
 
 	t.Run("returns a pending panic of a Close from each call that runs or refuses", func(t *testing.T) {
@@ -23200,6 +23245,29 @@ func TestInterpreter_Invoke(t *testing.T) {
 				require.NoError(t, vm.Push(types.I32(1)))
 				_, err := vm.Pop()
 				return err
+			},
+			"Pop of an empty stack": func(vm *interp.Interpreter, _ types.Boxed) error {
+				_, err := vm.Pop()
+				return err
+			},
+			"Release of no value": func(vm *interp.Interpreter, _ types.Boxed) error {
+				return vm.Release(1 << 20)
+			},
+			"SetGlobal of no slot": func(vm *interp.Interpreter, _ types.Boxed) error {
+				return vm.SetGlobal(1, types.BoxI32(0))
+			},
+			"SetGlobal to no value": func(vm *interp.Interpreter, _ types.Boxed) error {
+				return vm.SetGlobal(0, types.BoxRef(1<<20))
+			},
+			"SetGlobal of another type": func(vm *interp.Interpreter, _ types.Boxed) error {
+				return vm.SetGlobal(0, types.BoxF64(0))
+			},
+			"SetLocal of no slot": func(vm *interp.Interpreter, _ types.Boxed) error {
+				return vm.SetLocal(0, types.BoxI32(0))
+			},
+			"SetLocal to no value": func(vm *interp.Interpreter, _ types.Boxed) error {
+				require.NoError(t, vm.Push(types.I32(1)))
+				return vm.SetLocal(0, types.BoxRef(1<<20))
 			},
 			"Invoke": func(vm *interp.Interpreter, fn types.Boxed) error {
 				_, _, err := vm.Invoke(context.Background(), fn, nil, room)

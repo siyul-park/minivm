@@ -16,8 +16,12 @@ import (
 	"github.com/siyul-park/minivm/types"
 )
 
-// closer is a host value whose Close panics with errClose.
-type closer struct{ types.Value }
+// closer is a host value whose Close calls before, if set, and panics with
+// errClose.
+type closer struct {
+	types.Value
+	before func()
+}
 
 // Constant and tag slots of the programs play builds.
 const (
@@ -44,12 +48,17 @@ var errClose = errors.New("close")
 // closing makes a closer.
 var closing = interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
 	func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-		addr, err := i.Alloc(&closer{types.Null})
+		addr, err := i.Alloc(&closer{Value: types.Null})
 		results[0] = types.BoxRef(addr)
 		return 1, nil, err
 	})
 
-func (*closer) Close() error { panic(errClose) }
+func (c *closer) Close() error {
+	if c.before != nil {
+		c.before()
+	}
+	panic(errClose)
+}
 
 // mark emits a call that records id.
 func mark(b *instr.Builder, id int32) {

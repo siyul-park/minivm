@@ -323,10 +323,18 @@ func (s *sched) finish(t *task, values []types.Boxed) {
 }
 
 // fail ends t with err. The first error that is not a cancellation fails the
-// scope and cancels the rest of it.
+// scope and cancels the rest of it. Once the context is done it ends the Run,
+// with err too unless that is a cancellation.
 func (s *sched) fail(t *task, err error) {
-	if s.ctx.Err() != nil {
-		s.fault = s.ctx.Err()
+	if done := s.ctx.Err(); done != nil {
+		switch {
+		case errors.Is(err, done):
+			s.fault = err
+		case errorCode(err) == Cancelled:
+			s.fault = done
+		default:
+			s.fault = errors.Join(done, err)
+		}
 		return
 	}
 	if errorCode(err) != Cancelled {
