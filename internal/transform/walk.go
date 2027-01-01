@@ -47,6 +47,10 @@ type admission struct {
 	target *types.Function
 }
 
+// maxFields bounds the struct whose fields native code hashes and compares one
+// by one: what a struct holds inline.
+const maxFields = 4
+
 // Depth implements Stack.
 func (w *walker) Depth() int {
 	return len(w.stack)
@@ -297,6 +301,8 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		cast := holds(w.named(inst))
 		cast.Kind = results[0].Kind
 		results[0] = cast
+	case instr.REF_TO_VALUE, instr.REF_TO_POINTER:
+		results[0].Type = w.typ(w.Operand(0))
 	case instr.MAP_GET, instr.MAP_LOOKUP:
 		w.guardMap(operation, w.Operand(pops-1).Type.(*types.MapType), pops)
 	case instr.MAP_LEN, instr.MAP_SET, instr.MAP_DELETE:
@@ -381,18 +387,19 @@ func yielded(yields []types.Type) []fact {
 // a reference type other than string gets none: the guard compares key kinds, so
 // it could not tell it from a string map.
 func (w *walker) guardMap(operation instr.Opcode, m *types.MapType, pops int) {
-	if m.KeyKind == types.KindRef && !m.Key.Equals(types.TypeString()) {
-		return
-	}
 	top := len(w.stack)
+	shape := ssa.Shape{Form: ssa.FormMap, Key: m.KeyKind, Elem: m.ElemKind}
 	var key, value types.Kind
 	if pops > 1 {
 		key = w.stack[top-pops+1].Kind
+		shape.Type, shape.Index = w.fields(w.Operand(pops - 2))
+		if m.KeyKind == types.KindRef && shape.Type == 0 && !m.Key.Equals(types.TypeString()) {
+			return
+		}
 	}
 	if pops > 2 {
 		value = w.stack[top-1].Kind
 	}
-	shape := ssa.Shape{Form: ssa.FormMap, Key: m.KeyKind, Elem: m.ElemKind}
 	if shape.Serves(models[operation].op, key, value) {
 		w.guard(top-pops, shape)
 	}
@@ -561,6 +568,10 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 		shape = w.written()
 	case instr.ARRAY_APPEND:
 		shape = w.appended(pops)
+	case instr.REF_EQ, instr.REF_NE:
+		if t, index := w.fields(w.Operand(0)); t != 0 {
+			shape = ssa.Shape{Form: ssa.FormStruct, Type: t, Index: index}
+		}
 	case instr.STRUCT_NEW:
 		if results[0].Type != nil {
 			shape = w.allocation(results[0])
@@ -668,6 +679,26 @@ func (w *walker) written() ssa.Shape {
 		return ssa.Shape{}
 	}
 	return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record)), Elem: record.Fields[at.Int].Kind}
+}
+
+// fields is the struct type v refers to and its index in the type table, when
+// native code compares a value reference to one by its fields: each holds a
+// scalar and there are at most maxFields; else none.
+func (w *walker) fields(v Static) (uintptr, int) {
+	record := w.record(v)
+	if record == nil || len(record.Fields) > maxFields {
+		return 0, 0
+	}
+	for _, f := range record.Fields {
+		if !f.Kind.IsNumeric() {
+			return 0, 0
+		}
+	}
+	index := slices.IndexFunc(w.Types, func(t types.Type) bool { return record.Equals(t) })
+	if index < 0 {
+		return 0, 0
+	}
+	return uintptr(unsafe.Pointer(w.Types[index].(*types.StructType))), index
 }
 
 // call adopts every stack entry a CALL pops except a callee and an argument

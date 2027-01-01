@@ -737,9 +737,9 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("reads a sliced array across bridge and safepoint resumes that relocate Context.Heap", func(t *testing.T) {
-		// sum(a[i] + len(m)) over i < len(a): the bridged map.len (a map keyed by an array type gets no
+		// sum(a[i] + m[0]) over i < len(a): the bridged map.get (a map of i64 elements gets no
 		// guard and keeps the interpreter's map) keeps the loop quiet, so the hoist pass slices a.
-		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32()), types.NewMapType(types.NewArrayType(types.TypeI32()), types.TypeI32())}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
+		fn := function(t, []types.Type{types.NewArrayType(types.TypeI32()), types.NewMapType(types.TypeI32(), types.TypeI64())}, []types.Type{types.TypeI32(), types.TypeI32()}, func(b *instr.Builder) {
 			header, done := b.Label(), b.Label()
 			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
 			b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 3)
@@ -750,7 +750,7 @@ func TestNew(t *testing.T) {
 			b.Emit(instr.LOCAL_GET, 3)
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_GET)
 			b.Emit(instr.I32_ADD)
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_LEN)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.MAP_GET).Emit(instr.I64_TO_I32)
 			b.Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 3)
 			b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 			b.Br(header)
@@ -763,7 +763,7 @@ func TestNew(t *testing.T) {
 		}
 		require.Contains(t, ssa.Format(f), "array.view")
 
-		heap := []types.Value{nil, types.TypedArray[int32]{10, 20, 30, 40, 50, 60, 70}, types.NewMap(types.NewHeap(0, 0, types.Hooks{}), types.NewMapType(types.NewArrayType(types.TypeI32()), types.TypeI32()), 0)}
+		heap := []types.Value{nil, types.TypedArray[int32]{10, 20, 30, 40, 50, 60, 70}, types.NewMap(types.NewHeap(0, 0, types.Hooks{}), types.NewMapType(types.TypeI32(), types.TypeI64()), 0)}
 		stack := []types.Boxed{types.BoxRef(1), types.BoxRef(2), 0, 0}
 		// RETURN releases both reference params; counts above one keep
 		// those releases from reaching the last reference.
@@ -778,7 +778,7 @@ func TestNew(t *testing.T) {
 		for exited := jit.Enter(code, ctx); exited; exited = jit.Resume(ctx) {
 			switch exit := exits[ctx.Exit()]; exit.Kind {
 			case jit.ExitBridge:
-				require.Equal(t, instr.MAP_LEN, exit.Code)
+				require.Equal(t, instr.MAP_GET, exit.Code)
 				ctx.Results[0] = 3
 				bridges++
 			case jit.ExitSafepoint:
@@ -2832,6 +2832,39 @@ func TestMachine_Lower(t *testing.T) {
 					target.LDR(target.X16, vr(1), 0),
 				}
 				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.TypedArray[int32](nil))))...)
+				return append(rows,
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
+					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
+				)
+			}(),
+			lower: true,
+		},
+		{
+			name: "admits a map of reference keys by a struct key type when the shape names the key's struct type",
+			regs: regs{1: ssa.TypeRef, 2: ssa.TypeRef},
+			op:   ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindRef, Elem: types.KindI32, Type: 0x40, Index: 1}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
+			rows: func() []asm.Instruction {
+				rows := []asm.Instruction{
+					target.SBFX(vr(1), reg(ssa.TypeRef, 1), 0, 32), target.LSLI(vr(1), vr(1), 4),
+					target.LDR(target.X16, arm64.Ctx, int16(jit.OffsetHeap)),
+					target.ADD(vr(1), target.X16, vr(1)),
+					target.LDR(target.X16, vr(1), 0),
+				}
+				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab((*types.Map)(nil))))...)
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit))
+				rows = append(rows,
+					target.LDR(target.X16, vr(1), int16(jit.OffsetData)),
+					target.LDR(target.X16, target.X16, int16(jit.OffsetMapTyp)),
+					target.LDRH(target.W16, target.X16, int16(jit.OffsetMapTypeKinds)),
+				)
+				rows = append(rows, target.LDI(target.X17, uint64(types.KindRef)|uint64(types.KindI32)<<8)...)
+				rows = append(rows,
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
+					target.LDR(vr(2), vr(1), int16(jit.OffsetData)),
+					target.LDR(target.X16, vr(2), int16(jit.OffsetMapTyp)),
+					target.LDR(target.X16, target.X16, int16(jit.OffsetMapTypeKey)),
+				)
+				rows = append(rows, target.LDI(target.X17, uint64(jit.TypeItab((*types.StructType)(nil))))...)
 				return append(rows,
 					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, exit),
 					target.MOV(reg(ssa.TypeRef, 2), reg(ssa.TypeRef, 1)),
