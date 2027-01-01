@@ -329,16 +329,14 @@ func (s *sched) fail(t *task, err error) {
 		s.fault = s.ctx.Err()
 		return
 	}
-	sc := t.scope
-	if interp.ErrorCode(err) != Cancelled && sc.err == nil {
-		sc.err = err
-		sc.cancel(s)
+	if interp.ErrorCode(err) != Cancelled {
+		t.scope.fail(s, err)
 	}
 	if f := t.fut; f != nil {
 		f.done, f.err = true, err
 		f.settle(s)
 	} else {
-		sc.exc = err
+		t.scope.exc = err
 	}
 	s.exit(t)
 }

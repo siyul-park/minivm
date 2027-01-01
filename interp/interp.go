@@ -355,7 +355,7 @@ func (i *Interpreter) Run(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	switch {
-	case i.spent:
+	case i.spent && !i.driven:
 		return ErrInterpreterBusy
 	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.functions[0].Code) == 0:
 		return i.settle(i.run(ctx))
@@ -594,6 +594,7 @@ func (i *Interpreter) Load(addr int) (types.Value, error) {
 // refuses to replace one: native code reads a cell's scalar once, and a map
 // keys a string by its cell.
 func (i *Interpreter) Store(addr int, val types.Value) (err error) {
+	defer func() { err = i.settle(err) }()
 	defer guard(&err)
 	if !i.heap.Alive(addr) {
 		return ErrSegmentationFault
@@ -643,7 +644,7 @@ func (i *Interpreter) Store(addr int, val types.Value) (err error) {
 	if fn, ok := val.(*types.Function); ok {
 		i.bind(addr, fn)
 	}
-	return i.settle(nil)
+	return nil
 }
 
 // Alloc transfers a concrete val to a new heap slot and returns the one
@@ -797,7 +798,8 @@ func (i *Interpreter) Push(val types.Value) (err error) {
 
 // Pop releases the stack's reference to the top value and returns the detached
 // value. The heap refs a value holds are released with its last reference, so
-// read them before Pop or keep them alive with Retain.
+// read them before Pop or keep them alive with Retain. The value stands beside
+// the error of a Close that panicked.
 func (i *Interpreter) Pop() (types.Value, error) {
 	if i.sp == 0 {
 		return nil, ErrStackUnderflow
@@ -805,11 +807,11 @@ func (i *Interpreter) Pop() (types.Value, error) {
 	i.sp--
 	boxed := i.stack[i.sp]
 	if boxed.Kind() != types.KindRef || boxed.Ref() == 0 {
-		return types.Unbox(boxed), nil
+		return types.Unbox(boxed), i.settle(nil)
 	}
 	val := i.heap.Detach(boxed.Ref())
 	i.own(boxed.Ref(), val)
-	return detach(val), nil
+	return detach(val), i.settle(nil)
 }
 
 // PopBoxed transfers the stack word's reference to the caller without
@@ -2744,16 +2746,13 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 	}
 }
 
-// reject records that the heap rejected what v's Refs reports. One failure ends
-// the run, so a pending one is enough: a collection walks v several times.
+// reject records that the heap rejected what v's Refs reports.
 func (i *Interpreter) reject(v types.Value, failure any) {
-	if len(i.failed) == 0 {
-		err := cause(failure)
-		if err == nil {
-			err = ErrSegmentationFault
-		}
-		i.failed = append(i.failed, fmt.Errorf("refs of %T: %w", v, err))
+	err := cause(failure)
+	if err == nil {
+		err = ErrSegmentationFault
 	}
+	i.failed = append(i.failed, fmt.Errorf("refs of %T: %w", v, err))
 	i.hosted()
 }
 

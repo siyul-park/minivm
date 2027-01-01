@@ -69,6 +69,9 @@ type meetScheduler struct {
 // panicScheduler is a Scheduler whose Run panics.
 type panicScheduler struct{}
 
+// reentrantScheduler is a Scheduler whose Run calls that of the interpreter.
+type reentrantScheduler struct{}
+
 // countScheduler is a Scheduler that counts its Runs, keeps the context of the
 // last, and resumes the root once.
 type countScheduler struct {
@@ -4376,6 +4379,11 @@ func (upperCodec) Unmarshal(_ *interp.Interpreter, v types.Value, dst any) error
 
 func (panicScheduler) Run(context.Context, *interp.Interpreter, types.Boxed) ([]types.Boxed, error) {
 	panic("scheduler")
+}
+
+func (reentrantScheduler) Run(ctx context.Context, vm *interp.Interpreter, root types.Boxed) ([]types.Boxed, error) {
+	defer vm.Heap().Release(root)
+	return nil, vm.Run(ctx)
 }
 
 func (v *panicRefs) Refs([]types.Ref) []types.Ref {
@@ -12586,6 +12594,12 @@ func TestWithScheduler(t *testing.T) {
 		got, err := vm.Pop()
 		require.NoError(t, err)
 		require.Equal(t, types.I32(14), got)
+	})
+
+	t.Run("runs nothing when the scheduler calls Run", func(t *testing.T) {
+		vm := run(t, topLevel(t, func(b *instr.Builder) { b.Emit(instr.NOP) }), reentrantScheduler{})
+
+		require.NoError(t, vm.Run(context.Background()))
 	})
 
 	t.Run("serves a suspension inside a callee of the top level", func(t *testing.T) {
@@ -23142,6 +23156,25 @@ func TestInterpreter_Invoke(t *testing.T) {
 		require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
 	})
 
+	t.Run("reports the bad Refs of each value a release frees", func(t *testing.T) {
+		vm := interp.MustNew(program.New(nil))
+		defer vm.Close()
+		parent := &trackedValue{}
+		for _, v := range []types.Value{&panicCloser{}, &trackedValue{refs: []types.Ref{1 << 20}}, &panicRefs{}} {
+			addr, err := vm.Alloc(v)
+			require.NoError(t, err)
+			parent.refs = append(parent.refs, types.Ref(addr))
+		}
+		addr, err := vm.Alloc(parent)
+		require.NoError(t, err)
+
+		err = vm.Release(addr)
+
+		for _, failure := range []string{"close of *interp_test.panicCloser", "refs of *interp_test.trackedValue", "refs of *interp_test.panicRefs"} {
+			require.ErrorContains(t, err, failure)
+		}
+	})
+
 	t.Run("reports each panic of a Close once, with a cancellation it made", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		b := instr.NewBuilder()
@@ -25589,6 +25622,20 @@ func TestInterpreter_Load(t *testing.T) {
 }
 
 func TestInterpreter_Store(t *testing.T) {
+	t.Run("returns a pending panic of a Close when it stores the value the slot holds", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		v := types.TypedArray[int32]{1}
+		held, err := i.Alloc(v)
+		require.NoError(t, err)
+		closes, err := i.Alloc(&panicCloser{})
+		require.NoError(t, err)
+		i.Heap().Release(types.BoxRef(closes))
+
+		require.EqualError(t, i.Store(held, types.Ref(held)), "close of *interp_test.panicCloser: close")
+		require.NoError(t, i.Store(held, types.Ref(held)))
+	})
+
 	t.Run("finalizes replaced value", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()
@@ -26788,6 +26835,19 @@ func TestInterpreter_Pop(t *testing.T) {
 		require.Equal(t, types.String("value"), value)
 		_, err = i.Load(boxed.Ref())
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+	})
+
+	t.Run("returns the panic of a Close it runs beside the value", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		v := &panicCloser{}
+		require.NoError(t, i.Push(v))
+
+		value, err := i.Pop()
+
+		require.EqualError(t, err, "close of *interp_test.panicCloser: close")
+		require.Same(t, v, value)
+		require.NoError(t, i.Run(context.Background()))
 	})
 
 	t.Run("returns a struct that later allocations do not reuse", func(t *testing.T) {

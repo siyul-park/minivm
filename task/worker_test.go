@@ -173,6 +173,32 @@ func TestSubmit(t *testing.T) {
 		}
 	})
 
+	t.Run("fails with the panic of a Close at the end of a cancelled task, though the awaiter catches the cancellation", func(t *testing.T) {
+		kept := make(chan struct{})
+		call := func(do func()) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				do()
+				return 0, nil, nil
+			})
+		}
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		keeps := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+3).Emit(instr.CALL)
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, _, err := work(t, context.Background(), 1, nil, root, keeps, closing, call(func() { <-kept }), call(func() { close(kept) }))
+		require.ErrorIs(t, err, errClose)
+		require.Equal(t, task.Cancelled, interp.ErrorCode(err))
+	})
+
 	t.Run("refuses a channel or future in a capture or a result", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, cChannel).Emit(instr.CALL)

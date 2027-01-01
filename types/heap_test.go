@@ -152,6 +152,26 @@ func TestHooks(t *testing.T) {
 		}
 	})
 
+	t.Run("a collection asks a host value for its refs once", func(t *testing.T) {
+		rejected, calls := 0, 0
+		h := types.NewHeap(4, 4, types.Hooks{Reject: func(types.Value, any) { rejected++ }})
+		h.Add(types.Null)
+		h.Recount(nil)
+		child := h.Add(types.String("child"))
+		parent := h.Add(&tracer{refs: func() []types.Ref {
+			if calls++; calls > 1 {
+				panic("refs")
+			}
+			return []types.Ref{types.Ref(child)}
+		}})
+		cycle := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
+		cycle.Append(types.BoxRef(h.Add(cycle)))
+
+		h.Add(types.I32(1))
+
+		require.Equal(t, []any{true, true, 1, 0}, []any{h.Alive(parent), h.Alive(child), calls, rejected})
+	})
+
 	t.Run("finalize sees only functions and closers leaving their slot", func(t *testing.T) {
 		var got []int
 		h := types.NewHeap(4, 0, types.Hooks{Finalize: func(addr int, _ types.Value) { got = append(got, addr) }})

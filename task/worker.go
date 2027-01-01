@@ -65,8 +65,10 @@ func (s *sched) land(c completion) {
 		c.vm.Heap().Release(c.value)
 	}
 	if failed := c.vm.Reset(); failed != nil {
+		// The task may have been cancelled, which fails no scope.
 		s.vm.Heap().Release(value)
 		err = errors.Join(err, failed)
+		t.scope.fail(s, err)
 	}
 	s.give(c.vm)
 	if err != nil {

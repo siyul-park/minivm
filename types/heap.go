@@ -26,6 +26,11 @@ type Heap struct {
 	trial   []int
 	work    []int
 	refbuf  []Ref
+	// edges are the refs scan read of each value of another package, whose
+	// place in them spans holds by address: the phases of a collection MUST
+	// see the same ones, and a second Refs could answer otherwise.
+	edges   []Ref
+	spans   map[int]span
 	arrays  freelist[*Array]
 	structs freelist[*Struct]
 	hooks   Hooks
@@ -58,6 +63,9 @@ type Hooks struct {
 	// slots it freed.
 	Collect func(slots, freed int)
 }
+
+// span is a range of Heap.edges.
+type span struct{ from, to int }
 
 const (
 	heapRunway = 64
@@ -516,12 +524,23 @@ func (h *Heap) scan() {
 		h.trial = h.trial[:n]
 	}
 	copy(h.trial, h.rc)
+	h.edges = h.edges[:0]
+	clear(h.spans)
 
 	for addr := 1; addr < n; addr++ {
 		if h.rc[addr] <= 0 {
 			continue
 		}
-		for _, ref := range h.refs(h.objects[addr]) {
+		refs := h.refs(h.objects[addr])
+		if len(refs) > 0 && !builtin(h.objects[addr]) {
+			if h.spans == nil {
+				h.spans = map[int]span{}
+			}
+			from := len(h.edges)
+			h.edges = append(h.edges, refs...)
+			h.spans[addr] = span{from, len(h.edges)}
+		}
+		for _, ref := range refs {
 			child := int(ref)
 			if child == 0 {
 				continue
@@ -559,7 +578,7 @@ func (h *Heap) trace() {
 	for len(work) > 0 {
 		addr := work[len(work)-1]
 		work = work[:len(work)-1]
-		for _, ref := range h.refs(h.objects[addr]) {
+		for _, ref := range h.scanned(addr) {
 			push(int(ref))
 		}
 	}
@@ -575,7 +594,7 @@ func (h *Heap) sweep() int {
 			continue
 		}
 		v := h.objects[addr]
-		for _, ref := range h.refs(v) {
+		for _, ref := range h.scanned(addr) {
 			child := int(ref)
 			if child > 0 && child < len(h.rc) && h.rc[child] > 0 && h.trial[child] < 0 {
 				h.rc[child]--
@@ -586,6 +605,15 @@ func (h *Heap) sweep() int {
 		freed++
 	}
 	return freed
+}
+
+// scanned returns the refs scan read of the object at addr.
+func (h *Heap) scanned(addr int) []Ref {
+	if v := h.objects[addr]; builtin(v) {
+		return h.refs(v)
+	}
+	at := h.spans[addr]
+	return h.edges[at.from:at.to]
 }
 
 func (h *Heap) pace() {
@@ -661,10 +689,9 @@ func (h *Heap) refs(v Value) []Ref {
 	if !ok {
 		return nil
 	}
-	switch t.(type) {
-	case *Struct, *Array, *Map, *Closure, *Error:
+	if builtin(v) {
 		h.refbuf = t.Refs(h.refbuf[:0])
-	default:
+	} else {
 		h.refbuf = h.foreign(t, h.refbuf[:0])
 	}
 	return h.refbuf
@@ -699,6 +726,17 @@ func (h *Heap) content(v Boxed) (Value, bool) {
 	x := h.At(v.Ref())
 	pointer, value := forms(x)
 	return x, value && (!pointer || v.ByValue())
+}
+
+// builtin reports that v is a container of this package, whose Refs does not
+// fail.
+func builtin(v Value) bool {
+	switch v.(type) {
+	case *Struct, *Array, *Map, *Closure, *Error:
+		return true
+	default:
+		return false
+	}
 }
 
 // forms is Forms of the object x.
