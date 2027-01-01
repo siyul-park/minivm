@@ -114,7 +114,7 @@ func TestClone(t *testing.T) {
 }
 
 func TestIdentity(t *testing.T) {
-	arr := types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0)
+	arr := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
 	typed := types.TypedArray[int32]{1, 2}
 
 	t.Run("pointer", func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestIdentity(t *testing.T) {
 		b, _ := types.Identity(arr)
 		same := a == b
 		require.True(t, same)
-		c, _ := types.Identity(types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0))
+		c, _ := types.Identity(types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0))
 		sameOther := a == c
 		require.False(t, sameOther)
 	})

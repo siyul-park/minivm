@@ -3693,12 +3693,11 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name: "ref.test of an array type of a scalar admits the typed array of its kind by itab alone, and an array by declared type",
+			name: "ref.test of an array type of a scalar admits the typed array of its kind by itab alone",
 			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
 			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32, Index: 3, Type: castArray.Type}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 			rows: reference(reg(ssa.TypeI1, 2), []repr{
 				{jit.Itab(types.TypedArray[int32](nil)), noType},
-				{jit.Itab((*types.Array)(nil)), jit.OffsetArrayTyp},
 			}, castArray.Type, asm.Label(6), exit, resume, false),
 			lower: true,
 		},

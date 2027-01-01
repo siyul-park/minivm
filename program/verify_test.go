@@ -643,7 +643,7 @@ func TestVerify(t *testing.T) {
 		},
 		{
 			name:     "constants/array",
-			prog:     program.New(nil, program.WithConstants(types.NewArray(types.NewHeap(1, 0, types.Hooks{}), types.NewArrayType(types.TypeI32()), 1))),
+			prog:     program.New(nil, program.WithConstants(types.NewArray(types.NewHeap(1, 0, types.Hooks{}), types.NewArrayType(types.TypeAny()), 1))),
 			wantErr:  program.ErrConstantRef,
 			wantSlot: 1,
 		},

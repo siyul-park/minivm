@@ -2729,11 +2729,10 @@ func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 			{jit.Itab((*types.Closure)(nil)), int16(jit.OffsetClosureTyp)},
 		}, false
 	case ssa.FormArray:
-		list = []repr{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}
 		if shape.Elem != types.KindRef && shape.Elem != types.KindAny {
-			list = append([]repr{{itab(shape), -1}}, list...)
+			return []repr{{itab(shape), -1}}, false
 		}
-		return list, false
+		return []repr{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}, false
 	case ssa.FormString:
 		return []repr{{jit.Itab(types.String("")), -1}}, true
 	case ssa.FormError:

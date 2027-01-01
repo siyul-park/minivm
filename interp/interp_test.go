@@ -3511,7 +3511,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "an out of bounds array read in a callee is caught",
 		program: caughtOutOfBounds(),
 		values:  []types.Value{types.I32(-10)},
-		exits:   []string{"call"},
+		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a trap outside the handled range of a module loop is reported",
@@ -3679,7 +3679,6 @@ var runTests = slices.Concat([]runTest{
 		name:    "a caller sums a typed array across a callee call",
 		program: summedArray(),
 		values:  []types.Value{types.I32(100)},
-		exits:   []string{"deopt"},
 	},
 	{
 		name:    "a caller reads what its callee stores and appends to an array",
@@ -6646,7 +6645,7 @@ func sharedConstants() []runTest {
 		exits       []string
 		interpreted bool
 	}{
-		{"two constants", []types.Value{shared, shared}, first, second, []string{"deopt"}, false},
+		{"two constants", []types.Value{shared, shared}, first, second, nil, false},
 		{"a literal nested twice", []types.Value{&types.ArrayLiteral{Typ: types.NewArrayType(typ), Elems: []types.Value{shared, shared}}}, at(0), at(1), nil, true},
 		{"a typed array named twice", []types.Value{typed, typed}, first, second, nil, false},
 	} {
@@ -16122,6 +16121,51 @@ func TestNew(t *testing.T) {
 		i, err := interp.New(prog)
 		require.ErrorIs(t, err, program.ErrUnresolved)
 		require.Nil(t, i)
+	})
+
+	t.Run("loads a scalar array literal as a typed array", func(t *testing.T) {
+		tests := []struct {
+			typ   *types.ArrayType
+			elems []types.Value
+			want  types.Value
+		}{
+			{types.TypeI1Array(), []types.Value{types.I1(true), types.I32(0)}, types.TypedArray[bool]{true, false}},
+			{types.TypeI8Array(), []types.Value{types.I8(-1), types.I32(2)}, types.TypedArray[int8]{-1, 2}},
+			{types.TypeI32Array(), []types.Value{types.I32(-1), types.I32(2)}, types.TypedArray[int32]{-1, 2}},
+			{types.TypeI64Array(), []types.Value{types.I64(-1), types.I64(1 << 62)}, types.TypedArray[int64]{-1, 1 << 62}},
+			{types.TypeF32Array(), []types.Value{types.F32(1.5), types.F32(-2)}, types.TypedArray[float32]{1.5, -2}},
+			{types.TypeF64Array(), []types.Value{types.F64(1.5), types.BoxF64(-2)}, types.TypedArray[float64]{1.5, -2}},
+		}
+		for _, tt := range tests {
+			literal := &types.ArrayLiteral{Typ: tt.typ, Elems: tt.elems}
+			b := program.NewBuilder()
+			b.Locals(tt.typ)
+			typ := uint64(b.Type(tt.typ))
+			b.Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW_DEFAULT, typ).Emit(instr.LOCAL_SET, 0)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).ConstGet(literal).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_COPY)
+			b.Emit(instr.LOCAL_GET, 0)
+			i := interp.MustNew(b.MustBuild())
+
+			require.NoError(t, i.Run(context.Background()))
+			got, err := i.Pop()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			require.NoError(t, i.Close())
+		}
+	})
+
+	t.Run("rejects a scalar array literal holding another kind", func(t *testing.T) {
+		for _, literal := range []*types.ArrayLiteral{
+			{Typ: types.TypeI32Array(), Elems: []types.Value{types.String("a")}},
+			{Typ: types.TypeF64Array(), Elems: []types.Value{types.I32(1)}},
+			{Typ: types.TypeI32Array(), Elems: []types.Value{types.I64(1 << 40)}},
+			{Typ: types.TypeF32Array(), Elems: []types.Value{types.F64(0.1)}},
+			{Typ: types.TypeI32Array(), Elems: []types.Value{nil}},
+		} {
+			i, err := interp.New(program.New(nil, program.WithConstants(literal)))
+			require.ErrorIs(t, err, interp.ErrTypeMismatch)
+			require.Nil(t, i)
+		}
 	})
 
 	t.Run("reports constants past the heap limit", func(t *testing.T) {
@@ -25818,6 +25862,29 @@ func TestInterpreter_Flush(t *testing.T) {
 }
 
 func TestInterpreter_Reset(t *testing.T) {
+	t.Run("reloads a shared scalar array literal at its address with its initial elements", func(t *testing.T) {
+		literal := &types.ArrayLiteral{Typ: types.TypeI64Array(), Elems: []types.Value{types.I64(1 << 62)}}
+		i := interp.MustNew(program.New(nil, program.WithConstants(literal, literal)))
+		defer i.Close()
+
+		first, err := i.Const(0)
+		require.NoError(t, err)
+		second, err := i.Const(1)
+		require.NoError(t, err)
+		require.Equal(t, first, second)
+		got, err := i.Load(first.Ref())
+		require.NoError(t, err)
+		got.(types.TypedArray[int64])[0] = 7
+
+		i.Reset()
+		again, err := i.Const(0)
+		require.NoError(t, err)
+		require.Equal(t, first, again)
+		got, err = i.Load(again.Ref())
+		require.NoError(t, err)
+		require.Equal(t, types.TypedArray[int64]{1 << 62}, got)
+	})
+
 	t.Run("clears pushed values", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil))
 		defer i.Close()

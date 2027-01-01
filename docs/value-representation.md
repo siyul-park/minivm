@@ -52,6 +52,10 @@ A boxed NaN keeps its sign but not its payload:
 
 A non-parameter local, a global, a `STRUCT_NEW_DEFAULT` field, and an `ARRAY_NEW_DEFAULT` element start as `types.Zero` of their declared kind, so a `ref` or `any` slot is null. Null is exactly `BoxedNull` in every slot; `REF_IS_NULL` compares the whole word with it. Every tier observes the same words.
 
+## Arrays
+
+An array type has one representation. An array of a scalar element type is a `types.TypedArray`. A `types.Array` holds the elements of a reference element type only, and `types.NewArray` panics for a scalar one. Every source of an array, constant literals and marshaled Go arrays included, follows this; a null element of such a literal or Go array is zero in a scalar array.
+
 ## Computational Types
 
 `i1`, `i8`, and `i32` share one 32-bit computational lane while retaining distinct runtime kinds.

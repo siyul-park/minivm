@@ -321,6 +321,33 @@ func TestNewRegistry(t *testing.T) {
 }
 
 func TestRegistry_Marshal(t *testing.T) {
+	t.Run("a slice of a converted scalar element is a typed array", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry(interp.WithMarshaler(reflect.TypeFor[marshalTag](), types.TypeI64(), interp.MarshalerFunc(
+			func(_ *interp.Encoder, p unsafe.Pointer) (types.Value, error) {
+				return types.I64(int64(*(*int32)(p)) << 60), nil
+			})))
+		seven := int32(7)
+		tests := []struct {
+			value any
+			want  types.Value
+		}{
+			{[2]marshalTag{0, 1}, types.TypedArray[int64]{0, 1 << 60}},
+			{[2]types.I32{1, -1}, types.TypedArray[int32]{1, -1}},
+			{[1]types.F64{1.5}, types.TypedArray[float64]{1.5}},
+			{[1]types.F32{2}, types.TypedArray[float32]{2}},
+			{[2]*int32{&seven, nil}, types.TypedArray[int32]{7, 0}},
+			{[1]*float64{nil}, types.TypedArray[float64]{0}},
+			{[1]*bool{nil}, types.TypedArray[bool]{false}},
+		}
+		for _, tt := range tests {
+			got, err := r.Marshal(i, tt.value)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		}
+	})
+
 	t.Run("converts Go values", func(t *testing.T) {
 		type count int32
 		n := count(7)

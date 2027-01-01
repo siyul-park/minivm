@@ -1081,6 +1081,14 @@ func (i *Interpreter) load() (err error) {
 			}
 			boxed = types.BoxRef(int(ref))
 		case *types.ArrayLiteral:
+			if value.Typ.ElemKind != types.KindRef {
+				array, err := scalarArray(i, value.Typ, value.Elems)
+				if err != nil {
+					return err
+				}
+				boxed = types.BoxRef(i.heap.Add(array))
+				break
+			}
 			array := types.NewArray(&i.heap, value.Typ, len(value.Elems))
 			boxed = types.BoxRef(i.heap.Add(array))
 			for index, elem := range value.Elems {

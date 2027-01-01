@@ -170,7 +170,7 @@ func TestMap(t *testing.T) {
 		return append(out, nan(types.BoxF64(math.NaN())), nan(types.BoxF64(math.Copysign(math.NaN(), -1))))
 	}
 	anys := func(h *types.Heap) ([]item, []int) {
-		typ := types.NewArrayType(types.TypeI32())
+		typ := types.NewArrayType(types.TypeAny())
 		var arrays []int
 		out := []item{
 			scalar(h, types.BoxI8(5), types.BoxI32(5)), scalar(h, types.BoxI32(5), types.BoxI32(5)),
@@ -684,7 +684,7 @@ func TestMapIterator_Value(t *testing.T) {
 func TestMap_Accepts(t *testing.T) {
 	h := newHeap()
 	str, wide := text(h, "a"), cell(h, 1<<50)
-	array := types.BoxRef(h.Add(types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0)))
+	array := types.BoxRef(h.Add(types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)))
 	structKey := types.NewStructType(types.NewStructField(types.TypeI32()))
 	tests := []struct {
 		name string

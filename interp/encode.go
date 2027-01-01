@@ -245,10 +245,11 @@ func marshalHostMap(t reflect.Type, vm *types.MapType, index UnmarshalerFunc, el
 	}
 }
 
-// marshalArray converts a Go array or slice. An element kind the VM stores
-// unboxed selects a typed array at compile time; anything else boxes into the
-// generic representation, where an element can reach the container again and
-// the walk has to refuse the cycle.
+// marshalArray converts a Go array or slice into the array of its element type,
+// a typed array for a scalar one. A plain scalar Go element is read straight from
+// memory, by a reader chosen at compile time; anything else converts element by
+// element, where an element can reach the container again and the walk has to
+// refuse the cycle.
 func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) MarshalerFunc {
 	bounds, stride := extentOf(t), t.Elem().Size()
 	switch elem.kind {
@@ -298,6 +299,13 @@ func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) Marshal
 				return nil, fmt.Errorf("array element %d: %w", idx, err)
 			}
 			e.words = append(e.words, boxed)
+		}
+		if at.ElemKind != types.KindRef {
+			values := make([]types.Value, 0, n)
+			for _, w := range e.words[base:] {
+				values = append(values, e.interp.value(w))
+			}
+			return scalarArray(e.interp, at, values)
 		}
 		array := types.NewArray(&e.interp.heap, at, 0)
 		array.Append(e.words[base:]...)
