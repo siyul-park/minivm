@@ -21772,7 +21772,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 		called := prof.New()
 		host := interp.MustNew(program.New(code, program.WithTypes(array), program.WithConstants(give, take, appends), program.WithLocals(array)),
-			interp.WithThreshold(1), interp.WithProfiler(called))
+			interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(called))
 		defer host.Close()
 		warm(t, host, called)
 		entered = nativeEntries(called)

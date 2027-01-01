@@ -4,6 +4,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/siyul-park/minivm/internal/asm"
+	"github.com/siyul-park/minivm/internal/asm/amd64"
 	"github.com/siyul-park/minivm/internal/asm/arm64"
 	"github.com/siyul-park/minivm/internal/jit/host"
 	"github.com/stretchr/testify/require"
@@ -12,11 +14,15 @@ import (
 func TestNew(t *testing.T) {
 	m, ok := host.New()
 
-	if runtime.GOARCH != "arm64" || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		require.False(t, ok)
+	want := map[string]asm.Arch{
+		"darwin/arm64":  arm64.New(),
+		"linux/arm64":   arm64.New(),
+		"windows/amd64": amd64.New(),
+	}[runtime.GOOS+"/"+runtime.GOARCH]
+	require.Equal(t, want != nil, ok)
+	if !ok {
 		require.Nil(t, m)
 		return
 	}
-	require.True(t, ok)
-	require.Equal(t, arm64.New(), m.Arch())
+	require.Equal(t, want, m.Arch())
 }

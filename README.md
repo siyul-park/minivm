@@ -13,7 +13,7 @@ Run dynamic logic inside Go with explicit resource limits, typed host calls, and
 
 - **Bounded execution** — stack, heap, frame depth, fuel, hooks, context.
 - **Go interop** — Go values and funcs convert both ways; a typed `HostFunction` path for hot calls.
-- **Native tier** — ARM64 execution, on by default, with interpreter fallback.
+- **Native tier** — ARM64 and Windows x86-64 execution, on by default, with interpreter fallback.
 
 ```bash
 go get github.com/siyul-park/minivm
@@ -61,7 +61,7 @@ minivm keeps the execution model explicit: bytecode in, verified runtime, typed 
 | Embeddable runtime | First-class functions, locals, globals, closures, refs, strings, arrays, structs, maps, continuations, and structured errors |
 | Host integration | Typed `HostFunction` calls plus `Marshal` and `Unmarshal` for ordinary Go values |
 | Resource control | Stack, heap, frame, fuel, context, hook, and debugger controls |
-| Tiered execution | Stack code, register code, and ARM64 native code for what stays hot |
+| Tiered execution | Stack code, register code, and native code for what stays hot |
 | Safe admission | Static bytecode verification before execution |
 
 ### Built for
@@ -144,7 +144,7 @@ Declare a trailing `error` on the func type: without one, a failed call panics. 
 
 ## Performance
 
-Stack execution is the semantic baseline. ARM64 native execution is on by default and tuned or disabled with `interp.WithThreshold`; measurements and reproduction live in [Benchmarks](docs/benchmarks.md).
+Stack execution is the semantic baseline. Native execution is on by default and tuned or disabled with `interp.WithThreshold`; measurements and reproduction live in [Benchmarks](docs/benchmarks.md).
 
 ## Runtime Tooling
 
@@ -192,10 +192,10 @@ Use hooks for policy checks and `debug.New` with `WithHook(dbg.Hook)` and `WithT
 ## Architecture
 
 ```text
-Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native (ARM64)
+Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native
 ```
 
-The stack interpreter is the semantic baseline and complete execution engine. On ARM64 the JIT adds native execution for hot functions once a program has run long enough to repay a compile (`WithThreshold`); unsupported paths return to stack execution.
+The stack interpreter is the semantic baseline and complete execution engine. On ARM64 and Windows x86-64 the JIT adds native execution for hot functions once a program has run long enough to repay a compile (`WithThreshold`); unsupported paths return to stack execution.
 
 The instruction set is WebAssembly-inspired but intentionally custom. It uses one-byte opcodes with fixed-width or length-prefixed operands.
 
@@ -206,7 +206,7 @@ The instruction set is WebAssembly-inspired but intentionally custom. It uses on
 
 ## Status
 
-The stack interpreter, verifier, optimizer (`optimize.O1`–`O3`), debugger, and profiler run on every Go-supported platform. The native tier is ARM64 only ([Compatibility](docs/compatibility.md)); there is no x86-64 backend. The [Roadmap](docs/roadmap.md) holds current priorities.
+The stack interpreter, verifier, optimizer (`optimize.O1`–`O3`), debugger, and profiler run on every Go-supported platform. The native tier runs on macOS and Linux for ARM64 and on Windows for x86-64 ([Compatibility](docs/compatibility.md)). The [Roadmap](docs/roadmap.md) holds current priorities.
 
 ## Documentation
 

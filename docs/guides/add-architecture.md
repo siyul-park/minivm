@@ -15,7 +15,7 @@ Adds a native target architecture: encoding, executable memory, the entry trampo
 | entry/exit trampoline | `internal/jit/enter_<arch>.{go,s}`; exclude the architecture in the build tag of `internal/jit/enter_noasm.go` |
 | SSA lowering and register pins for a target | `internal/jit/<arch>/` implementing `compile.Machine` |
 | lowering of references, maps, walkers, and continuations | `internal/jit/object/`, for every target; a target's `Machine` also implements `object.Target` |
-| host backend selection | `internal/jit/host/host_<arch>.go`; narrow the `!arm64` tag of `host_unsupported.go` |
+| host backend selection | `internal/jit/host/host_<arch>.go`; narrow the build tag of `host_unsupported.go` |
 | platform support | `compatibility.md` |
 
 ## Machine Layer
@@ -26,7 +26,7 @@ Encoders `MUST` accept the architecture-neutral instruction representation and `
 
 ## Native Layer
 
-`internal/jit/arm64` is the current native layer: it implements `compile.Machine` and keeps target lowering separate from the encoder in `internal/asm/arm64`, using the runtime contract `jit-internals.md` owns. A new architecture's lowering package `MUST` do the same, and its `Machine.Reserve` `MUST` hold every register the allocator must not assign: its `Ctx`, its own pinned and scratch registers, and any Go-reserved register the trampoline does not save.
+`internal/jit/arm64` and `internal/jit/amd64` are the current native layers: each implements `compile.Machine` and keeps target lowering separate from its encoder in `internal/asm/<arch>`, using the runtime contract `jit-internals.md` owns. A new architecture's lowering package `MUST` do the same, and its `Machine.Reserve` `MUST` hold every register the allocator must not assign: its `Ctx`, its own pinned and scratch registers, and any Go-reserved register the trampoline does not save.
 
 The trampoline (`internal/jit/enter_<arch>.s`) `MUST` satisfy the `jit.State`, `jit.Enter` / `jit.Resume`, and exit-stub contracts in `jit-internals.md`, and its context register `MUST` be the lowering's `Ctx`.
 

@@ -1,6 +1,6 @@
 # Instruction Set
 
-Owns the opcodes of minivm bytecode: encoding, stack effects, semantics, and ARM64 status, for front-end authors and contributors.
+Owns the opcodes of minivm bytecode: encoding, stack effects, semantics, and native status, for front-end authors and contributors.
 
 ## Source of Truth
 
@@ -10,8 +10,8 @@ Owns the opcodes of minivm bytecode: encoding, stack effects, semantics, and ARM
 | mnemonic, operand widths, operand spaces, fixed stack effects, machine effects | `instr/type.go` |
 | dynamic verification rules | `program/verify.go` |
 | runtime semantics | `interp/ops.go` |
-| ARM64 encoding | `internal/asm/arm64/` |
-| ARM64 native lowering | `internal/jit/arm64/` |
+| native encoding | `internal/asm/<arch>/` |
+| native lowering | `internal/jit/object/`, `internal/jit/<arch>/` |
 | platform support | `compatibility.md` |
 
 ## Core Rules
@@ -28,15 +28,15 @@ The following rules `MUST` hold for every opcode:
 
 ## Native Status
 
-Stack execution defines semantics. `internal/jit/arm64` lowers a subset when the JIT compiles a function; every other operation becomes an `ExitBridge`, where Go runs its stack handler and native code resumes, unless its note says it deoptimizes or falls back (the rest of the call runs in stack code). `jit-internals.md` owns the bridge and exit rules. Only ARM64 has an encoder (`compatibility.md`).
+Stack execution defines semantics. The JIT lowers a subset when it compiles a function, the same one on ARM64 and x86-64; every other operation becomes an `ExitBridge`, where Go runs its stack handler and native code resumes, unless its note says it deoptimizes or falls back (the rest of the call runs in stack code). `jit-internals.md` owns the bridge and exit rules. `compatibility.md` lists the platforms the JIT runs on.
 
 | Status | Meaning |
 |---|---|
-| ✅ | `internal/jit/arm64` lowers this opcode to native code |
-| ◐ | `internal/jit/arm64` lowers this opcode only for a subset of its cases; the rest bridge or deoptimize |
-| ⬜ | no ARM64 lowering; the note says whether it bridges and resumes native code, deoptimizes, or falls back |
+| ✅ | the JIT lowers this opcode to native code |
+| ◐ | the JIT lowers this opcode only for a subset of its cases; the rest bridge or deoptimize |
+| ⬜ | no native lowering; the note says whether it bridges and resumes native code, deoptimizes, or falls back |
 
-ARM64 branches `MUST` be range-checked before encoding. A conditional branch outside signed imm19 range `MUST` be relaxed to an inverted conditional skip plus an imm26 branch when reachable.
+An ARM64 branch `MUST` be range-checked before encoding. A conditional branch outside signed imm19 range `MUST` be relaxed to an inverted conditional skip plus an imm26 branch when reachable.
 
 ## Operand Widths
 
@@ -93,7 +93,7 @@ New opcodes `MUST` declare effects beside stack effects in `instr/type.go`; cons
 
 One opcode per row, in opcode-value order.
 
-| Family | Opcode | Mnemonic | ARM64 | Notes |
+| Family | Opcode | Mnemonic | Native | Notes |
 |---|---|---|---:|---|
 | Stack | `NOP` | `nop` | ✅ | |
 | Stack | `UNREACHABLE` | `unreachable` | ⬜ | deoptimizes: a control transfer |
@@ -104,12 +104,12 @@ One opcode per row, in opcode-value order.
 | Control | `BR_IF` | `br_if` | ✅ | |
 | Control | `BR_TABLE` | `br_table` | ✅ | |
 | Stack | `SELECT` | `select` | ✅ | |
-| Control | `CALL` | `call` | ◐ | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
+| Control | `CALL` | `call` | ◐ | native code makes a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
 | Control | `RETURN` | `return` | ✅ | |
 | Control | `RETURN_CALL` | `return_call` | ◐ | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly |
 | Continuations | `CONT_NEW` | `cont.new` | ⬜ | bridges and resumes native code |
-| Continuations | `SUSPEND` | `suspend` | ◐ | ARM64 switches to a native `RESUME` that takes its tag; any other suspension falls back (`jit-internals.md`, Limits) |
-| Continuations | `RESUME` | `resume` | ◐ | ARM64 steps a map or array walker and starts or rewinds a plain function's body natively; any other `RESUME` of a known continuation type is served, one of no known type falls back (`jit-internals.md`, Limits) |
+| Continuations | `SUSPEND` | `suspend` | ◐ | native code switches to a native `RESUME` that takes its tag; any other suspension falls back (`jit-internals.md`, Limits) |
+| Continuations | `RESUME` | `resume` | ◐ | native code steps a map or array walker and starts or rewinds a plain function's body natively; any other `RESUME` of a known continuation type is served, one of no known type falls back (`jit-internals.md`, Limits) |
 | Continuations | `RESUME_THROW` | `resume_throw` | ⬜ | served for a continuation of a known type; a handle of no known type falls back (`jit-internals.md`, Limits) |
 | Variables | `GLOBAL_GET` | `global.get` | ✅ | |
 | Variables | `GLOBAL_SET` | `global.set` | ✅ | |

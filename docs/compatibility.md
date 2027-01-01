@@ -8,11 +8,12 @@ Supported platforms, native-tier availability, and the stability of each public 
 |---|---:|---:|---:|
 | Darwin / ARM64 | ✅ | ✅ | ✅ |
 | Linux / ARM64 | ✅ | ✅ | ✅ |
+| Windows / x86-64 | ✅ | ✅ | ✅ |
 | Darwin / x86-64 | ✅ | ✅ | — |
 | Linux / x86-64 | ✅ | ✅ | — |
 | Other Go-supported platforms | ✅ | ✅ | — |
 
-ARM64 is the native target; AMD64 has no encoder or native tier.
+x86-64 native code uses only instructions every x86-64 processor has, so it needs no CPU feature check.
 
 The minimum Go version is the version declared in `go.mod`.
 

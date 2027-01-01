@@ -300,8 +300,8 @@ func WithFuel(val uint64) Option {
 // WithTick. n == 0, the default, is automatic: a function or loop compiles after
 // 2^15 units of work. n > 0 compiles it after n units. Native code that does not
 // pay for itself waits 2^16 units, twice as long each time. n < 0 disables the
-// JIT. The JIT also requires a JIT backend for runtime.GOARCH (arm64 today) and
-// a WithTick above 1.
+// JIT. The JIT also requires a backend for the platform (arm64 on macOS and
+// Linux, amd64 on Windows) and a WithTick above 1.
 func WithThreshold(n int) Option {
 	return func(o *option) { o.threshold = n }
 }

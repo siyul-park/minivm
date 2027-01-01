@@ -12,7 +12,7 @@ Owns the 64-bit `types.Boxed` word that holds a stack or global value, its kinds
 | Host conversion | `interp/codec.go`, `encode.go`, `decode.go` |
 | Native representation: type to register class | `internal/jit/compile` (`vreg`) |
 | Native word of a boxed value | `types/boxed.go` (`Boxed.Word`, `BoxWord`) |
-| Native representation: lowering | `internal/jit/arm64` |
+| Native representation: lowering | `internal/jit/<arch>` |
 
 ## Boxed Layout
 
@@ -90,7 +90,7 @@ Constant folding `MUST` preserve the declared result kind.
 
 Larger signed values `MUST` use heap-backed `types.I64` objects and `KindRef`.
 
-`BoxI64` accepts only inline values. The interpreter performs heap promotion; native ARM64 `MAY` compute raw `i64` values until a boxing boundary.
+`BoxI64` accepts only inline values. The interpreter performs heap promotion; native code `MAY` compute raw `i64` values until a boxing boundary.
 
 ## Boxing API
 

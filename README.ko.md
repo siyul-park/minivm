@@ -13,7 +13,7 @@ Go 안에서 동적 로직을 실행합니다. 자원 한도와 타입이 지정
 
 - **제한된 실행** — stack, heap, frame 깊이, fuel, hook, context.
 - **Go 연동** — Go 값과 함수를 양방향으로 변환하고, 자주 호출되는 곳에는 타입이 지정된 `HostFunction` 경로를 씁니다.
-- **Native tier** — 기본으로 켜져 있는 ARM64 실행. 처리하지 못하면 인터프리터가 이어받습니다.
+- **Native tier** — 기본으로 켜져 있는 ARM64·Windows x86-64 실행. 처리하지 못하면 인터프리터가 이어받습니다.
 
 ```bash
 go get github.com/siyul-park/minivm
@@ -61,7 +61,7 @@ minivm의 실행 모델은 숨기는 것이 없습니다. 바이트코드를 넣
 | 내장형 런타임 | 일급 함수, local, global, closure, ref, 문자열, 배열, 구조체, map, continuation, 구조화된 error |
 | 호스트 연동 | 타입이 지정된 `HostFunction` 호출, 그리고 일반 Go 값을 위한 `Marshal`과 `Unmarshal` |
 | 자원 제어 | stack, heap, frame, fuel, context, hook, debugger 제어 |
-| 계층형 실행 | stack code, register code, 그리고 계속 뜨거운 코드를 위한 ARM64 native code |
+| 계층형 실행 | stack code, register code, 그리고 계속 뜨거운 코드를 위한 native code |
 | 안전한 실행 허용 | 실행 전 정적 바이트코드 검증 |
 
 ### 어디에 쓰나
@@ -144,7 +144,7 @@ fmt.Println(n) // 42
 
 ## 성능
 
-실행 의미의 기준은 stack 실행입니다. ARM64 native 실행은 기본으로 켜져 있고 `interp.WithThreshold`로 조정하거나 끌 수 있습니다. 측정값과 재현 방법은 [Benchmarks](docs/benchmarks.md)에 있습니다.
+실행 의미의 기준은 stack 실행입니다. native 실행은 기본으로 켜져 있고 `interp.WithThreshold`로 조정하거나 끌 수 있습니다. 측정값과 재현 방법은 [Benchmarks](docs/benchmarks.md)에 있습니다.
 
 ## 런타임 도구
 
@@ -192,10 +192,10 @@ defer vm.Close()
 ## 아키텍처
 
 ```text
-Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native (ARM64)
+Program → Verify → optimize? → interp.New (verify) → interpreter ⇄ native
 ```
 
-stack 인터프리터는 의미론의 기준이며 그 자체로 완전한 실행 엔진입니다. ARM64에서는 프로그램이 컴파일 비용을 회수할 만큼 오래 실행되면(`WithThreshold`) JIT가 hot function을 native로 실행합니다. native가 지원하지 않는 경로는 stack 실행으로 돌아갑니다.
+stack 인터프리터는 의미론의 기준이며 그 자체로 완전한 실행 엔진입니다. ARM64와 Windows x86-64에서는 프로그램이 컴파일 비용을 회수할 만큼 오래 실행되면(`WithThreshold`) JIT가 hot function을 native로 실행합니다. native가 지원하지 않는 경로는 stack 실행으로 돌아갑니다.
 
 명령어 집합은 WebAssembly에서 영감을 받았지만 의도적으로 독자 설계했습니다. 1바이트 opcode에 고정 폭 또는 길이 접두 operand를 씁니다.
 
@@ -206,7 +206,7 @@ stack 인터프리터는 의미론의 기준이며 그 자체로 완전한 실�
 
 ## 현황
 
-stack 인터프리터, 검증기, 최적화기(`optimize.O1`–`O3`), debugger, profiler는 Go가 지원하는 모든 플랫폼에서 동작합니다. native tier는 ARM64 전용이며([Compatibility](docs/compatibility.md)) x86-64 backend는 없습니다. 현재 우선순위는 [Roadmap](docs/roadmap.md)에 있습니다.
+stack 인터프리터, 검증기, 최적화기(`optimize.O1`–`O3`), debugger, profiler는 Go가 지원하는 모든 플랫폼에서 동작합니다. native tier는 ARM64의 macOS와 Linux, x86-64의 Windows에서 동작합니다([Compatibility](docs/compatibility.md)). 현재 우선순위는 [Roadmap](docs/roadmap.md)에 있습니다.
 
 ## 문서
 

@@ -59,7 +59,7 @@ jobs:
 
   windows:
     name: Test windows-2025
-    # The windows/amd64 memory code runs nowhere else in CI.
+    # The windows/amd64 native tier runs nowhere else in CI.
     runs-on: windows-2025
     steps:
       - name: Checkout Code
