@@ -800,12 +800,12 @@ func TestRegistry_Marshal(t *testing.T) {
 		require.Equal(t, types.BoxI32(4), results[0])
 		// reflect.Value.Call and the string conversion cost what they did; the
 		// result slice the call used to return is no longer among them. The race
-		// detector makes sync.Pool drop items at random, so the best of a few
-		// runs is the floor: three here, one more under race instrumentation.
-		const limit = 4
+		// detector makes sync.Pool drop items at random, which an average would
+		// include, so each run is one call and the best of them is the floor.
+		const limit = 3
 		best := math.MaxFloat64
-		for range 5 {
-			best = min(best, testing.AllocsPerRun(100, func() {
+		for range 100 {
+			best = min(best, testing.AllocsPerRun(1, func() {
 				_, _, _ = host.Fn(i, params, results)
 			}))
 		}
