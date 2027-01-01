@@ -5,6 +5,8 @@ import (
 	"errors"
 	"iter"
 	"math"
+	"math/big"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"sync"
@@ -21,6 +23,13 @@ import (
 )
 
 type marshalCustom int32
+
+// codecKeyed converts itself to a Keyer.
+type codecKeyed struct{ name string }
+
+func (k codecKeyed) MarshalVM(*interp.Encoder) (types.Value, error) {
+	return &keyed{name: k.name}, nil
+}
 
 type marshalContextKey byte
 
@@ -1383,8 +1392,7 @@ func TestRegistry_Marshal(t *testing.T) {
 		host := value.(*interp.HostStruct)
 
 		// One layout serves the value and the pointer, so a VM-valued field
-		// keeps its slot. The view hands the reference out to the caller and
-		// keeps none of its own.
+		// keeps its slot.
 		typ, ok := host.Type().(*types.StructType)
 		require.True(t, ok)
 		require.Len(t, typ.Fields, 2)
@@ -1392,9 +1400,7 @@ func TestRegistry_Marshal(t *testing.T) {
 
 		got, err := host.Field(i, 1)
 		require.NoError(t, err)
-		held, err := i.Load(got.Ref())
-		require.NoError(t, err)
-		require.Equal(t, types.I32(1), held)
+		require.Equal(t, types.BoxI32(1), got)
 	})
 
 	t.Run("a registered marshaler wins over the host rule", func(t *testing.T) {
@@ -1633,6 +1639,631 @@ func TestRegistry_Marshal(t *testing.T) {
 		for name, run := range convert {
 			limits(t, name, run)
 		}
+	})
+
+	t.Run("a slot says by its Go type whether it compares by value", func(t *testing.T) {
+		type pair struct{ A, B int32 }
+		type opaque struct {
+			A    int32
+			note int32
+		}
+		r := interp.NewRegistry(interp.WithMarshaler(reflect.TypeFor[big.Int](), types.TypeAny(), interp.MarshalerFunc(
+			func(_ *interp.Encoder, p unsafe.Pointer) (types.Value, error) {
+				return &keyed{name: (*big.Int)(p).String()}, nil
+			})))
+		plain := func(v any) func(*interp.Interpreter) any {
+			return func(*interp.Interpreter) any { return v }
+		}
+		held := func(form func(types.Boxed) any) func(*interp.Interpreter) any {
+			return func(vm *interp.Interpreter) any {
+				addr, err := vm.Alloc(&keyed{name: "h"})
+				require.NoError(t, err)
+				return form(types.BoxRef(addr))
+			}
+		}
+		got, want := map[string][]bool{}, map[string][]bool{}
+
+		for _, tt := range []struct {
+			name  string
+			value func(*interp.Interpreter) any
+			want  bool
+		}{
+			{name: "struct", value: plain(pair{A: 1, B: 2}), want: true},
+			{name: "scalar array", value: plain([2]int32{1, 2}), want: true},
+			{name: "reference array", value: plain([2]string{"a", "b"}), want: true},
+			{name: "complex", value: plain(complex(1, 2)), want: true},
+			{name: "keyer", value: plain(&keyed{name: "k"}), want: true},
+			{name: "registered keyer", value: plain(*big.NewInt(7)), want: true},
+			{name: "pointer to a registered keyer", value: plain(big.NewInt(7)), want: true},
+			{name: "converting keyer", value: plain(codecKeyed{name: "k"}), want: true},
+			{name: "pointer to a struct", value: plain(&pair{A: 1})},
+			{name: "pointer to an array", value: plain(&[2]int32{1, 2})},
+			{name: "slice", value: plain([]int32{1})},
+			{name: "map", value: plain(map[int32]int32{1: 2})},
+			{name: "func", value: plain(func() {})},
+			{name: "struct exposed as a view", value: plain(opaque{A: 1})},
+			{name: "value Boxed", value: held(func(w types.Boxed) any { return w.ToValue() }), want: true},
+			{name: "pointer Boxed", value: held(func(w types.Boxed) any { return w })},
+			{name: "Ref", value: held(func(w types.Boxed) any { return types.Ref(w.Ref()) })},
+		} {
+			i := interp.MustNew(program.New(nil))
+			v := reflect.ValueOf(tt.value(i))
+			typ := v.Type()
+			before := counts(i)
+			var forms []bool
+
+			// marshal converts src and holds the result until the returned func.
+			marshal := func(src any) (types.Value, func()) {
+				value, err := r.Marshal(i, src)
+				require.NoError(t, err)
+				addr, err := i.Alloc(value)
+				require.NoError(t, err)
+				return value, func() { require.NoError(t, i.Release(addr)) }
+			}
+			read := func(word types.Boxed, err error) {
+				require.NoError(t, err)
+				forms = append(forms, word.ByValue())
+				i.Heap().Release(word)
+			}
+
+			fields := reflect.New(reflect.StructOf([]reflect.StructField{
+				{Name: "Typed", Type: typ}, {Name: "Any", Type: reflect.TypeFor[any]()},
+			}))
+			fields.Elem().Field(0).Set(v)
+			fields.Elem().Field(1).Set(v)
+			object, release := marshal(fields.Elem().Interface())
+			st := object.(*types.Struct)
+			forms = append(forms, types.Boxed(st.Raw(0)).ByValue(), types.Boxed(st.Raw(1)).ByValue())
+			release()
+
+			for _, elem := range []reflect.Type{typ, reflect.TypeFor[any]()} {
+				array := reflect.New(reflect.ArrayOf(1, elem)).Elem()
+				array.Index(0).Set(v)
+				object, release = marshal(array.Interface())
+				require.IsType(t, (*types.Array)(nil), object)
+				forms = append(forms, object.(*types.Array).Index(0).ByValue())
+				release()
+			}
+
+			object, release = marshal(fields.Interface())
+			read(object.(*interp.HostStruct).Field(i, 0))
+			release()
+
+			slice := reflect.MakeSlice(reflect.SliceOf(typ), 1, 1)
+			slice.Index(0).Set(v)
+			object, release = marshal(slice.Interface())
+			read(object.(*interp.HostArray).Index(i, 0))
+			release()
+
+			values := reflect.MakeMap(reflect.MapOf(reflect.TypeFor[int32](), typ))
+			values.SetMapIndex(reflect.ValueOf(int32(1)), v)
+			object, release = marshal(values.Interface())
+			word, ok, err := object.(*interp.HostMap).Load(i, types.BoxI32(1))
+			require.True(t, ok)
+			read(word, err)
+			copied, err := object.(*interp.HostMap).Clone(i)
+			require.NoError(t, err)
+			addr, err := i.Alloc(copied)
+			require.NoError(t, err)
+			copied.Range(func(_, value types.Boxed) bool {
+				forms = append(forms, value.ByValue())
+				return true
+			})
+			require.NoError(t, i.Release(addr))
+			release()
+
+			if typ.Comparable() {
+				keys := reflect.MakeMap(reflect.MapOf(typ, reflect.TypeFor[int32]()))
+				keys.SetMapIndex(v, reflect.ValueOf(int32(1)))
+				object, release = marshal(keys.Interface())
+				copied, err = object.(*interp.HostMap).Clone(i)
+				require.NoError(t, err)
+				addr, err = i.Alloc(copied)
+				require.NoError(t, err)
+				copied.Range(func(key, _ types.Boxed) bool {
+					forms = append(forms, key.ByValue())
+					return true
+				})
+				require.NoError(t, i.Release(addr))
+				release()
+			}
+
+			result := reflect.MakeFunc(reflect.FuncOf(nil, []reflect.Type{typ}, false), func([]reflect.Value) []reflect.Value {
+				return []reflect.Value{v}
+			})
+			fn, err := r.Marshal(i, result.Interface())
+			require.NoError(t, err)
+			addr, err = i.Alloc(fn)
+			require.NoError(t, err)
+			results := make([]types.Boxed, 1)
+			_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), nil, results)
+			read(results[0], err)
+			require.NoError(t, i.Release(addr))
+			require.Equal(t, before, counts(i))
+
+			bound, err := r.Marshal(i, reflect.MakeFunc(reflect.FuncOf([]reflect.Type{typ}, nil, false),
+				func([]reflect.Value) []reflect.Value { return nil }).Interface())
+			require.NoError(t, err)
+			store := types.NewFunction(bound.Type().(*types.FunctionType), nil, []instr.Instruction{
+				instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.RETURN),
+			})
+			callee := interp.MustNew(program.New(nil, program.WithConstants(store), program.WithGlobals(types.TypeAny())))
+			fnWord, err := callee.Const(0)
+			require.NoError(t, err)
+			call := reflect.New(reflect.FuncOf([]reflect.Type{typ}, []reflect.Type{reflect.TypeFor[error]()}, false))
+			require.NoError(t, r.Unmarshal(callee, fnWord, call.Interface()))
+			require.Nil(t, call.Elem().Call([]reflect.Value{reflect.ValueOf(tt.value(callee))})[0].Interface())
+			param, err := callee.Global(0)
+			require.NoError(t, err)
+			forms = append(forms, param.ByValue())
+
+			got[tt.name] = forms
+			routes := len(forms)
+			want[tt.name] = slices.Repeat([]bool{tt.want}, routes)
+			require.NoError(t, callee.Close())
+			require.NoError(t, i.Close())
+		}
+
+		require.Equal(t, want, got)
+	})
+
+	t.Run("a Boxed keeps its form and a Ref is a pointer", func(t *testing.T) {
+		type held struct {
+			Value   types.Boxed
+			Pointer types.Boxed
+			Ref     types.Ref
+			Any     any
+		}
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		addr, err := i.Alloc(&keyed{name: "k"})
+		require.NoError(t, err)
+		pointer := types.BoxRef(addr)
+		value := pointer.ToValue()
+
+		object, err := r.Marshal(i, held{Value: value, Pointer: pointer, Ref: types.Ref(addr), Any: value})
+		require.NoError(t, err)
+		st := object.(*types.Struct)
+		got := make([]types.Boxed, len(st.Typ.Fields))
+		for k := range got {
+			got[k] = types.Boxed(st.Raw(k))
+		}
+		require.Equal(t, []types.Boxed{value, pointer, pointer, value}, got)
+
+		keys, err := r.Marshal(i, map[types.Boxed]int32{value: 1})
+		require.NoError(t, err)
+		copied, err := keys.(*interp.HostMap).Clone(i)
+		require.NoError(t, err)
+		var kept []types.Boxed
+		copied.Range(func(k, _ types.Boxed) bool {
+			kept = append(kept, k)
+			return true
+		})
+		require.Equal(t, []types.Boxed{value}, kept)
+
+		before := counts(i)
+		_, err = r.Marshal(i, held{Value: value, Any: types.BoxRef(99)})
+		require.ErrorIs(t, err, interp.ErrSegmentationFault)
+		require.Equal(t, before, counts(i))
+
+		owned, err := i.Load(addr)
+		require.NoError(t, err)
+		object, err = r.Marshal(i, struct{ V any }{V: owned})
+		require.NoError(t, err)
+		require.Equal(t, value, types.Boxed(object.(*types.Struct).Raw(0)))
+	})
+
+	t.Run("a scalar in an any slot is inline", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+
+		object, err := interp.NewRegistry().Marshal(i, struct{ A, B, C, D, E any }{
+			A: int32(1), B: int8(2), C: true, D: 1.5, E: int64(3),
+		})
+		require.NoError(t, err)
+		st := object.(*types.Struct)
+		got := make([]types.Boxed, len(st.Typ.Fields))
+		for k := range got {
+			got[k] = types.Boxed(st.Raw(k))
+		}
+		require.Equal(t, []types.Boxed{types.BoxI32(1), types.BoxI8(2), types.BoxI1(true), types.BoxF64(1.5), types.BoxI64(3)}, got)
+	})
+
+	t.Run("value references unmarshal as they did", func(t *testing.T) {
+		type pair struct{ A, B int32 }
+		type held struct {
+			S pair
+			A [2]string
+			P *pair
+			K *keyed
+		}
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		before := counts(i)
+		in := held{S: pair{A: 1}, A: [2]string{"a", "b"}, P: &pair{B: 2}, K: &keyed{name: "k"}}
+
+		object, err := r.Marshal(i, in)
+		require.NoError(t, err)
+		addr, err := i.Alloc(object)
+		require.NoError(t, err)
+		var out held
+		require.NoError(t, r.Unmarshal(i, types.BoxRef(addr).ToValue(), &out))
+		require.NoError(t, i.Release(addr))
+
+		require.Equal(t, in, out)
+		require.Equal(t, before, counts(i))
+	})
+
+	t.Run("a pointer to a recursive struct is a pointer", func(t *testing.T) {
+		type node struct {
+			V    int32
+			Next *node
+		}
+		for _, first := range []any{node{}, &node{}} {
+			i := interp.MustNew(program.New(nil))
+			r := interp.NewRegistry()
+			_, err := r.Marshal(i, first)
+			require.NoError(t, err)
+
+			object, err := r.Marshal(i, struct {
+				P *node
+				V node
+			}{P: &node{Next: &node{}}, V: node{Next: &node{}}})
+			require.NoError(t, err)
+			outer := object.(*types.Struct)
+			inner, err := i.Load(types.Boxed(outer.Raw(1)).Ref())
+			require.NoError(t, err)
+			require.Equal(t, []bool{false, true, false}, []bool{
+				types.Boxed(outer.Raw(0)).ByValue(),
+				types.Boxed(outer.Raw(1)).ByValue(),
+				types.Boxed(inner.(*types.Struct).Raw(1)).ByValue(),
+			})
+			require.NoError(t, i.Close())
+		}
+	})
+
+	t.Run("map keys are found by a key bytecode builds", func(t *testing.T) {
+		type named struct {
+			A int32
+			B string
+		}
+		r := interp.NewRegistry()
+		got := map[string][]bool{}
+
+		for _, tt := range []struct {
+			name  string
+			value any
+			build func(b *instr.Builder)
+		}{
+			{name: "array", value: map[[2]int64]int32{{1, 2}: 7}, build: func(b *instr.Builder) {
+				b.Emit(instr.I64_CONST, 1).Emit(instr.I64_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+			}},
+			{name: "struct", value: map[named]int32{{A: 1, B: "x"}: 7}, build: func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.STRUCT_NEW, 0)
+			}},
+			{name: "complex", value: map[complex128]int32{complex(1, 2): 7}, build: func(b *instr.Builder) {
+				b.Emit(instr.F64_CONST, math.Float64bits(1)).Emit(instr.F64_CONST, math.Float64bits(2)).Emit(instr.STRUCT_NEW, 0)
+			}},
+			{name: "keyer", value: map[*keyed]int32{{name: "9"}: 7}, build: func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, 1)
+			}},
+		} {
+			probe := interp.MustNew(program.New(nil))
+			shape, err := r.Marshal(probe, tt.value)
+			require.NoError(t, err)
+			key := shape.Type().(*types.MapType).Key
+			require.NoError(t, probe.Close())
+
+			// Found by a value key and a pointer, in a copy and then in the view.
+			for _, view := range []bool{false, true} {
+				for _, op := range []instr.Opcode{instr.REF_TO_VALUE, instr.REF_TO_POINTER} {
+					b := instr.NewBuilder()
+					b.Emit(instr.GLOBAL_GET, 0)
+					tt.build(b)
+					b.Emit(op).Emit(instr.MAP_LOOKUP)
+					code, err := b.Assemble()
+					require.NoError(t, err)
+					i := interp.MustNew(program.New(code,
+						program.WithGlobals(types.TypeAny()),
+						program.WithTypes(key),
+						program.WithConstants(types.String("x"), &keyed{name: "9"})))
+					value, err := r.Marshal(i, tt.value)
+					require.NoError(t, err)
+					if !view {
+						value, err = value.(*interp.HostMap).Clone(i)
+						require.NoError(t, err)
+					}
+					addr, err := i.Alloc(value)
+					require.NoError(t, err)
+					require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
+					require.NoError(t, i.Run(context.Background()))
+					found, err := i.Pop()
+					require.NoError(t, err)
+					got[tt.name] = append(got[tt.name], found == types.I1(true))
+					require.NoError(t, i.Close())
+				}
+			}
+		}
+
+		// A view decodes a key into its Go type, so it ignores the form and
+		// compares a Keyer pointer as Go does.
+		require.Equal(t, map[string][]bool{
+			"array":   {true, false, true, true},
+			"struct":  {true, false, true, true},
+			"complex": {true, false, true, true},
+			"keyer":   {true, false, false, false},
+		}, got)
+	})
+
+	t.Run("a bigint a func takes and returns equals and keys like one bytecode has", func(t *testing.T) {
+		r := interp.NewRegistry(
+			interp.WithMarshaler(reflect.TypeFor[big.Int](), types.TypeAny(), interp.MarshalerFunc(
+				func(_ *interp.Encoder, p unsafe.Pointer) (types.Value, error) {
+					return &keyed{name: (*big.Int)(p).String()}, nil
+				})),
+			interp.WithUnmarshaler(reflect.TypeFor[big.Int](), interp.UnmarshalerFunc(
+				func(d *interp.Decoder, val types.Value, p unsafe.Pointer) error {
+					(*big.Int)(p).SetString(val.(*keyed).name, 10)
+					return nil
+				})))
+		probe := interp.MustNew(program.New(nil))
+		bound, err := r.Marshal(probe, func(n *big.Int) *big.Int { return n })
+		require.NoError(t, err)
+		require.NoError(t, probe.Close())
+
+		// global 0 = fn(9); global 1 = map{global 0: 5}
+		code, err := instr.NewBuilder().
+			Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).
+			Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.GLOBAL_SET, 1).
+			Emit(instr.GLOBAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 5).Emit(instr.MAP_SET).
+			Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.REF_EQ).
+			Emit(instr.GLOBAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.MAP_GET).
+			Assemble()
+		require.NoError(t, err)
+		i := interp.MustNew(program.New(code,
+			program.WithGlobals(types.TypeAny(), types.TypeAny()),
+			program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
+			program.WithConstants(bound, &keyed{name: "9"})))
+		defer i.Close()
+
+		require.NoError(t, i.Run(context.Background()))
+		found, err := i.Pop()
+		require.NoError(t, err)
+		equal, err := i.Pop()
+		require.NoError(t, err)
+		require.Equal(t, []types.Value{types.I1(true), types.I32(5)}, []types.Value{equal, found})
+	})
+
+	t.Run("equality agrees with Go", func(t *testing.T) {
+		type inner struct {
+			A int8
+			S string
+		}
+		type probe struct {
+			I inner
+			R [2]string
+			N [2]int32
+			F float64
+			G float32
+			P *inner
+			D any
+			Z complex128
+			B bool
+			W int64
+		}
+		rng := rand.New(rand.NewPCG(1, 2))
+		text := func() string { return []string{"", "a"}[rng.IntN(2)] }
+		float := func() float64 { return []float64{0, math.Copysign(0, -1), 1, math.NaN()}[rng.IntN(4)] }
+		gen := func() probe {
+			p := probe{
+				I: inner{A: int8(rng.IntN(2)), S: text()},
+				R: [2]string{text(), "z"},
+				N: [2]int32{int32(rng.IntN(2)), 0},
+				F: float(), G: float32(float()), Z: complex(float(), 0),
+				B: rng.IntN(2) == 0, W: int64(rng.IntN(2)) << 60,
+			}
+			if rng.IntN(4) == 0 {
+				p.P = &inner{}
+			}
+			switch rng.IntN(6) {
+			case 0:
+				p.D = int32(rng.IntN(2))
+			case 1:
+				p.D = float()
+			case 2:
+				p.D = text()
+			case 3:
+				p.D = inner{S: text()}
+			case 4:
+				p.D = [1]string{text()}
+			}
+			return p
+		}
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		before := counts(i)
+		var outcomes [2]bool
+
+		for range 3000 {
+			// Keep most pairs one field apart, so equal values occur.
+			left, right := gen(), gen()
+			if rng.IntN(4) != 0 {
+				other := right
+				right = left
+				switch rng.IntN(4) {
+				case 0:
+					right.F = other.F
+				case 1:
+					right.D = other.D
+				case 2:
+					right.I = other.I
+				}
+			}
+			if left.P != nil && right.P == left.P {
+				// One pointer marshaled twice makes two views.
+				right.P = &inner{}
+			}
+			object, err := r.Marshal(i, struct{ L, R probe }{left, right})
+			require.NoError(t, err)
+			holder, err := i.Alloc(object)
+			require.NoError(t, err)
+			st := object.(*types.Struct)
+			got := i.Heap().Equal(types.Boxed(st.Raw(0)), types.Boxed(st.Raw(1)))
+			require.Equal(t, left == right, got)
+			if got {
+				outcomes[1] = true
+			} else {
+				outcomes[0] = true
+			}
+			require.NoError(t, i.Release(holder))
+		}
+		require.Equal(t, [2]bool{true, true}, outcomes)
+		require.Equal(t, before, counts(i))
+	})
+
+	t.Run("a view a func returns outlives the call", func(t *testing.T) {
+		type opaque struct {
+			A    int32
+			note int32
+		}
+		type held struct{ List []int32 }
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		fn, err := r.Marshal(i, func() ([]int32, map[int32]int32, opaque, held) {
+			return []int32{1, 2}, map[int32]int32{3: 4}, opaque{A: 5}, held{List: []int32{6}}
+		})
+		require.NoError(t, err)
+		addr, err := i.Alloc(fn)
+		require.NoError(t, err)
+		results := make([]types.Boxed, 4)
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(addr), nil, results)
+		require.NoError(t, err)
+
+		var list []int32
+		var table map[int32]int32
+		var view opaque
+		var nested held
+		for k, dst := range []any{&list, &table, &view, &nested} {
+			require.NoError(t, r.Unmarshal(i, results[k], dst))
+			i.Heap().Release(results[k])
+		}
+
+		require.Equal(t, []any{[]int32{1, 2}, map[int32]int32{3: 4}, opaque{A: 5}, held{List: []int32{6}}}, []any{list, table, view, nested})
+	})
+
+	t.Run("a conversion that panics releases what it took and no more", func(t *testing.T) {
+		r := interp.NewRegistry(interp.WithMarshaler(reflect.TypeFor[marshalCustom](), types.TypeI32(), interp.MarshalerFunc(
+			func(*interp.Encoder, unsafe.Pointer) (types.Value, error) { panic(errPause) })))
+		i := interp.MustNew(program.New(nil, program.WithConstants(
+			types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeString(), types.TypeI32()}}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)}))))
+		defer i.Close()
+		lent, err := i.Alloc(&keyed{name: "k"})
+		require.NoError(t, err)
+		bound, err := r.Marshal(i, func() (types.Boxed, [1]string, marshalCustom) { return types.BoxRef(lent), [1]string{"a"}, 1 })
+		require.NoError(t, err)
+		fn, err := i.Alloc(bound)
+		require.NoError(t, err)
+		callee, err := i.Const(0)
+		require.NoError(t, err)
+		var call func(string, marshalCustom) error
+		require.NoError(t, r.Unmarshal(i, callee, &call))
+		before := counts(i)
+
+		_, err = r.Marshal(i, struct {
+			A [1]string
+			B marshalCustom
+		}{A: [1]string{"a"}})
+		require.ErrorIs(t, err, errPause)
+		require.Equal(t, before, counts(i))
+
+		_, _, err = i.Invoke(context.Background(), types.BoxRef(fn), nil, make([]types.Boxed, 3))
+		require.ErrorIs(t, err, errPause)
+		require.Equal(t, before, counts(i))
+
+		require.PanicsWithValue(t, errPause, func() { _ = call("a", 1) })
+		require.Equal(t, before, counts(i))
+	})
+
+	t.Run("a nil pointer to a VM value is null", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+
+		object, err := interp.NewRegistry().Marshal(i, struct {
+			Typed *keyed
+			Any   any
+			Value types.Value
+		}{Any: (*keyed)(nil), Value: (*keyed)(nil)})
+		require.NoError(t, err)
+		st := object.(*types.Struct)
+
+		require.Equal(t, []types.Boxed{types.BoxedNull, types.BoxedNull, types.BoxedNull},
+			[]types.Boxed{types.Boxed(st.Raw(0)), types.Boxed(st.Raw(1)), types.Boxed(st.Raw(2))})
+	})
+
+	t.Run("a typed slot takes the reference a Marshaler returns, or null", func(t *testing.T) {
+		typ := types.NewStructType(types.NewStructField(types.TypeString()))
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		object := types.NewStruct(i.Heap(), typ)
+		addr, err := i.Alloc(object)
+		require.NoError(t, err)
+		returned := types.Value(types.BoxRef(addr).ToValue())
+		r := interp.NewRegistry(interp.WithMarshaler(reflect.TypeFor[marshalCustom](), typ, interp.MarshalerFunc(
+			func(*interp.Encoder, unsafe.Pointer) (types.Value, error) { return returned, nil })))
+
+		value, err := r.Marshal(i, struct {
+			V marshalCustom
+			F func()
+		}{})
+		require.NoError(t, err)
+		st := value.(*types.Struct)
+		require.Equal(t, []types.Boxed{types.BoxRef(addr).ToValue(), types.BoxedNull},
+			[]types.Boxed{types.Boxed(st.Raw(0)), types.Boxed(st.Raw(1))})
+
+		held, err := i.Alloc(types.String("a"))
+		require.NoError(t, err)
+		before := counts(i)
+		returned = types.NewStruct(i.Heap(), types.NewStructType(types.NewStructField(types.TypeAny())), types.BoxRef(held))
+		_, err = r.Marshal(i, struct{ V marshalCustom }{})
+		require.ErrorIs(t, err, interp.ErrTypeMismatch)
+		require.Equal(t, before, counts(i))
+	})
+
+	t.Run("a uint8 array is an i32 array wherever it converts", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+
+		array, err := r.Marshal(i, [2]uint8{1, 200})
+		require.NoError(t, err)
+		require.Equal(t, types.TypedArray[int32]{1, 200}, array)
+		_, err = r.Marshal(i, struct{ Sum [2]uint8 }{})
+		require.NoError(t, err)
+		keys, err := r.Marshal(i, map[[2]uint8]int32{{1, 200}: 3})
+		require.NoError(t, err)
+		_, err = keys.(*interp.HostMap).Clone(i)
+		require.NoError(t, err)
+	})
+
+	t.Run("a map whose keys cannot be compared leaves the heap as it was", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		name := "fails"
+		view, err := interp.NewRegistry().Marshal(i, map[*keyed]string{{name: name}: "a", {name: name}: "b"})
+		require.NoError(t, err)
+		before := counts(i)
+
+		_, err = func() (m *types.Map, err error) {
+			defer func() { err, _ = recover().(error) }()
+			return view.(*interp.HostMap).Clone(i)
+		}()
+
+		require.ErrorIs(t, err, errPause)
+		require.Equal(t, before, counts(i))
 	})
 }
 

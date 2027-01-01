@@ -122,7 +122,7 @@ A map key is one table word whose form depends on the map's key kind (`memory-mo
 
 A map keeps the key word it was first stored with, V included, and iteration returns that word.
 
-Keys compare as `types.Heap.Equal` does, in every map, and `ref.eq` and `ref.ne` apply the same rule to their operands in every execution tier:
+Keys compare as `types.Heap.Equal` does in every `types.Map`, and `ref.eq` and `ref.ne` apply the same rule to their operands in every execution tier:
 
 | Operands | Equal when |
 |---|---|

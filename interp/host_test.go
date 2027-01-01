@@ -567,6 +567,27 @@ func TestHostStruct_Field(t *testing.T) {
 		_, err = host.Field(i, -1)
 		require.ErrorIs(t, err, interp.ErrSegmentationFault)
 	})
+
+	t.Run("reads a field in the form its Go type says", func(t *testing.T) {
+		type pair struct{ A int32 }
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		before := counts(i)
+		var got []bool
+
+		for _, src := range []any{&struct{ X pair }{pair{1}}, &struct{ X [1]int32 }{[1]int32{1}}, &struct{ X any }{pair{1}}, &struct{ X *pair }{&pair{1}}} {
+			value, err := r.Marshal(i, src)
+			require.NoError(t, err)
+			word, err := value.(*interp.HostStruct).Field(i, 0)
+			require.NoError(t, err)
+			got = append(got, word.ByValue())
+			i.Heap().Release(word)
+		}
+
+		require.Equal(t, []bool{true, true, true, false}, got)
+		require.Equal(t, before, counts(i))
+	})
 }
 
 func TestHostStruct_SetField(t *testing.T) {
@@ -732,6 +753,27 @@ func TestHostArray_Index(t *testing.T) {
 		require.ErrorIs(t, err, interp.ErrIndexOutOfRange)
 		_, err = host.Index(i, -1)
 		require.ErrorIs(t, err, interp.ErrIndexOutOfRange)
+	})
+
+	t.Run("reads an element in the form its Go type says", func(t *testing.T) {
+		type pair struct{ A int32 }
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		before := counts(i)
+		var got []bool
+
+		for _, src := range []any{[]pair{{A: 1}}, [][1]int32{{1}}, []any{pair{A: 1}}, []*pair{{A: 1}}} {
+			value, err := r.Marshal(i, src)
+			require.NoError(t, err)
+			word, err := value.(*interp.HostArray).Index(i, 0)
+			require.NoError(t, err)
+			got = append(got, word.ByValue())
+			i.Heap().Release(word)
+		}
+
+		require.Equal(t, []bool{true, true, true, false}, got)
+		require.Equal(t, before, counts(i))
 	})
 }
 
@@ -939,6 +981,28 @@ func TestHostMap_Load(t *testing.T) {
 		_, _, err = value.(*interp.HostMap).Load(i, missing)
 		require.NoError(t, err)
 		requireHeld(t, i, missing)
+	})
+
+	t.Run("reads an element in the form its Go type says", func(t *testing.T) {
+		type pair struct{ A int32 }
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		r := interp.NewRegistry()
+		before := counts(i)
+		var got []bool
+
+		for _, src := range []any{map[int32]pair{1: {A: 1}}, map[int32][1]int32{1: {1}}, map[int32]any{1: pair{A: 1}}, map[int32]*pair{1: {A: 1}}} {
+			value, err := r.Marshal(i, src)
+			require.NoError(t, err)
+			word, ok, err := value.(*interp.HostMap).Load(i, types.BoxI32(1))
+			require.True(t, ok)
+			require.NoError(t, err)
+			got = append(got, word.ByValue())
+			i.Heap().Release(word)
+		}
+
+		require.Equal(t, []bool{true, true, true, false}, got)
+		require.Equal(t, before, counts(i))
 	})
 }
 
@@ -1180,6 +1244,28 @@ func TestHostMap_Clone(t *testing.T) {
 
 		src[2] = 8
 		require.Equal(t, 1, out.Len())
+	})
+
+	t.Run("each entry keeps the nested view of its own value", func(t *testing.T) {
+		type held struct{ List []int32 }
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+		value, err := interp.NewRegistry().Marshal(i, map[int32]held{1: {List: make([]int32, 1)}, 2: {List: make([]int32, 2)}, 3: {List: make([]int32, 3)}})
+		require.NoError(t, err)
+
+		out, err := value.(*interp.HostMap).Clone(i)
+		require.NoError(t, err)
+		got := map[int32]int{}
+		out.Range(func(key, value types.Boxed) bool {
+			entry, err := i.Load(value.Ref())
+			require.NoError(t, err)
+			list, err := i.Load(types.Boxed(entry.(*types.Struct).Raw(0)).Ref())
+			require.NoError(t, err)
+			got[key.I32()] = list.(*interp.HostArray).Len()
+			return true
+		})
+
+		require.Equal(t, map[int32]int{1: 1, 2: 2, 3: 3}, got)
 	})
 
 	t.Run("map.iter over a view leaves the heap as it found it", func(t *testing.T) {

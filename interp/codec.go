@@ -110,7 +110,7 @@ var leaves = [...]conversion{
 	},
 	reflect.Int8: {
 		vm:    types.TypeI8(),
-		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I32(*(*int8)(p)), nil },
+		value: func(_ *Encoder, p unsafe.Pointer) (types.Value, error) { return types.I8(*(*int8)(p)), nil },
 		box:   boxScalar(reflect.Int8),
 		set:   setSigned[int8](),
 	},
@@ -265,12 +265,14 @@ func (r *Registry) Marshal(i *Interpreter, v any) (val types.Value, err error) {
 	defer runtime.KeepAlive(holder)
 
 	e := r.encoder(i)
+	defer func() {
+		e.release()
+		i.enc = e
+	}()
 	val, err = c.value(e, holder.UnsafePointer())
 	if err != nil {
 		val = nil
 	}
-	e.release()
-	i.enc = e
 	return val, err
 }
 
@@ -370,7 +372,7 @@ func (r *Registry) structure(p *conversion, seen map[reflect.Type]*conversion) e
 
 	case reflect.Interface:
 		p.vm = types.TypeAny()
-		p.value = marshalDynamic(t)
+		p.value, p.box = marshalDynamic(t)
 		p.set = unmarshalValue(t)
 		return nil
 
@@ -545,6 +547,7 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 
 			ctx := context.Background()
 			enc := &Encoder{interp: d.interp, registry: d.registry}
+			defer enc.release()
 			params := make([]types.Boxed, 0, len(fn.Params))
 			for idx := range in {
 				arg := in[idx]
@@ -554,9 +557,8 @@ func (r *Registry) unmarshalFunc(t reflect.Type, fn *types.FunctionType) Unmarsh
 					}
 					continue
 				}
-				boxed, err := enc.slot(arg, fn.Params[len(params)])
+				boxed, err := enc.slot(arg)
 				if err != nil {
-					enc.release()
 					return fail(fmt.Errorf("function param %d: %w", len(params), err))
 				}
 				params = append(params, boxed)
@@ -766,7 +768,7 @@ func (p *conversion) native() bool {
 		vm = types.TypeAny()
 	}
 	p.vm = vm
-	p.value = marshalNative(p.typ)
+	p.value, p.box = marshalNative(p.typ, vm)
 	p.set = unmarshalValue(p.typ)
 	return true
 }
@@ -791,13 +793,26 @@ func (p *conversion) complete() {
 		}
 	}
 	if p.box == nil {
-		value, vm := p.value, p.vm
+		value, vm, copies := p.value, p.vm, copied(p.typ)
 		p.box = func(e *Encoder, ptr unsafe.Pointer) (types.Boxed, error) {
 			val, err := value(e, ptr)
 			if err != nil {
 				return 0, err
 			}
-			return e.boxAs(val, vm)
+			w, err := e.boxAs(val, vm)
+			if err != nil || !copies {
+				return w, err
+			}
+			// A reference the Marshaler returned keeps its form, and only an
+			// object with both forms, not a view, is marked.
+			switch val.(type) {
+			case types.Boxed, types.Ref:
+			default:
+				if pointer, byValue := e.interp.heap.Forms(w); pointer && byValue {
+					w = w.ToValue()
+				}
+			}
+			return w, nil
 		}
 	}
 	if p.set == nil {
@@ -846,6 +861,23 @@ func (p *conversion) unbox(kind types.Kind, bits uint64, dst unsafe.Pointer) fit
 		return mismatched
 	}
 	return status
+}
+
+// keeps reports whether what p converts to may keep the pointer it converted
+// from: a view does, and so may one nested in a copied struct or array.
+func (p *conversion) keeps() bool {
+	return p.host || copied(p.typ)
+}
+
+// copied reports whether a conversion of t copies a Go value, which makes the
+// object a slot holds for it a value reference.
+func copied(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Struct, reflect.Array, reflect.Complex64, reflect.Complex128:
+		return true
+	default:
+		return false
+	}
 }
 
 // opaque reports whether t carries state no VM struct slot holds. Such a value

@@ -385,6 +385,11 @@ func (h *HostMap) key(i *Interpreter, key types.Boxed) (reflect.Value, error) {
 // returns comes with a reference; one that failed leaves the heap as it found it.
 func convert[T types.Value](i *Interpreter, r *Registry, run func(*Encoder, unsafe.Pointer) (T, error), p unsafe.Pointer) (T, error) {
 	e := r.encoder(i)
+	// Deferred, so that a copy whose key comparison panics releases what it took.
+	defer func() {
+		e.release()
+		i.enc = e
+	}()
 	out, err := run(e, p)
 	if err != nil {
 		var zero T
@@ -392,8 +397,6 @@ func convert[T types.Value](i *Interpreter, r *Registry, run func(*Encoder, unsa
 	} else if word, ok := any(out).(types.Boxed); ok {
 		i.heap.Retain(word)
 	}
-	e.release()
-	i.enc = e
 	return out, err
 }
 

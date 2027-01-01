@@ -10546,7 +10546,7 @@ func equalityRows() []runTest {
 		{15, failure}, {16, failure},
 		{17, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 11).Emit(instr.CONT_NEW) }},
 		{18, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 11).Emit(instr.CONT_NEW) }},
-		{26, constant(8)},
+		{26, func(b *instr.Builder) { constant(8)(b); b.Emit(instr.REF_TO_POINTER) }},
 	}
 	cells := []item{
 		null,
@@ -10562,7 +10562,7 @@ func equalityRows() []runTest {
 		{32, kept(1, sized(instr.ARRAY_NEW_DEFAULT, 5, 2))},
 		{33, byValue(shared(1))}, {33, byValue(sized(instr.ARRAY_NEW_DEFAULT, 5, 2))}, {34, byValue(sized(instr.ARRAY_NEW_DEFAULT, 5, 3))},
 		{35, byValue(sized(instr.ARRAY_NEW_DEFAULT, 1, 1))}, {35, byValue(sized(instr.ARRAY_NEW_DEFAULT, 1, 1))},
-		{36, constant(8)}, {37, byValue(constant(8))}, {37, byValue(constant(9))}, {38, byValue(constant(10))},
+		{36, func(b *instr.Builder) { constant(8)(b); b.Emit(instr.REF_TO_POINTER) }}, {37, byValue(constant(8))}, {37, constant(9)}, {38, byValue(constant(10))},
 		null, {39, byValue(op(instr.REF_NULL, 0))},
 		{2, constant(2)}, {6, byValue(built(6))}, {19, op(instr.I64_CONST, 1<<50)},
 	}
@@ -10739,7 +10739,7 @@ func formRows() []runTest {
 		}},
 		{"an i32 array", false, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 2) }},
 		{"a ref array", false, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 1) }},
-		{"a Keyer", false, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1) }},
+		{"a Keyer pointer", false, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1).Emit(instr.REF_TO_POINTER) }},
 		{"null", true, true, func(b *instr.Builder) { b.Emit(instr.REF_NULL) }},
 		{"an i32", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 7) }},
 		{"an f32", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1))) }},
@@ -26557,6 +26557,20 @@ func TestInterpreter_Push(t *testing.T) {
 			require.NoError(t, other.Close(), c.name)
 		}
 	})
+
+	t.Run("a Keyer is a value reference and anything else a pointer", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil))
+		defer i.Close()
+
+		require.NoError(t, i.Push(&keyed{name: "k"}))
+		require.NoError(t, i.Push(types.NewStruct(i.Heap(), types.NewStructType())))
+		plain, err := i.PopBoxed()
+		require.NoError(t, err)
+		keyer, err := i.PopBoxed()
+		require.NoError(t, err)
+
+		require.Equal(t, []bool{true, false}, []bool{keyer.ByValue(), plain.ByValue()})
+	})
 }
 
 func TestInterpreter_Pop(t *testing.T) {
@@ -26914,6 +26928,19 @@ func TestInterpreter_Reset(t *testing.T) {
 		require.NotSame(t, first, second)
 		require.Same(t, typ, first.Typ)
 		require.Equal(t, []types.Boxed{types.BoxedNull}, words(first))
+	})
+
+	t.Run("reloads a Keyer constant as a value reference", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil, program.WithConstants(&keyed{name: "k"})))
+		defer i.Close()
+		loaded, err := i.Const(0)
+		require.NoError(t, err)
+
+		i.Reset()
+
+		reloaded, err := i.Const(0)
+		require.NoError(t, err)
+		require.Equal(t, []bool{true, true}, []bool{loaded.ByValue(), reloaded.ByValue()})
 	})
 }
 

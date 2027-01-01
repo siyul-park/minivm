@@ -2543,6 +2543,8 @@ func (i *Interpreter) box(val types.Value) types.Boxed {
 		return types.BoxF64(float64(v))
 	case types.Ref:
 		return types.BoxRef(int(v))
+	case types.Keyer:
+		return types.BoxRef(i.heap.Add(v)).ToValue()
 	default:
 		return types.BoxRef(i.heap.Add(v))
 	}
