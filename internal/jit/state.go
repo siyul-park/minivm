@@ -27,10 +27,11 @@ type State struct {
 }
 
 // regfile is the bytes the exit stub saves below an exiting activation's stack
-// pointer: X*n* at 8·*n*, D*n* at 256 + 8·*n*, the resume address in X30's
-// slot. The trampoline reads it as $const_regfile. The ints stub leaves the
-// D*n* cells unwritten: the code that takes it holds no float value, and
-// resuming loads them back into registers it never reads.
+// pointer: integer register *n* at 8·*n*, float register *n* at 256 + 8·*n*,
+// the resume address in the cell of integer register 30, arm64's link register
+// and none of amd64's. The trampoline reads it as $const_regfile. The ints stub
+// leaves the float cells unwritten: the code that takes it holds no float
+// value, and resuming loads them back into registers it never reads.
 const regfile = 512
 
 // PC reports where the last exit left: the exit stub's return address, which

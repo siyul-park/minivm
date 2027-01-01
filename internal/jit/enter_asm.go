@@ -1,3 +1,5 @@
+//go:build amd64 || arm64
+
 package jit
 
 // enter runs native code at code on the state's native stack until that
