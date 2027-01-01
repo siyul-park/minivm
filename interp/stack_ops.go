@@ -78,7 +78,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(refEq(i, x, y))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -93,7 +94,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(refNe(i, x, y))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2070,7 +2072,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxRef(i.heap.Add(stringConcat(i, deref[types.String](i, left), deref[types.String](i, right))))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(right, left)
+			i.heap.Release(right)
+			i.heap.Release(left)
 			i.fr.ip += 1
 		}
 	},
@@ -2085,7 +2088,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(stringEq(deref[types.String](i, x), deref[types.String](i, y)))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2100,7 +2104,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(stringNe(deref[types.String](i, x), deref[types.String](i, y)))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2115,7 +2120,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(stringLt(deref[types.String](i, x), deref[types.String](i, y)))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2130,7 +2136,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(stringGt(deref[types.String](i, x), deref[types.String](i, y)))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2145,7 +2152,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(stringLe(deref[types.String](i, x), deref[types.String](i, y)))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2160,7 +2168,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			result := types.BoxI1(stringGe(deref[types.String](i, x), deref[types.String](i, y)))
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(y, x)
+			i.heap.Release(y)
+			i.heap.Release(x)
 			i.fr.ip += 1
 		}
 	},
@@ -2351,7 +2360,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 					panic(err)
 				}
 				i.sp -= 3
-				i.releaseTwo(v, a)
+				i.heap.Release(v)
+				i.heap.Release(a)
 				i.fr.ip += 1
 				return
 			case types.TypedArray[float32]:
@@ -2378,7 +2388,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 					panic(err)
 				}
 				i.sp -= 3
-				i.releaseTwo(v, a)
+				i.heap.Release(v)
+				i.heap.Release(a)
 				i.fr.ip += 1
 				return
 			case *HostArray:
@@ -2387,7 +2398,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 					panic(err)
 				}
 				i.sp -= 3
-				i.releaseTwo(v, a)
+				i.heap.Release(v)
+				i.heap.Release(a)
 				i.fr.ip += 1
 				return
 			default:
@@ -2440,7 +2452,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 					panic(err)
 				}
 				i.sp -= 4
-				i.releaseTwo(v, a)
+				i.heap.Release(v)
+				i.heap.Release(a)
 				i.fr.ip += 1
 				return
 			case types.TypedArray[float32]:
@@ -2467,7 +2480,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 					panic(err)
 				}
 				i.sp -= 4
-				i.releaseTwo(v, a)
+				i.heap.Release(v)
+				i.heap.Release(a)
 				i.fr.ip += 1
 				return
 			case *HostArray:
@@ -2476,7 +2490,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 					panic(err)
 				}
 				i.sp -= 4
-				i.releaseTwo(v, a)
+				i.heap.Release(v)
+				i.heap.Release(a)
 				i.fr.ip += 1
 				return
 			default:
@@ -2540,7 +2555,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrTypeMismatch)
 			}
 			i.sp -= 5
-			i.releaseTwo(src, dst)
+			i.heap.Release(src)
+			i.heap.Release(dst)
 			i.fr.ip += 1
 		}
 	},
@@ -2661,7 +2677,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrTypeMismatch)
 			}
 			i.sp -= 3
-			i.releaseTwo(v, s)
+			i.heap.Release(v)
+			i.heap.Release(s)
 			i.fr.ip += 1
 		}
 	},
@@ -2743,7 +2760,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			}
 			i.sp--
 			i.stack[i.sp-1] = result
-			i.releaseTwo(key, m)
+			i.heap.Release(key)
+			i.heap.Release(m)
 			i.fr.ip += 1
 		}
 	},
@@ -2780,7 +2798,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			}
 			i.stack[i.sp-2] = result
 			i.stack[i.sp-1] = flag
-			i.releaseTwo(key, m)
+			i.heap.Release(key)
+			i.heap.Release(m)
 			i.fr.ip += 1
 		}
 	},
@@ -2811,7 +2830,9 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrTypeMismatch)
 			}
 			i.sp -= 3
-			i.releaseThree(val, key, m)
+			i.heap.Release(val)
+			i.heap.Release(key)
+			i.heap.Release(m)
 			i.fr.ip += 1
 		}
 	},
@@ -2841,7 +2862,8 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrTypeMismatch)
 			}
 			i.sp -= 2
-			i.releaseTwo(key, m)
+			i.heap.Release(key)
+			i.heap.Release(m)
 			i.fr.ip += 1
 		}
 	},

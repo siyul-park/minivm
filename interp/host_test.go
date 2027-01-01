@@ -191,19 +191,18 @@ func TestNewHostFunction(t *testing.T) {
 		require.Equal(t, live, liveOf(vm))
 	})
 
-	t.Run("releases each value of a wrong return count once when releasing one panics into a guest try", func(t *testing.T) {
+	t.Run("releases each value of a wrong return count once when releasing one panics under a guest try", func(t *testing.T) {
 		errClose := errors.New("close")
-		var owned, closer int
+		owned, closed := &trackedValue{}, 0
 		fn := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny(), types.TypeAny()}},
 			func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-				var err error
-				if owned, err = vm.Alloc(types.String("owned")); err != nil {
-					return 0, nil, err
+				for k, v := range []types.Value{owned, &observerCloser{observe: func() { closed++; panic(errClose) }}} {
+					addr, err := vm.Alloc(v)
+					if err != nil {
+						return 0, nil, err
+					}
+					results[k] = types.BoxRef(addr)
 				}
-				if closer, err = vm.Alloc(&observerCloser{observe: func() { panic(errClose) }}); err != nil {
-					return 0, nil, err
-				}
-				results[0], results[1] = types.BoxRef(owned), types.BoxRef(closer)
 				return 3, nil, nil
 			})
 		b := instr.NewBuilder()
@@ -218,9 +217,9 @@ func TestNewHostFunction(t *testing.T) {
 		vm := interp.MustNew(program.New(code, program.WithConstants(fn), program.WithHandlers(b.Handlers()...)), interp.WithThreshold(-1))
 		defer vm.Close()
 
-		require.NoError(t, vm.Run(context.Background()))
-		require.Zero(t, vm.Heap().Count(owned), "released once")
-		require.Zero(t, vm.Heap().Count(closer), "released once")
+		require.ErrorIs(t, vm.Run(context.Background()), errClose)
+		require.Equal(t, 1, owned.closed)
+		require.Equal(t, 1, closed)
 	})
 
 	t.Run("wraps the signature and callback", func(t *testing.T) {

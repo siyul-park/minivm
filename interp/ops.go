@@ -318,7 +318,7 @@ func regRelease(n *node, i *Interpreter) *node {
 }
 
 // regReleaseAll is regRelease for two operands, or three with c, released top
-// first as stack code does, also past a Close that panics.
+// first as stack code does.
 func regReleaseAll(n *node, i *Interpreter) *node {
 	x, y, z := i.regs.get(n.a), i.regs.get(n.b), types.BoxedNull
 	if n.c != 0 {
@@ -326,10 +326,9 @@ func regReleaseAll(n *node, i *Interpreter) *node {
 	}
 	next := n.next.run(n.next, i)
 	if next != nil {
-		f := n.next.record(i)
-		f.phase = releasing
-		i.releaseThree(z, y, x)
-		f.phase = standing
+		n.next.release(i, z)
+		n.next.release(i, y)
+		n.next.release(i, x)
 	}
 	return next
 }

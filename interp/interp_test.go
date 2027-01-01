@@ -16501,24 +16501,10 @@ func TestWithThreshold(t *testing.T) {
 		b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_SET, 1)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
 		b.Br(loop)
-		b.Bind(done).Emit(instr.LOCAL_GET, 0)
-		code, err := b.Assemble()
-		require.NoError(t, err)
-		prog := program.New(code, program.WithLocals(types.TypeI32(), record, record),
-			program.WithGlobals(types.TypeAny()), program.WithTypes(record))
-
-		// hold stores a value whose Close panics in global 0, which iteration
-		// 1000 releases.
-		hold := func(vm *interp.Interpreter) {
-			addr, err := vm.Alloc(&panicCloser{})
-			require.NoError(t, err)
-			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
-		}
-
-		interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
-		defer interpreted.Close()
-		hold(interpreted)
-		require.Error(t, interpreted.Run(context.Background()))
+		b.Bind(done).Emit(instr.RETURN)
+		fn := withHandlers(t, &types.FunctionType{}, []types.Type{types.TypeI32(), record, record}, b)
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithConstants(fn), program.WithGlobals(types.TypeAny()), program.WithTypes(record))
 
 		profiler := prof.New()
 		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
@@ -16526,11 +16512,19 @@ func TestWithThreshold(t *testing.T) {
 		warm(t, vm, profiler)
 		vm.Flush()
 		entered := nativeEntries(profiler)
-		hold(vm)
-		require.Error(t, vm.Run(context.Background()))
+		loops, err := vm.Const(0)
+		require.NoError(t, err)
+		base := objectsOf(vm)
+		// Iteration 1000 releases it.
+		addr, err := vm.Alloc(&panicCloser{})
+		require.NoError(t, err)
+		require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+		_, _, err = vm.Invoke(context.Background(), loops, nil, nil)
+		require.ErrorContains(t, err, "close")
 		vm.Flush()
 		require.Greater(t, nativeEntries(profiler), entered)
-		require.Equal(t, objectsOf(interpreted), objectsOf(vm))
+		require.Equal(t, base, objectsOf(vm))
 	})
 
 	t.Run("returns the tcache when a trap leaves native code mid-loop", func(t *testing.T) {
@@ -17046,7 +17040,7 @@ func TestNew(t *testing.T) {
 }
 
 func TestInterpreter_Run(t *testing.T) {
-	t.Run("catches the panic of a Close a call runs over its arguments", func(t *testing.T) {
+	t.Run("ends with the panic of a Close a call runs over its arguments under a try", func(t *testing.T) {
 		alloc := func(v func() types.Value) *interp.HostFunction {
 			return interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 				addr, err := vm.Alloc(v())
@@ -17077,26 +17071,26 @@ func TestInterpreter_Run(t *testing.T) {
 			}{{"stack", interp.WithTick(1)}, {"register", interp.WithThreshold(-1)}, {"native", interp.WithThreshold(1)}} {
 				t.Run(tt.name+" in "+tier.name+" code", func(t *testing.T) {
 					code := []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}
-					code = append(append(code, tt.call...), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.ERROR_CODE))
-					end := len(instr.Marshal(code)) - 1
-					prog := program.New(code, program.WithConstants(plain, closer, tt.fn, empty), program.WithHandlers(instr.Handler{End: end, Catch: end}))
-					vm := interp.MustNew(prog, tier.opt)
+					code = append(append(code, tt.call...), instr.MustNew(instr.UNREACHABLE))
+					end := len(instr.Marshal(code))
+					body := types.NewFunction(&types.FunctionType{}, nil, append(code, instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)))
+					body.Handlers = []instr.Handler{{End: end, Catch: end}}
+					vm := interp.MustNew(program.New(nil, program.WithConstants(plain, closer, tt.fn, empty, body)), tier.opt)
 					defer vm.Close()
+					fn, err := vm.Const(4)
+					require.NoError(t, err)
 					base := len(objectsOf(vm))
 					for range 64 {
-						require.NoError(t, vm.Run(context.Background()))
-						code, err := vm.Pop()
-						require.NoError(t, err)
-						require.Equal(t, types.I32(interp.TrapCodeDivideByZero), code)
+						_, _, err := vm.Invoke(context.Background(), fn, nil, nil)
+						require.ErrorIs(t, err, interp.ErrDivideByZero)
 						require.Len(t, objectsOf(vm), base)
-						vm.Reset()
 					}
 				})
 			}
 		}
 	})
 
-	t.Run("catches the panic of a Close the release of a callee runs", func(t *testing.T) {
+	t.Run("ends with the panic of a Close the release of a callee runs under a try", func(t *testing.T) {
 		alloc := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			addr, err := vm.Alloc(&observerCloser{observe: func() { panic(interp.ErrDivideByZero) }})
 			results[0] = types.BoxRef(addr)
@@ -17147,24 +17141,25 @@ func TestInterpreter_Run(t *testing.T) {
 				opt  interp.Option
 			}{{"stack", interp.WithTick(1)}, {"register", interp.WithThreshold(-1)}, {"native", interp.WithThreshold(1)}} {
 				t.Run(tt.name+" in "+tier.name+" code", func(t *testing.T) {
-					code := append(slices.Clone(tt.code), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.ERROR_CODE))
-					end := len(instr.Marshal(code)) - 1
+					code := append(slices.Clone(tt.code), instr.MustNew(instr.UNREACHABLE))
+					end := len(instr.Marshal(code))
+					body := types.NewFunction(&types.FunctionType{}, nil, append(code, instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)))
+					body.Handlers = []instr.Handler{{End: end, Catch: end}}
 					outer := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(call), instr.MustNew(instr.RETURN)))
-					prog := program.New(code, program.WithConstants(alloc, tt.fn, outer, empty, suspends, outer, traps, plain, takes), program.WithGlobals(types.TypeAny()), program.WithTags(tag), program.WithHandlers(instr.Handler{End: end, Catch: end}))
+					prog := program.New(nil, program.WithConstants(alloc, tt.fn, outer, empty, suspends, outer, traps, plain, takes, body), program.WithGlobals(types.TypeAny()), program.WithTags(tag))
 					vm := interp.MustNew(prog, tier.opt)
 					defer vm.Close()
+					fn, err := vm.Const(9)
+					require.NoError(t, err)
 					base := len(objectsOf(vm))
 					if slices.ContainsFunc(tt.code, func(in instr.Instruction) bool { return in.Opcode() == instr.GLOBAL_SET }) {
 						base++ // The global's value outlives the run.
 					}
 					// Enough runs for native code to take the tail calls in.
 					for range 256 {
-						require.NoError(t, vm.Run(context.Background()))
-						code, err := vm.Pop()
-						require.NoError(t, err)
-						require.Equal(t, types.I32(interp.TrapCodeDivideByZero), code)
+						_, _, err := vm.Invoke(context.Background(), fn, nil, nil)
+						require.ErrorIs(t, err, interp.ErrDivideByZero)
 						require.Len(t, objectsOf(vm), base)
-						vm.Reset()
 					}
 				})
 			}
@@ -17232,7 +17227,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("catches the panic of a Close a loop runs after it dropped an operand", func(t *testing.T) {
+	t.Run("ends with the panic of a Close a loop runs under a try", func(t *testing.T) {
 		head := []instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.DUP), instr.MustNew(instr.LOCAL_SET, 0),
 		}
@@ -17257,10 +17252,7 @@ func TestInterpreter_Run(t *testing.T) {
 				addr, err := vm.Alloc(&observerCloser{observe: func() { panic(interp.ErrDivideByZero) }})
 				require.NoError(t, err)
 				require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
-				require.NoError(t, vm.Run(context.Background()))
-				code, err := vm.Pop()
-				require.NoError(t, err)
-				require.Equal(t, types.I32(interp.TrapCodeDivideByZero), code)
+				require.ErrorIs(t, vm.Run(context.Background()), interp.ErrDivideByZero)
 				held, err := vm.Local(0)
 				require.NoError(t, err)
 				n, err := vm.RefCount(held.Ref())
@@ -17637,7 +17629,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("keeps the operands of a store whose replaced element panics when it closes", func(t *testing.T) {
+	t.Run("completes a store whose replaced element panics when it closes", func(t *testing.T) {
 		arr, rec := types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()))
 		typ := types.NewMapType(types.TypeI32(), types.TypeAny())
 		tests := []struct {
@@ -17701,10 +17693,10 @@ func TestInterpreter_Run(t *testing.T) {
 				require.Equal(t, 1, closer.closed)
 				owners, err := vm.RefCount(holder)
 				require.NoError(t, err)
-				require.Equal(t, 2, owners, "global and operand")
+				require.Equal(t, 1, owners)
 				owners, err = vm.RefCount(value)
 				require.NoError(t, err)
-				require.Equal(t, 3, owners, "global, operand and container")
+				require.Equal(t, 2, owners)
 			})
 		}
 	})
@@ -18030,13 +18022,36 @@ func TestInterpreter_Run(t *testing.T) {
 			}
 		})
 
+		t.Run("reports every panic of a collection from the next call that releases", func(t *testing.T) {
+			vm := interp.MustNew(program.New(nil), interp.WithHeap(2))
+			closers := []*panicCloser{{}, {}}
+			for _, closer := range closers {
+				addr, err := vm.Alloc(closer)
+				require.NoError(t, err)
+				// Its one reference becomes its own.
+				closer.refs = []types.Ref{types.Ref(addr)}
+			}
+			var last int
+			for n := 0; closers[1].closed == 0 && n < 64; n++ {
+				addr, err := vm.Alloc(types.String("x"))
+				require.NoError(t, err)
+				last = addr
+			}
+			require.Equal(t, 1, closers[0].closed)
+			require.Equal(t, 1, closers[1].closed)
+
+			require.EqualError(t, vm.Release(last), "close of *interp_test.panicCloser: close\nclose of *interp_test.panicCloser: close")
+			require.NoError(t, vm.Run(context.Background()))
+			require.NoError(t, vm.Close())
+		})
+
 		t.Run("restores the host count when Close panics", func(t *testing.T) {
 			vm := interp.MustNew(program.New(nil, program.WithLocals(types.TypeAny()), program.WithGlobals(types.TypeI32())), interp.WithThreshold(-1))
 			defer vm.Close()
 			addr, err := vm.Alloc(&panicCloser{})
 			require.NoError(t, err)
 			require.NoError(t, vm.SetLocal(0, types.BoxRef(addr)))
-			require.Panics(t, func() { _ = vm.SetLocal(0, types.BoxI32(0)) })
+			require.ErrorContains(t, vm.SetLocal(0, types.BoxI32(0)), "close")
 			require.NoError(t, vm.SetLocal(0, types.BoxI32(1)))
 			require.NoError(t, vm.SetGlobal(0, types.BoxI32(1)))
 		})
@@ -19885,12 +19900,9 @@ func TestInterpreter_Run(t *testing.T) {
 			{name: "a teed global", code: slices.Concat(
 				closer, []instr.Instruction{instr.MustNew(instr.GLOBAL_SET, 1), instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_TEE, 1)})},
 		} {
-			// A word pushed after the instruction, which no stack shows.
 			code := append(tt.code, instr.MustNew(instr.I32_CONST, 9))
 			prog := program.New(code, program.WithConstants(fresh, takes), program.WithTypes(anys, maps),
 				program.WithGlobals(types.TypeAny(), types.TypeAny()))
-			// depth is the operands stack code leaves.
-			var depth []int
 			for _, mode := range []struct {
 				name string
 				opts []interp.Option
@@ -19902,7 +19914,7 @@ func TestInterpreter_Run(t *testing.T) {
 						defer func() { require.NoError(t, vm.Close()) }()
 						// A function without a loop takes register code at its
 						// second entry.
-						for n := range 2 {
+						for range 2 {
 							table, err := vm.Alloc(types.NewMap(vm.Heap(), maps, 0))
 							require.NoError(t, err)
 							require.NoError(t, vm.SetGlobal(0, types.BoxRef(table)))
@@ -19911,13 +19923,7 @@ func TestInterpreter_Run(t *testing.T) {
 							require.NoError(t, vm.SetGlobal(1, types.BoxRef(array)))
 
 							made = nil
-							require.Error(t, vm.Run(context.Background()), "run %d", n)
-							if name == "stack" {
-								depth = append(depth, vm.Len())
-							}
-							if name == "register" {
-								require.Equal(t, depth[n], vm.Len())
-							}
+							require.ErrorContains(t, vm.Run(context.Background()), "close")
 							for _, c := range made {
 								require.Equal(t, 1, c.closed)
 							}
@@ -22736,7 +22742,7 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("reports the panic of a Close beside the trap it unwinds", func(t *testing.T) {
+	t.Run("ends with the panic of a Close that catching a trap releases", func(t *testing.T) {
 		in := instr.MustNew
 		made := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
 			addr, err := i.Alloc(&panicCloser{})
@@ -22749,10 +22755,7 @@ func TestInterpreter_Run(t *testing.T) {
 			t.Run(tier, func(t *testing.T) {
 				vm := interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(made, fn)), opts...)
 
-				err := vm.Run(context.Background())
-
-				require.ErrorIs(t, err, interp.ErrDivideByZero)
-				require.ErrorContains(t, err, "close")
+				require.ErrorContains(t, vm.Run(context.Background()), "close")
 			})
 		}
 	})
@@ -23035,7 +23038,35 @@ func TestInterpreter_Invoke(t *testing.T) {
 		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(traps, host)))
 		defer vm.Close()
 		invoke(t, vm)
-		require.NoError(t, vm.Run(context.Background()))
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrDivideByZero)
+	})
+
+	t.Run("ends with the panic of a Close before a suspension and releases what it carries", func(t *testing.T) {
+		tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}}}
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}).
+			Emit(instr.LOCAL_GET, 1).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN).MustBuild()
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				vm := interp.MustNew(program.New(nil, program.WithConstants(fn), program.WithTags(tag)), opts...)
+				defer vm.Close()
+				callee, err := vm.Const(0)
+				require.NoError(t, err)
+				base := objectsOf(vm)
+				for range 64 {
+					closer, err := vm.Alloc(&panicCloser{})
+					require.NoError(t, err)
+					carried, err := vm.Alloc(&trackedValue{})
+					require.NoError(t, err)
+
+					n, got, err := vm.Invoke(context.Background(), callee, []types.Boxed{types.BoxRef(closer), types.BoxRef(carried)}, make([]types.Boxed, 2))
+
+					require.ErrorContains(t, err, "close")
+					require.Zero(t, n)
+					require.Nil(t, got)
+					require.Equal(t, base, objectsOf(vm))
+				}
+			})
+		}
 	})
 
 	inc := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Append(

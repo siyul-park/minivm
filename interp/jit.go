@@ -519,10 +519,9 @@ func (e *engine) materialize(i *Interpreter, exit *jit.Exit, start, ref int, rel
 	i.fr = &i.frames[i.fp-1]
 	ctx.Truncate(floor)
 	ctx.Abandon()
-	// Last: a Close that panics unwinds these frames, which have to be whole.
-	// Deferred, so that one that does leaves no other reference held.
+	// Last: a Close may read these frames, which have to be whole.
 	for _, ref := range moved {
-		defer i.heap.Dec(ref)
+		i.heap.Dec(ref)
 	}
 }
 
@@ -656,7 +655,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 			for ctx.Budget += e.quota; ctx.Budget <= 0; ctx.Budget += e.quota {
 				ticks++
 			}
-			spent := i.hook != nil || i.cancelled()
+			spent := i.hook != nil || i.halted()
 			if i.metered() {
 				for t := 0; t < ticks && !spent; t++ {
 					spent = !i.burn()
@@ -681,7 +680,7 @@ func (e *engine) settle(i *Interpreter, code *jit.Code, s *nativeEntry, exited b
 			exited = jit.Resume(ctx)
 		case jit.ExitRelease:
 			ledger.Charge(priceRelease)
-			e.free(i, types.Boxed(ctx.Results[0]).Ref(), start, s.loop)
+			i.heap.Dec(types.Boxed(ctx.Results[0]).Ref())
 			e.sync(i)
 			exited = jit.Resume(ctx)
 		case jit.ExitBridge, jit.ExitBox:
@@ -839,36 +838,6 @@ func (e *engine) release(i *Interpreter) {
 	}
 }
 
-// free releases the last reference to addr for native code entered at frame
-// start. A Close that panics leaves words behind that no longer own a
-// reference, which a sweep would release again. Native code releases from
-// registers what operand slots name, so each of them is forgotten. It clears or
-// overwrites a local it releases at a loop or in the module, so there only the
-// local naming addr goes. A called function releases its borrowed params
-// without clearing them, so it forgets every local too. A forgotten word that
-// still owned its reference leaks it until Reset.
-func (e *engine) free(i *Interpreter, addr, start int, loop bool) {
-	done := false
-	defer func() {
-		if done {
-			return
-		}
-		f := &i.frames[start]
-		kept := 0
-		if loop {
-			kept = f.fn.slots
-		}
-		words := i.stack[f.bp:i.sp]
-		for k, w := range words {
-			if k >= kept || w.IsRef() && w.Ref() == addr {
-				words[k] = types.BoxedNull
-			}
-		}
-	}()
-	i.heap.Dec(addr)
-	done = true
-}
-
 // classify reports the class of a bridge exit: jit.ClassTrap for a control
 // transfer, jit.ClassRuntime for an op bridge can run, and jit.ClassFallback
 // when no frame is free or an operand is a host view, whose conversions are
@@ -908,8 +877,8 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // does not hold to when the declaration is wrong about a value: bridge then
 // hands native code nothing and returns the results, for skip.
 //
-// The caller raises fault at the op, which does not run again: the panic may be
-// that of a Close the op ran, after its effect. Before running it, bridge retains every ref
+// The caller raises fault at the op, which does not run again: it may have run
+// host code, such as a Keyer. Before running it, bridge retains every ref
 // operand for the handler; on a panic it releases the operand slots, which own
 // what they still hold (docs/memory-model.md). A trapped attempt can leave
 // changed only heap and count storage growth, stack slots above the frame, and

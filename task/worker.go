@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/types"
@@ -63,7 +64,10 @@ func (s *sched) land(c completion) {
 		value, err = s.vm.Copy(c.vm, c.value)
 		c.vm.Heap().Release(c.value)
 	}
-	c.vm.Reset()
+	if failed := c.vm.Reset(); failed != nil {
+		s.vm.Heap().Release(value)
+		err = errors.Join(err, failed)
+	}
 	s.give(c.vm)
 	if err != nil {
 		s.fail(t, err)

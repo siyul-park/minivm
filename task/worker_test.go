@@ -156,6 +156,23 @@ func TestSubmit(t *testing.T) {
 		require.ElementsMatch(t, []int32{5, 7}, marks, "the opener got the code and the sibling was cancelled")
 	})
 
+	t.Run("fails with the panic of a Close the worker runs, at the end of its task too", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		drops := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		keeps := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		for _, child := range []*types.Function{drops, keeps} {
+			_, _, err := work(t, context.Background(), 1, nil, root, child, closing)
+			require.ErrorIs(t, err, errClose)
+		}
+	})
+
 	t.Run("refuses a channel or future in a capture or a result", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, cChannel).Emit(instr.CALL)
