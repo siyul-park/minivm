@@ -240,6 +240,13 @@ func regMove(n *node, i *Interpreter) *node {
 	return n.next
 }
 
+// regFit moves a narrow integer to a place of another narrow kind.
+func regFit(n *node, i *Interpreter) *node {
+	r := i.regs
+	r.set(n.dst, types.BoxWord(n.kind, uint64(r.get(n.a))))
+	return n.next
+}
+
 func regMoveRef(n *node, i *Interpreter) *node {
 	r := i.regs
 	w := r.get(n.a)
@@ -649,6 +656,7 @@ func stackLocalGet(c *stackCompiler) func(*Interpreter) {
 //op:local.set
 func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
+	kind := kindOf(c.locals, idx)
 	c.ip += 2
 	return func(i *Interpreter) {
 		if i.depth() < 1 {
@@ -658,7 +666,7 @@ func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 		if addr >= i.sp {
 			panic(ErrSegmentationFault)
 		}
-		val := i.stack[i.sp-1]
+		val := narrow(kind, i.stack[i.sp-1])
 		old := i.stack[addr]
 		i.stack[addr] = val
 		i.sp--
@@ -670,6 +678,7 @@ func stackLocalSet(c *stackCompiler) func(*Interpreter) {
 //op:local.tee
 func stackLocalTee(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
+	kind := kindOf(c.locals, idx)
 	c.ip += 2
 	return func(i *Interpreter) {
 		if i.depth() < 1 {
@@ -679,7 +688,8 @@ func stackLocalTee(c *stackCompiler) func(*Interpreter) {
 		if addr >= i.sp {
 			panic(ErrSegmentationFault)
 		}
-		val := i.stack[i.sp-1]
+		val := narrow(kind, i.stack[i.sp-1])
+		i.stack[i.sp-1] = val
 		old := i.stack[addr]
 		if old != val {
 			i.heap.Retain(val)
@@ -712,6 +722,7 @@ func stackGlobalGet(c *stackCompiler) func(*Interpreter) {
 //op:global.set
 func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
+	kind := kindOf(c.globals, idx)
 	c.ip += 3
 	return func(i *Interpreter) {
 		if i.depth() < 1 {
@@ -720,7 +731,7 @@ func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 		if idx >= len(i.globals) {
 			panic(ErrSegmentationFault)
 		}
-		val := i.stack[i.sp-1]
+		val := narrow(kind, i.stack[i.sp-1])
 		old := i.globals[idx]
 		i.globals[idx] = val
 		i.sp--
@@ -732,6 +743,7 @@ func stackGlobalSet(c *stackCompiler) func(*Interpreter) {
 //op:global.tee
 func stackGlobalTee(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
+	kind := kindOf(c.globals, idx)
 	c.ip += 3
 	return func(i *Interpreter) {
 		if i.depth() < 1 {
@@ -740,7 +752,8 @@ func stackGlobalTee(c *stackCompiler) func(*Interpreter) {
 		if idx >= len(i.globals) {
 			panic(ErrSegmentationFault)
 		}
-		val := i.stack[i.sp-1]
+		val := narrow(kind, i.stack[i.sp-1])
+		i.stack[i.sp-1] = val
 		old := i.globals[idx]
 		if old != val {
 			i.heap.Retain(val)
@@ -773,6 +786,7 @@ func stackUpvalGet(c *stackCompiler) func(*Interpreter) {
 //op:upval.set
 func stackUpvalSet(c *stackCompiler) func(*Interpreter) {
 	idx := int(c.code[c.ip+1])
+	kind := kindOf(c.captures, idx)
 	c.ip += 2
 	return func(i *Interpreter) {
 		if i.depth() < 1 {
@@ -781,7 +795,7 @@ func stackUpvalSet(c *stackCompiler) func(*Interpreter) {
 		if idx >= len(i.fr.upvals) {
 			panic(ErrSegmentationFault)
 		}
-		val := i.stack[i.sp-1]
+		val := narrow(kind, i.stack[i.sp-1])
 		old := i.fr.upvals[idx]
 		i.fr.upvals[idx] = val
 		i.sp--
@@ -978,6 +992,9 @@ func stackClosureNew(c *stackCompiler) func(*Interpreter) {
 			panic(ErrStackUnderflow)
 		}
 		base := i.sp - captures - 1
+		for j, t := range fn.Captures {
+			i.stack[base+j] = narrow(t.Kind(), i.stack[base+j])
+		}
 		closure := types.NewClosure(&i.heap, fn.Typ, types.Ref(addr), i.stack[base:base+captures]...)
 		ref := i.heap.Add(closure)
 		i.yield(i.sp-base, ref)

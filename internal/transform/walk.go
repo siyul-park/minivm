@@ -321,7 +321,10 @@ func (w *walker) operate(inst instr.Instruction) bool {
 			}
 		}
 	case instr.CLOSURE_NEW:
-		results[0].closure = w.stack[len(w.stack)-1].Ref
+		callee := w.stack[len(w.stack)-1]
+		results[0].closure = callee.Ref
+		captures := w.Objects[callee.Ref].Function.Captures
+		w.narrow(len(w.stack)-1-len(captures), captures)
 	}
 	w.apply(operation, pops, named, results)
 	return true
@@ -364,6 +367,7 @@ func (w *walker) invoke(inst instr.Instruction) bool {
 	if seen != nil {
 		w.pin(at, *seen)
 	}
+	w.narrow(at-len(typ.Params), typ.Params)
 	w.apply(instr.CALL, eff.Pops, named, results)
 	return true
 }
@@ -405,18 +409,20 @@ func (w *walker) guardMap(operation instr.Opcode, m *types.MapType, pops int) {
 	}
 }
 
-// tee stores the top of the stack and leaves it, borrowed from a slot that
-// holds references as a load of it is. Nothing is counted ahead of the store,
+// tee stores the top of the stack and leaves what the slot holds, borrowed from a
+// slot that holds references as a load of it is. Nothing is counted ahead of the store,
 // whose state holds the operand once.
 func (w *walker) tee(space ssa.Space, index int) bool {
-	if len(w.stack) == 0 {
+	_, held, ok := w.slot(space, index)
+	if !ok || len(w.stack) == 0 {
 		return false
 	}
+	w.narrowTo(len(w.stack)-1, held.Kind)
 	top := w.stack[len(w.stack)-1]
 	if !w.store(space, index) {
 		return false
 	}
-	if _, held, _ := w.slot(space, index); top.Kind == types.KindRef && top.backing != backingConst {
+	if top.Kind == types.KindRef && top.backing != backingConst {
 		if held.Kind == types.KindRef {
 			top.backing, top.offset = held.backing, held.offset
 		} else {
@@ -776,6 +782,9 @@ func (w *walker) answers() bool {
 func (w *walker) leave(ip int) ssa.Terminator {
 	w.begin(ip)
 	n := min(w.activation.returns(), len(w.stack))
+	if n > 0 {
+		w.narrow(len(w.stack)-n, w.activation.function.Typ.Returns[:n])
+	}
 	args := make([]ssa.Value, 0, n)
 	for i := len(w.stack) - n; i < len(w.stack); i++ {
 		w.own(i)
@@ -925,6 +934,9 @@ func (w *walker) resume(inst instr.Instruction) ssa.Terminator {
 		results[i] = operand{value: w.builder.Value(t), fact: out}
 	}
 	base := n - 1 - passes
+	if inst.Opcode() == instr.RESUME {
+		w.narrow(base, cont.Params)
+	}
 	for i, borrowed := range borrows {
 		// A borrowed parameter takes a raw i64 boxed, as call does.
 		if borrowed && w.stack[base+i].Kind == types.KindI64 {
@@ -1013,9 +1025,10 @@ func (w *walker) suspend(inst instr.Instruction) bool {
 	if !deliverable || !ok || !w.Continuations || len(w.activation.function.Captures) > 0 {
 		return false
 	}
+	n := len(w.stack) - eff.Pops
+	w.narrow(n, w.Tags[inst.Operand(0)].Type.Params)
 	w.adopt()
 	state := w.deopt()
-	n := len(w.stack) - eff.Pops
 	args := values(w.stack[n:])
 	w.stack = w.stack[:n]
 	results := make([]ssa.Value, len(eff.Yields))
@@ -1123,6 +1136,7 @@ func (w *walker) store(space ssa.Space, index int) bool {
 	}
 	top := len(w.stack) - 1
 	w.own(top)
+	w.narrowTo(top, out.Kind)
 	// A reference slot releases the word it held, whatever kind replaces it.
 	if out.Kind == types.KindRef {
 		w.detach(out.backing, out.offset)
@@ -1230,6 +1244,26 @@ func (w *walker) box(at int) {
 		w.before[at] = w.stack[at]
 		w.state = ssa.NoValue
 	}
+}
+
+// narrow makes the narrow integers among the stack entries from at up what the
+// places declared as declared hold for them.
+func (w *walker) narrow(at int, declared []types.Type) {
+	for i, t := range declared {
+		w.narrowTo(at+i, t.Kind())
+	}
+}
+
+// narrowTo is narrow of the entry at for a place of kind. An exit still hands
+// over the entry as it was.
+func (w *walker) narrowTo(at int, kind types.Kind) {
+	o := &w.stack[at]
+	if o.Kind == kind || o.Kind.Repr() != types.KindI32 || kind.Repr() != types.KindI32 {
+		return
+	}
+	value := w.builder.Value(ssa.TypeOf(kind))
+	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpIntNarrow, Args: []ssa.Value{o.value}, State: w.deopt(), Results: []ssa.Value{value}})
+	*o = operand{value: value, fact: fact{Static: Static{Kind: kind}}}
 }
 
 func (w *walker) retain(value ssa.Value) {

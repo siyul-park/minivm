@@ -80,6 +80,8 @@ comparison / eqz → i1
 
 Constant folding `MUST` preserve the declared result kind.
 
+Verification lets one of the three go where another is declared. The place decides: storing into it gives the value the declared kind, as `types.BoxWord` boxes its low 32 bits. An `i8` keeps the low byte, sign-extended, an `i1` is whether the value is nonzero, and an `i32` keeps the value. The places are parameters, results, captures, locals, globals, struct fields, array elements, and the values a `suspend` or a `resume` passes, of guest and host functions alike. A `local.tee` or `global.tee` leaves what the slot then holds. An `any` place keeps the kind the value has, so a mixed `select` stored there keeps the kind of the operand it chose.
+
 ## I64
 
 `KindI64` covers:

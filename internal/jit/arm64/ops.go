@@ -173,6 +173,7 @@ var (
 		ssa.OpIntSExt:    unary(target.SXTW),
 		ssa.OpIntZExt:    unary(target.UXTW),
 		ssa.OpIntWrap:    unary(target.MOVW),
+		ssa.OpIntNarrow:  (*Machine).intNarrow,
 		ssa.OpIntSIToFP:  unary(target.SCVTF),
 		ssa.OpIntUIToFP:  unary(target.UCVTF),
 		ssa.OpIntBitcast: (*Machine).intBitcast,
@@ -287,6 +288,20 @@ func remainder(div func(dst, x, y asm.Reg) asm.Instruction) unit {
 func unary(row func(dst, x asm.Reg) asm.Instruction) unit {
 	return func(m *Machine, op ssa.Operation) {
 		m.Emit(row(m.Reg(op.Results[0]), m.Reg(op.Args[0])))
+	}
+}
+
+// intNarrow lowers int.narrow. A narrow integer is held sign-extended to 32
+// bits, so only a narrower result changes its bits.
+func (m *Machine) intNarrow(op ssa.Operation) {
+	dst, src := m.Reg(op.Results[0]), m.Reg(op.Args[0])
+	switch {
+	case m.Type(op.Results[0]) == ssa.TypeI1:
+		m.nonzero(dst, src)
+	case m.Type(op.Results[0]) == ssa.TypeI8 && m.Type(op.Args[0]) == ssa.TypeI32:
+		m.Emit(target.SXTB(dst, src))
+	default:
+		m.Move(dst, src)
 	}
 }
 

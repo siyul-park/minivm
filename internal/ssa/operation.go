@@ -247,6 +247,9 @@ const (
 	OpIntSExt
 	OpIntZExt
 	OpIntWrap
+	// OpIntNarrow is its argument, an i1, i8 or i32, as a place declared another
+	// of the three holds it: wrapped to an i8, or an i1 that it is not zero.
+	OpIntNarrow
 	OpIntSIToFP
 	OpIntUIToFP
 	OpIntBitcast
@@ -389,7 +392,7 @@ var opNames = [...]string{
 	OpIntShl: "int.shl", OpIntAShr: "int.ashr", OpIntLShr: "int.lshr", OpIntRotl: "int.rotl", OpIntRotr: "int.rotr",
 	OpIntClz: "int.clz", OpIntCtz: "int.ctz", OpIntPopcnt: "int.popcnt",
 	OpIntSExt8: "int.sext8", OpIntSExt16: "int.sext16", OpIntSExt32: "int.sext32",
-	OpIntCmp: "int.cmp", OpIntSExt: "int.sext", OpIntZExt: "int.zext", OpIntWrap: "int.wrap",
+	OpIntCmp: "int.cmp", OpIntSExt: "int.sext", OpIntZExt: "int.zext", OpIntWrap: "int.wrap", OpIntNarrow: "int.narrow",
 	OpIntSIToFP: "int.sitofp", OpIntUIToFP: "int.uitofp", OpIntBitcast: "int.bitcast",
 	OpIntSAddOvf: "int.sadd_ovf", OpIntSSubOvf: "int.ssub_ovf", OpIntSMulOvf: "int.smul_ovf",
 	OpIntUAddOvf: "int.uadd_ovf", OpIntUSubOvf: "int.usub_ovf", OpIntUMulOvf: "int.umul_ovf",
