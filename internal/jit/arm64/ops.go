@@ -352,7 +352,7 @@ func (m *Machine) arrayAppend(op ssa.Operation) {
 	header := m.container(ref)
 	m.elems(header, shape.Elem)
 	grown, ln := m.grow(header, len(values), full)
-	shift := uint8(bits.TrailingZeros(uint(stride(shape.Elem))))
+	shift := uint8(bits.TrailingZeros(uint(jit.Stride(shape.Elem))))
 	ptr := m.vreg()
 	m.ldr(ptr, header, 0)
 	next := m.offset(ptr, ln, shift)
@@ -405,7 +405,7 @@ func (m *Machine) guardKind(op ssa.Operation) {
 		return
 	}
 	k := m.Type(op.Results[0]).Kind()
-	if _, ok := cells[k]; !ok {
+	if _, ok := jit.Cells[k]; !ok {
 		m.Serve()
 		return
 	}
@@ -421,7 +421,7 @@ func (m *Machine) guardKind(op ssa.Operation) {
 // A closure guard first deopts a word that is no reference at all, since a
 // dynamic callee may hold any value.
 func (m *Machine) guardShape(op ssa.Operation) {
-	expected := itab(op.Shape)
+	expected := compile.Itab(op.Shape)
 	if expected == 0 {
 		m.Serve()
 		return
@@ -965,7 +965,7 @@ func (m *Machine) structGet(op ssa.Operation) {
 		return
 	}
 	dst, kind := m.Reg(op.Results[0]), m.Type(op.Results[0]).Kind()
-	m.get(m.fieldAt(op, stride(kind)), kind, dst)
+	m.get(m.fieldAt(op, jit.Stride(kind)), kind, dst)
 	if kind == types.KindRef {
 		m.retain(dst)
 	}
@@ -1086,10 +1086,10 @@ func (m *Machine) mapDelete(op ssa.Operation) {
 	kind := m.Type(op.Args[1]).Kind()
 	m.Bind(e.hit)
 	m.bury(e)
-	if owns(e.shape.Key) || e.shape.Key == types.KindAny && owns(kind) {
+	if jit.Owns(e.shape.Key) || e.shape.Key == types.KindAny && jit.Owns(kind) {
 		m.releaseAt(e.slot, 0)
 	}
-	if owns(e.shape.Elem) {
+	if jit.Owns(e.shape.Elem) {
 		m.releaseAt(e.slot, 8)
 	}
 	m.Bind(e.miss)
@@ -1147,11 +1147,11 @@ func (m *Machine) append(at address, elem types.Kind, v ssa.Value) {
 // put stores val at an element of kind elem, of its storage width.
 func (m *Machine) put(at address, elem types.Kind, val asm.Reg) {
 	switch {
-	case stride(elem) == 1:
+	case jit.Stride(elem) == 1:
 		m.Emit(at.row(target.STRB, target.STRBR, val))
 	// An integer register stores 8 bytes under STR, so a four-byte element
 	// held in one takes STRW; a float register names its own width.
-	case stride(elem) == 4 && val.Type() == asm.RegTypeInt:
+	case jit.Stride(elem) == 4 && val.Type() == asm.RegTypeInt:
 		m.Emit(at.row(target.STRW, target.STRWR, val))
 	default:
 		m.stx(val, at)
@@ -1184,7 +1184,7 @@ func (m *Machine) element(op ssa.Operation, a array) address {
 	}
 	if c, ok := m.Word(v); ok && int32(c) >= 0 && int32(c) <= imm12 {
 		m.bcmpi(target.CondLS, a.ln, uint16(c), m.Deopt(jit.ClassTrap))
-		return address{base: a.ptr, offset: int16(int(c) * stride(a.elem))}
+		return address{base: a.ptr, offset: int16(int(c) * jit.Stride(a.elem))}
 	}
 	return address{base: a.ptr, index: m.index(m.Reg(v), a.ln)}
 }
@@ -2071,24 +2071,10 @@ func (m *Machine) get(at address, elem types.Kind, dst asm.Reg) {
 	switch {
 	case elem == types.KindI8:
 		m.Emit(at.row(target.LDRSB, target.LDRSBR, dst))
-	case stride(elem) == 1:
+	case jit.Stride(elem) == 1:
 		m.Emit(at.row(target.LDRB, target.LDRBR, dst))
 	default:
 		m.ldx(dst, at)
-	}
-}
-
-// stride is the element storage width of an array admitting Kind: bool and
-// int8 one byte, int32 and float32 four, int64, float64, and a ref's own
-// Boxed word eight.
-func stride(kind types.Kind) int {
-	switch kind {
-	case types.KindI1, types.KindI8:
-		return 1
-	case types.KindI32, types.KindF32:
-		return 4
-	default:
-		return 8
 	}
 }
 
@@ -2097,7 +2083,7 @@ func (m *Machine) walkedArray(shape ssa.Shape, s step) array {
 	held := m.vreg()
 	m.ldr(held, s.cursor, m.layout.Container)
 	slot := m.heap(held)
-	m.bnitab(slot, itab(shape), s.exit)
+	m.bnitab(slot, compile.Itab(shape), s.exit)
 	return m.span(m.data(slot), shape.Elem)
 }
 
@@ -2171,17 +2157,11 @@ func (m *Machine) insert(t table, k key, index, tag, free, slot, word asm.VReg, 
 // overwrite stores word as the value of the full slot at slot, releasing the
 // one a map of references replaced.
 func (m *Machine) overwrite(elem types.Kind, slot, word asm.VReg) {
-	if owns(elem) {
+	if jit.Owns(elem) {
 		m.replace(address{base: slot, offset: 8}, word)
 		return
 	}
 	m.str(word, slot, 8)
-}
-
-// owns reports whether a map of elements of kind owns references through them:
-// a ref, or an i64 that is a reference to a heap-promoted value when it is wide.
-func owns(kind types.Kind) bool {
-	return kind == types.KindRef || kind == types.KindI64
 }
 
 // bury makes the slot e's probe found a tombstone and drops the count.
@@ -2669,7 +2649,7 @@ func (m *Machine) cellless(v ssa.Value) bool {
 // castable reports whether op tests a boxed word against a type native code knows,
 // and has the interpreter perform it when not.
 func (m *Machine) castable(op ssa.Operation) bool {
-	if m.Type(op.Args[0]) != ssa.TypeRef || op.Shape.Form == ssa.FormNone && cells[op.Shape.Elem] == 0 {
+	if m.Type(op.Args[0]) != ssa.TypeRef || op.Shape.Form == ssa.FormNone && jit.Cells[op.Shape.Elem] == 0 {
 		m.Serve()
 		return false
 	}
@@ -2720,9 +2700,9 @@ func (m *Machine) cast(op ssa.Operation, src asm.VReg, miss asm.Label) (done asm
 func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 	switch shape.Form {
 	case ssa.FormStruct:
-		return []repr{{itab(shape), int16(jit.OffsetStructTyp)}}, false
+		return []repr{{compile.Itab(shape), int16(jit.OffsetStructTyp)}}, false
 	case ssa.FormMap:
-		return []repr{{itab(shape), int16(jit.OffsetMapTyp)}}, false
+		return []repr{{compile.Itab(shape), int16(jit.OffsetMapTyp)}}, false
 	case ssa.FormSignature:
 		return []repr{
 			{jit.Itab((*types.Function)(nil)), int16(jit.OffsetFunctionTyp)},
@@ -2731,7 +2711,7 @@ func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 	case ssa.FormArray:
 		list = []repr{{jit.Itab((*types.Array)(nil)), int16(jit.OffsetArrayTyp)}}
 		if shape.Elem != types.KindRef && shape.Elem != types.KindAny {
-			list = append([]repr{{itab(shape), -1}}, list...)
+			list = append([]repr{{compile.Itab(shape), -1}}, list...)
 		}
 		return list, false
 	case ssa.FormString:
@@ -2740,37 +2720,6 @@ func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 		return []repr{{jit.Itab((*types.Error)(nil)), -1}}, true
 	}
 	return nil, false
-}
-
-// itab is the itab of the concrete representation shape admits: TypedArray[T]
-// for a scalar Kind, *types.Array for KindRef, *types.Struct when Struct,
-// *types.Closure when Function, *types.Map when Map.
-func itab(shape ssa.Shape) uintptr {
-	switch shape.Form {
-	case ssa.FormClosure:
-		return jit.Itab((*types.Closure)(nil))
-	case ssa.FormStruct:
-		return jit.Itab((*types.Struct)(nil))
-	case ssa.FormMap:
-		return jit.Itab((*types.Map)(nil))
-	}
-	switch shape.Elem {
-	case types.KindI1:
-		return jit.Itab(types.TypedArray[bool](nil))
-	case types.KindI8:
-		return jit.Itab(types.TypedArray[int8](nil))
-	case types.KindI32:
-		return jit.Itab(types.TypedArray[int32](nil))
-	case types.KindI64:
-		return jit.Itab(types.TypedArray[int64](nil))
-	case types.KindF32:
-		return jit.Itab(types.TypedArray[float32](nil))
-	case types.KindF64:
-		return jit.Itab(types.TypedArray[float64](nil))
-	case types.KindRef:
-		return jit.Itab((*types.Array)(nil))
-	}
-	return 0
 }
 
 // unbox unboxes into dst the i1, i8, i32, f32, or f64 of kind k that kind
@@ -2822,7 +2771,7 @@ func (m *Machine) castKind(src asm.Reg, k types.Kind, miss asm.Label) {
 	m.tag(src, k, hit)
 	m.bnei(types.Mark(types.KindRef)>>types.VBits, miss)
 	heap := m.heap(src)
-	m.bnitab(heap, cells[k], miss)
+	m.bnitab(heap, jit.Cells[k], miss)
 	m.Bind(hit)
 }
 

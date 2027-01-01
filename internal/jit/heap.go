@@ -105,6 +105,17 @@ var (
 	OffsetIteratorDone    = offset[types.MapIterator]("done")
 	// OffsetEpochNext is an epoch's next one, set once a rehash ends it.
 	OffsetEpochNext = pointee[types.MapIterator]("epoch", "next")
+
+	// Cells are the itabs of the heap cells of each scalar kind: the value a
+	// host allocation or a wide i64 promotion stores.
+	Cells = map[types.Kind]uintptr{
+		types.KindI1:  Itab(types.I1(false)),
+		types.KindI8:  Itab(types.I8(0)),
+		types.KindI32: Itab(types.I32(0)),
+		types.KindI64: Itab(types.I64(0)),
+		types.KindF32: Itab(types.F32(0)),
+		types.KindF64: Itab(types.F64(0)),
+	}
 )
 
 // Itab returns the first word of the interface v holds: the runtime
@@ -115,6 +126,26 @@ var (
 func Itab(v types.Value) uintptr {
 	type face struct{ tab, data uintptr }
 	return (*face)(unsafe.Pointer(&v)).tab
+}
+
+// Stride is the element storage width of an array admitting Kind: bool and
+// int8 one byte, int32 and float32 four, int64, float64, and a ref's own
+// Boxed word eight.
+func Stride(kind types.Kind) int {
+	switch kind {
+	case types.KindI1, types.KindI8:
+		return 1
+	case types.KindI32, types.KindF32:
+		return 4
+	default:
+		return 8
+	}
+}
+
+// Owns reports whether a map of elements of kind owns references through them:
+// a ref, or an i64 that is a reference to a heap-promoted value when it is wide.
+func Owns(kind types.Kind) bool {
+	return kind == types.KindRef || kind == types.KindI64
 }
 
 // offset is the offset in T of the field path names, each name a field of the

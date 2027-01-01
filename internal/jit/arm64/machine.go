@@ -78,17 +78,6 @@ const Ctx = target.X26
 // imm12 is the largest immediate the lowerings place in one 12-bit field.
 const imm12 = 0xFFF
 
-// cells are the itabs of the heap cells of each scalar kind: the value a
-// host allocation or a wide i64 promotion stores.
-var cells = map[types.Kind]uintptr{
-	types.KindI1:  jit.Itab(types.I1(false)),
-	types.KindI8:  jit.Itab(types.I8(0)),
-	types.KindI32: jit.Itab(types.I32(0)),
-	types.KindI64: jit.Itab(types.I64(0)),
-	types.KindF32: jit.Itab(types.F32(0)),
-	types.KindF64: jit.Itab(types.F64(0)),
-}
-
 // New returns an ARM64 machine.
 func New() *Machine {
 	return &Machine{}

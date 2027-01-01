@@ -45,6 +45,47 @@ func TestItab(t *testing.T) {
 	})
 }
 
+func TestStride(t *testing.T) {
+	tests := []struct {
+		kind types.Kind
+		want uintptr
+	}{
+		{kind: types.KindI1, want: unsafe.Sizeof(types.TypedArray[bool]{}[0])},
+		{kind: types.KindI8, want: unsafe.Sizeof(types.TypedArray[int8]{}[0])},
+		{kind: types.KindI32, want: unsafe.Sizeof(types.TypedArray[int32]{}[0])},
+		{kind: types.KindI64, want: unsafe.Sizeof(types.TypedArray[int64]{}[0])},
+		{kind: types.KindF32, want: unsafe.Sizeof(types.TypedArray[float32]{}[0])},
+		{kind: types.KindF64, want: unsafe.Sizeof(types.TypedArray[float64]{}[0])},
+		{kind: types.KindRef, want: unsafe.Sizeof(types.Boxed(0))},
+		{kind: types.KindAny, want: unsafe.Sizeof(types.Boxed(0))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kind.String(), func(t *testing.T) {
+			require.Equal(t, int(tt.want), jit.Stride(tt.kind))
+		})
+	}
+}
+
+func TestOwns(t *testing.T) {
+	tests := []struct {
+		kind types.Kind
+		want bool
+	}{
+		{kind: types.KindI1, want: false},
+		{kind: types.KindI8, want: false},
+		{kind: types.KindI32, want: false},
+		{kind: types.KindI64, want: true},
+		{kind: types.KindF32, want: false},
+		{kind: types.KindF64, want: false},
+		{kind: types.KindRef, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kind.String(), func(t *testing.T) {
+			require.Equal(t, tt.want, jit.Owns(tt.kind))
+		})
+	}
+}
+
 func TestHeap_Layout(t *testing.T) {
 	t.Run("pins object headers", func(t *testing.T) {
 		require.Equal(t, uintptr(8), jit.OffsetArrayElems)
@@ -61,6 +102,17 @@ func TestHeap_Layout(t *testing.T) {
 		text := "hello"
 		length := *(*int)(unsafe.Add(unsafe.Pointer(&text), jit.OffsetStringLen))
 		require.Equal(t, len(text), length)
+	})
+
+	t.Run("names the cell of every scalar kind and of no other", func(t *testing.T) {
+		require.Equal(t, map[types.Kind]uintptr{
+			types.KindI1:  jit.Itab(types.I1(true)),
+			types.KindI8:  jit.Itab(types.I8(1)),
+			types.KindI32: jit.Itab(types.I32(1)),
+			types.KindI64: jit.Itab(types.I64(1)),
+			types.KindF32: jit.Itab(types.F32(1)),
+			types.KindF64: jit.Itab(types.F64(1)),
+		}, jit.Cells)
 	})
 
 	t.Run("pins every map table field to its offset", func(t *testing.T) {

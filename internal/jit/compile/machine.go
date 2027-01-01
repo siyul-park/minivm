@@ -249,3 +249,34 @@ var (
 	// its caller's).
 	ErrInlined = errors.New("bridge state names another operation")
 )
+
+// Itab is the itab of the concrete representation shape admits: TypedArray[T]
+// for a scalar Kind, *types.Array for KindRef, *types.Struct when Struct,
+// *types.Closure when Function, *types.Map when Map.
+func Itab(shape ssa.Shape) uintptr {
+	switch shape.Form {
+	case ssa.FormClosure:
+		return jit.Itab((*types.Closure)(nil))
+	case ssa.FormStruct:
+		return jit.Itab((*types.Struct)(nil))
+	case ssa.FormMap:
+		return jit.Itab((*types.Map)(nil))
+	}
+	switch shape.Elem {
+	case types.KindI1:
+		return jit.Itab(types.TypedArray[bool](nil))
+	case types.KindI8:
+		return jit.Itab(types.TypedArray[int8](nil))
+	case types.KindI32:
+		return jit.Itab(types.TypedArray[int32](nil))
+	case types.KindI64:
+		return jit.Itab(types.TypedArray[int64](nil))
+	case types.KindF32:
+		return jit.Itab(types.TypedArray[float32](nil))
+	case types.KindF64:
+		return jit.Itab(types.TypedArray[float64](nil))
+	case types.KindRef:
+		return jit.Itab((*types.Array)(nil))
+	}
+	return 0
+}
