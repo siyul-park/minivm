@@ -530,8 +530,7 @@ func (m *Map) resolve(key Boxed) (word, base uint64, match byte) {
 	}
 	budget := compareLimit
 	v, base, match := m.heap.hash(key, &budget)
-	if budget < 0 && match != matchContent {
-		// A String alone, of any length, is within the limit.
+	if budget == truncated {
 		panic(ErrCompareLimit)
 	}
 	// An i64 map stores a key that fits inline as its raw integer.

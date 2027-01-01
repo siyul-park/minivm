@@ -511,10 +511,10 @@ func (i *Interpreter) Global(idx int) (types.Boxed, error) {
 
 // SetGlobal transfers a different KindRef val to global slot idx and releases the
 // reference the slot held: the caller MUST NOT release val afterward, and
-// retains first to keep an independent reference. Reassigning the current value
-// is a no-op that leaves the caller's ownership unchanged. A finalizer, a
-// value's Close, MUST NOT write a global: SetGlobal returns ErrHostCall until
-// it returns.
+// retains first to keep an independent reference. Assigning the object the slot
+// already names, by value or by pointer, stores val's form and leaves the
+// caller's ownership unchanged. A finalizer, a value's Close, MUST NOT write a
+// global: SetGlobal returns ErrHostCall until it returns.
 func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 	if i.closing > 0 {
 		return ErrHostCall
@@ -533,10 +533,10 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 		return ErrTypeMismatch
 	}
 	old := i.globals[idx]
-	if old == val {
+	i.globals[idx] = val
+	if old.ToPointer() == val.ToPointer() {
 		return nil
 	}
-	i.globals[idx] = val
 	i.heap.Release(old)
 	return nil
 }
@@ -562,10 +562,11 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 
 // SetLocal transfers a different KindRef val to local slot idx and releases the
 // reference the slot held: the caller MUST NOT release val afterward, and
-// retains first to keep an independent reference. Reassigning the current value
-// is a no-op that leaves the caller's ownership unchanged. A host function
-// running under Run MUST NOT write its caller's locals: SetLocal returns
-// ErrHostCall until the call returns.
+// retains first to keep an independent reference. Assigning the object the slot
+// already names, by value or by pointer, stores val's form and leaves the
+// caller's ownership unchanged. A host function running under Run MUST NOT
+// write its caller's locals: SetLocal returns ErrHostCall until the call
+// returns.
 func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 	if i.hosts > 0 {
 		return ErrHostCall
@@ -579,10 +580,10 @@ func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 		return ErrSegmentationFault
 	}
 	old := i.stack[addr]
-	if old == val {
+	i.stack[addr] = val
+	if old.ToPointer() == val.ToPointer() {
 		return nil
 	}
-	i.stack[addr] = val
 	i.heap.Release(old)
 	return nil
 }

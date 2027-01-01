@@ -24394,6 +24394,23 @@ func TestInterpreter_Global(t *testing.T) {
 }
 
 func TestInterpreter_SetGlobal(t *testing.T) {
+	t.Run("the same object in the other form keeps its one reference", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil, program.WithGlobals(types.TypeAny())))
+		defer i.Close()
+		addr, err := i.Alloc(types.TypedArray[int32]{1})
+		require.NoError(t, err)
+		ref := types.BoxRef(addr)
+		require.NoError(t, i.SetGlobal(0, ref))
+
+		for _, want := range []types.Boxed{ref.ToValue(), ref} {
+			require.NoError(t, i.SetGlobal(0, want))
+			got, err := i.Global(0)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			require.Equal(t, 1, i.Heap().Count(addr))
+		}
+	})
+
 	t.Run("sets scalar", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.GLOBAL_SET, 0)}, program.WithGlobals(types.TypeI32()))
 		i := interp.MustNew(prog)
@@ -24487,6 +24504,23 @@ func TestInterpreter_Local(t *testing.T) {
 }
 
 func TestInterpreter_SetLocal(t *testing.T) {
+	t.Run("the same object in the other form keeps its one reference", func(t *testing.T) {
+		i := interp.MustNew(program.New(nil, program.WithLocals(types.TypeAny())))
+		defer i.Close()
+		addr, err := i.Alloc(types.TypedArray[int32]{1})
+		require.NoError(t, err)
+		ref := types.BoxRef(addr)
+		require.NoError(t, i.SetLocal(0, ref))
+
+		for _, want := range []types.Boxed{ref.ToValue(), ref} {
+			require.NoError(t, i.SetLocal(0, want))
+			got, err := i.Local(0)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			require.Equal(t, 1, i.Heap().Count(addr))
+		}
+	})
+
 	t.Run("sets scalar", func(t *testing.T) {
 		i := paused(t, nil, program.WithLocals(types.TypeI32()))
 		require.NoError(t, i.SetLocal(0, types.BoxI32(3)))
@@ -25204,13 +25238,13 @@ func TestInterpreter_Copy(t *testing.T) {
 		require.Equal(t, types.TypedArray[int32]{1, 2, 3}, load(t, src, from))
 	})
 
-	t.Run("copies a map whose value struct keys compare by content", func(t *testing.T) {
+	t.Run("copies a map whose value reference keys compare by content", func(t *testing.T) {
 		src, dst := pair(t)
-		inner := &types.StructType{Fields: []types.StructField{types.NewStructField(types.TypeString())}, Flags: types.FlagValue}
-		outer := &types.StructType{Fields: []types.StructField{types.NewStructField(inner), types.NewStructField(types.TypeI64())}, Flags: types.FlagValue}
+		inner := types.NewStructType(types.NewStructField(types.TypeString()))
+		outer := types.NewStructType(types.NewStructField(inner), types.NewStructField(types.TypeI64()))
 		key := func(vm *interp.Interpreter, name string, n int64) types.Boxed {
 			nested := alloc(t, vm, types.NewStruct(vm.Heap(), inner, alloc(t, vm, types.String(name))))
-			return alloc(t, vm, types.NewStruct(vm.Heap(), outer, nested, types.BoxI64(n)))
+			return alloc(t, vm, types.NewStruct(vm.Heap(), outer, nested.ToValue(), types.BoxI64(n))).ToValue()
 		}
 		from := types.NewMap(src.Heap(), types.NewMapType(outer, i32), 0)
 		for i := range 20 {
@@ -25228,6 +25262,29 @@ func TestInterpreter_Copy(t *testing.T) {
 		}
 		_, ok := m.Load(key(dst, "0", 1))
 		require.False(t, ok)
+	})
+
+	t.Run("keeps each reference's form and copies an object reached both ways once", func(t *testing.T) {
+		src, dst := pair(t)
+		typ := types.NewStructType(types.NewStructField(i32))
+		both := types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
+		for _, valueFirst := range []bool{false, true} {
+			shared := alloc(t, src, types.NewStruct(src.Heap(), typ, types.BoxI32(1)))
+			first, second := shared, shared.ToValue()
+			if valueFirst {
+				first, second = second, first
+			}
+			root := alloc(t, src, types.NewStruct(src.Heap(), both, first, second))
+
+			got, err := dst.Copy(src, root.ToValue())
+			require.NoError(t, err)
+			require.True(t, got.ByValue())
+			s := load(t, dst, got.ToPointer()).(*types.Struct)
+			a, b := types.Boxed(s.Raw(0)), types.Boxed(s.Raw(1))
+			require.Equal(t, first.ByValue(), a.ByValue())
+			require.Equal(t, second.ByValue(), b.ByValue())
+			require.Equal(t, a.Ref(), b.Ref())
+		}
 	})
 
 	t.Run("copies a struct with a reference field apart from its source", func(t *testing.T) {

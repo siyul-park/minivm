@@ -35,20 +35,19 @@ func (k *keyer) Equal(other types.Value) bool {
 
 func TestKeyer(t *testing.T) {
 	h := newHeap()
-	a := types.BoxRef(h.Add(&keyer{name: "a"}))
-	same := types.BoxRef(h.Add(&keyer{name: "a"}))
-	other := types.BoxRef(h.Add(&keyer{name: "b"}))
+	box := func(name string) types.Boxed { return types.BoxRef(h.Add(&keyer{name: name})) }
+	a, same, other := box("a"), box("a"), box("b")
 
-	require.True(t, h.Equal(a, same))
-	require.False(t, h.Equal(a, other))
-}
+	t.Run("compares by content through a value reference", func(t *testing.T) {
+		require.True(t, h.Equal(a.ToValue(), same.ToValue()))
+		require.False(t, h.Equal(a.ToValue(), other.ToValue()))
+	})
 
-func TestFlags(t *testing.T) {
-	typ := types.NewStructType()
-	require.Zero(t, typ.Flags)
-
-	typ.Flags |= types.FlagValue
-	require.Equal(t, "struct[value] {}", typ.String())
+	t.Run("compares by identity through a pointer", func(t *testing.T) {
+		require.True(t, h.Equal(a, a))
+		require.False(t, h.Equal(a, same))
+		require.False(t, h.Equal(a, a.ToValue()))
+	})
 }
 
 func TestIsNull(t *testing.T) {

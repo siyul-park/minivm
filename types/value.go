@@ -32,16 +32,14 @@ type Traceable interface {
 	Refs(dst []Ref) []Ref
 }
 
-// Keyer is a host value compared by content. Equal values MUST hash equally.
+// Keyer is a host value compared by content through a value reference. Equal
+// values MUST hash equally.
 // The methods MUST NOT call the VM and MUST be safe for concurrent use.
 type Keyer interface {
 	Value
 	Hash() uint64
 	Equal(Value) bool
 }
-
-// Flags are properties of a heap type beyond its shape.
-type Flags uint8
 
 // Kind is the operand value classification. It is defined in instr (the lowest
 // package) and aliased here so instruction metadata and the value model share
@@ -79,13 +77,6 @@ const (
 	// KindAny is the key kind of an any map; it is not a value kind.
 	KindAny = instr.KindAny
 )
-
-// FlagValue marks a type whose values compare by content, not identity. It
-// changes comparison only: values are still stored and passed by reference.
-const FlagValue Flags = 1 << iota
-
-// flagNames are the textual names of the Flags, in bit order.
-var flagNames = []string{"value"}
 
 // IsNull reports whether v is the null reference.
 func IsNull(v Value) bool {

@@ -53,32 +53,6 @@ func TestParse(t *testing.T) {
 		require.Equal(t, p0.String(), p1.String())
 	})
 
-	t.Run("round trip preserves struct flags", func(t *testing.T) {
-		typ := &types.StructType{Fields: []types.StructField{
-			types.NewStructField(types.TypeI64(), types.WithName("a")),
-			types.NewStructField(types.NewArrayType(types.TypeI32())),
-		}, Flags: types.FlagValue}
-		p0 := program.New(nil, program.WithTypes(typ, types.NewMapType(typ, types.TypeI32())), program.WithLocals(typ))
-		p1, err := program.Parse(strings.NewReader(p0.String()))
-		require.NoError(t, err)
-		require.Equal(t, p0.String(), p1.String())
-		require.Equal(t, types.FlagValue, p1.Types[0].(*types.StructType).Flags)
-		require.Equal(t, types.FlagValue, p1.Locals[0].(*types.StructType).Flags)
-		require.Same(t, p1.Types[0], p1.Locals[0])
-	})
-
-	t.Run("round trip preserves value struct constants", func(t *testing.T) {
-		typ := &types.StructType{Fields: []types.StructField{types.NewStructField(types.TypeI64(), types.WithName("a"))}, Flags: types.FlagValue}
-		lit := &types.StructLiteral{Typ: typ, Fields: []types.Value{types.I64(1)}}
-		p0 := program.New(nil, program.WithConstants(lit, &types.MapLiteral{
-			Typ: types.NewMapType(typ, types.TypeI32()), Keys: []types.Value{lit}, Values: []types.Value{types.I32(2)},
-		}))
-		p1, err := program.Parse(strings.NewReader(p0.String()))
-		require.NoError(t, err)
-		require.Equal(t, p0.String(), p1.String())
-		require.Equal(t, types.FlagValue, p1.Constants[0].(*types.StructLiteral).Typ.Flags)
-	})
-
 	t.Run("invalid tag", func(t *testing.T) {
 		_, err := program.Parse(strings.NewReader(".code\n.tags\n0000:\tyield i32\n"))
 		require.Error(t, err)

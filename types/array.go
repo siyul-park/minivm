@@ -3,6 +3,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 )
@@ -337,6 +338,27 @@ func formatSlice(typ Type, n int, elem func(int) string) string {
 	}
 	sb.WriteByte('}')
 	return sb.String()
+}
+
+// word returns element i as a scalar struct field stores it.
+func (a TypedArray[T]) word(i int) uint64 {
+	switch v := any(a[i]).(type) {
+	case bool:
+		if v {
+			return 1
+		}
+		return 0
+	case int8:
+		return uint64(uint8(v))
+	case int32:
+		return uint64(uint32(v))
+	case int64:
+		return uint64(v)
+	case float32:
+		return uint64(math.Float32bits(v))
+	default:
+		return math.Float64bits(v.(float64))
+	}
 }
 
 func (a TypedArray[T]) clone() Value {
