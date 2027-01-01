@@ -613,6 +613,29 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrTypeMismatch,
 		},
 		{
+			name: "valid/array.new of another type traps before what follows",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32Array())
+				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/map.new of another type traps before what follows",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32Array())
+				b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "counts/closure.new leaves a closure of its function's type",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32())
+				fn := types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.RETURN).MustBuild()
+				b.Emit(instr.CONST_GET, uint64(b.Const(fn))).Emit(instr.CLOSURE_NEW).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
 			name: "valid/a computed count stops the dataflow",
 			prog: assemble(func(b *program.Builder) {
 				b.Locals(types.TypeI32()).Globals(types.TypeI32())
