@@ -677,8 +677,8 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 // call resolves a CALL or RETURN_CALL: it pops the callee reference and, when
 // the callee signature is statically known, the arguments, pushing the
 // declared results. The results of a tail callee are the running function's, so
-// they must fit its own, in number and type; top-level code declares none and
-// takes any. A dynamic target whose arity is unknown ends the dataflow of the path.
+// they must fit its own, in number and type, and a scalar must have its kind: the
+// frame that would convert it is gone. Top-level code declares none and takes any. A dynamic target whose arity is unknown ends the dataflow of the path.
 func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, error) {
 	if st.len() == 0 {
 		return false, c.fail(ip, op, ErrStackUnderflow)
@@ -695,7 +695,9 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	if !tail || c.slot == 0 {
 		return false, nil
 	}
-	if len(fn.Returns) != len(c.results) {
+	if !slices.EqualFunc(fn.Returns, c.results, func(t, declared types.Type) bool {
+		return declared.Kind() == types.KindRef || t.Kind() == types.KindRef || t.Kind() == declared.Kind()
+	}) {
 		return false, c.fail(ip, op, ErrTypeMismatch)
 	}
 	return false, c.expect(st, ip, op, c.results...)

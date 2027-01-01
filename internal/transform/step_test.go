@@ -89,7 +89,6 @@ func TestModule_Step(t *testing.T) {
 		{"a comparison yields an i1", instr.MustNew(instr.I32_LT_S), stack{n, n}, 2, []types.Type{types.TypeI1()}},
 		{"an overflow check yields the value and the flag", instr.MustNew(instr.I32_ADD_OVF_S), stack{n, n}, 2, []types.Type{i32, types.TypeI1()}},
 		{"a bitwise operation keeps the kind tag its exact operands share", instr.MustNew(instr.I32_AND), stack{of(types.KindI1), of(types.KindI1)}, 2, []types.Type{types.TypeI1()}},
-		{"a bitwise operation of an inexact operand yields an i32", instr.MustNew(instr.I32_AND), stack{of(types.KindI1), {Kind: types.KindI1, Inexact: true}}, 2, []types.Type{i32}},
 		{"select keeps the type its arms share", instr.MustNew(instr.SELECT), stack{ref(str), ref(str), n}, 3, []types.Type{str}},
 		{"select of arms of two kinds yields a result known only at run time", instr.MustNew(instr.SELECT), stack{of(types.KindF64), of(types.KindI64), n}, 3, []types.Type{nil}},
 		{"an array read yields the element of its declared type", instr.MustNew(instr.ARRAY_GET), stack{ref(floats), n}, 2, []types.Type{types.TypeF64()}},

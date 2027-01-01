@@ -494,6 +494,39 @@ blk2: () <-- (blk0)
 `, ssa.Format(out))
 	})
 
+	t.Run("gives the value a continuation starts with the kind of its param", func(t *testing.T) {
+		body := &types.Function{
+			Typ:  &types.FunctionType{Params: []types.Type{types.TypeI8()}, Returns: []types.Type{types.TypeI8()}},
+			Code: assemble(t, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN) }),
+		}
+		fn := &types.Function{
+			Typ: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI8()}},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CONT_NEW).Resume([]uint64{}).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Function: body}}, Continuations: true}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+		require.Equal(t, `func 1:0
+blk0: ()
+	v1:i32 = load local[0]
+	v2:ref = const 2
+	v4:state = state {addr=1 base=0 ip=5 returns=1 stack=[v1, v2]}
+	v3:ref = exec cont.new v2 state v4
+	v7:state = state {addr=1 base=0 ip=6 returns=1 stack=[v1, v3 owned]}
+	v6:i8 = int.narrow v1 state v7
+	v5:i8 = call v6, v3 resume 2 state v7
+	jump blk2()
+blk1: (v8:i8) <-- (blk2)
+	v9:state = state {addr=1 base=0 ip=9 returns=1 stack=[v8]}
+	return v8 state v9
+blk2: () <-- (blk0)
+	jump blk1(v5)
+`, ssa.Format(out))
+	})
+
 	t.Run("switches to the body of a continuation it made at the clause of a tag the body suspends", func(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}}
 		body := &types.Function{

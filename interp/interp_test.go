@@ -17084,9 +17084,41 @@ func TestNew(t *testing.T) {
 }
 
 func TestInterpreter_Run(t *testing.T) {
+	t.Run("hands native code a narrow integer of the kind it reads from a callee that returns another", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		i32, i8, dynamic := types.TypeI32(), types.TypeI8(), types.TypeAny()
+		in := instr.MustNew
+		prog := program.New([]instr.Instruction{in(instr.I32_CONST, 300), in(instr.CONST_GET, 0), in(instr.CALL)}, program.WithConstants(
+			types.NewFunction(&types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{dynamic}}, nil, []instr.Instruction{
+				in(instr.LOCAL_GET, 0), in(instr.CONST_GET, 1), in(instr.CALL), in(instr.RETURN)}),
+			// Nothing knows the type of the callee in a global of type any.
+			types.NewFunction(&types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i8}}, nil, []instr.Instruction{
+				in(instr.LOCAL_GET, 0), in(instr.CONST_GET, 2), in(instr.GLOBAL_SET, 0), in(instr.GLOBAL_GET, 0), in(instr.RETURN_CALL)}),
+			types.NewFunction(&types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{i32}}, nil, []instr.Instruction{
+				in(instr.LOCAL_GET, 0), in(instr.RETURN)}),
+		), program.WithGlobals(dynamic))
+		require.NoError(t, program.Verify(prog))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		var got types.Boxed
+		for range 20 {
+			vm.Reset()
+			require.NoError(t, vm.Run(context.Background()))
+			var err error
+			got, err = vm.PopBoxed()
+			require.NoError(t, err)
+		}
+		vm.Flush()
+		require.Positive(t, nativeEntries(profiler))
+		require.Equal(t, types.BoxI8(44), got)
+	})
+
 	t.Run("gives a narrow integer the kind of the place it is stored in", func(t *testing.T) {
+		const summed = "what a global.tee leaves, added to 0"
 		bytes := types.TypedArray[int8]{5}
-		// Each source leaves one narrow integer, computed from param 0, which is 0.
+		// Each source leaves one narrow integer, but for the constant computed
+		// from param 0, which is 0.
 		sources := []struct {
 			name string
 			emit func(b *instr.Builder)
@@ -17101,6 +17133,8 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 300).Emit(instr.I32_ADD)
 			}, types.BoxI32(300), map[types.Type]types.Boxed{
 				types.TypeI1(): types.BoxI1(true), types.TypeI8(): types.BoxI8(44), types.TypeI32(): types.BoxI32(300)}},
+			{"a constant", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 300) }, types.BoxI32(300), map[types.Type]types.Boxed{
+				types.TypeI1(): types.BoxI1(true), types.TypeI8(): types.BoxI8(44), types.TypeI32(): types.BoxI32(300)}},
 			{"a mixed select", func(b *instr.Builder) {
 				b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_EQZ).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT)
 			}, types.BoxI1(true), map[types.Type]types.Boxed{
@@ -17109,8 +17143,14 @@ func TestInterpreter_Run(t *testing.T) {
 		call := func(callee uint64) func(b *instr.Builder) {
 			return func(b *instr.Builder) { b.Emit(instr.CONST_GET, callee).Emit(instr.CALL).Emit(instr.RETURN) }
 		}
+		resumed := func(body uint64) func(b *instr.Builder) {
+			return func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, body).Emit(instr.CONT_NEW).Resume([]uint64{}).Emit(instr.RETURN)
+			}
+		}
 		// Each place takes the value on top and returns what it holds as any,
-		// but for kept, which returns the value left on the stack.
+		// but for kept, which returns the value left on the stack, and summed,
+		// which returns an i32 computed from what the place holds.
 		places := []struct {
 			name string
 			kept bool
@@ -17147,6 +17187,14 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Emit(instr.CONST_GET, 8).Emit(instr.CONT_NEW).Resume([]uint64{1}, clause).Br(end)
 				b.Bind(clause).Resume([]uint64{}).Bind(end).Emit(instr.RETURN)
 			}},
+			{"a param of a continuation", false, resumed(1)},
+			{"a result of a host continuation", false, resumed(3)},
+			{"two locals and-ed", false, func(b *instr.Builder) {
+				b.Emit(instr.LOCAL_TEE, 1).Emit(instr.LOCAL_SET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_AND).Emit(instr.RETURN)
+			}},
+			{summed, false, func(b *instr.Builder) {
+				b.Emit(instr.GLOBAL_TEE, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
+			}},
 			{"an any", true, func(b *instr.Builder) { b.Emit(instr.RETURN) }},
 		}
 		tiers := []struct {
@@ -17182,8 +17230,11 @@ func TestInterpreter_Run(t *testing.T) {
 							} else {
 								place.emit(body)
 							}
-							if place.kept {
+							switch {
+							case place.kept:
 								want = source.own
+							case place.name == summed:
+								want = types.BoxI32(stored.I32())
 							}
 							code, err := body.Assemble()
 							require.NoError(t, err)
@@ -17197,7 +17248,7 @@ func TestInterpreter_Run(t *testing.T) {
 							set.Captures = []types.Type{typ}
 							prog := program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 								program.WithConstants(
-									types.NewFunction(&types.FunctionType{Params: []types.Type{i32}, Returns: returns}, []types.Type{typ}, code),
+									types.NewFunction(&types.FunctionType{Params: []types.Type{i32}, Returns: returns}, []types.Type{typ, typ}, code),
 									types.NewFunction(takes, nil, []instr.Instruction{get, instr.MustNew(instr.RETURN)}),
 									interp.NewHostFunction(takes, echo),
 									interp.NewHostFunction(&types.FunctionType{Params: []types.Type{dynamic}, Returns: []types.Type{typ}}, echo),

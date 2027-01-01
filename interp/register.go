@@ -1685,7 +1685,7 @@ func (o operand) converts(t types.Type) bool {
 // narrow makes operand j the narrow integer a place declared t holds for it.
 func (c *registerCompiler) narrow(j int, t types.Type) {
 	if o := &c.stack[j]; o.loc == inConst {
-		*o = operand{loc: inConst, kind: t.Kind(), typ: t, imm: o.imm}
+		*o = operand{loc: inConst, kind: t.Kind(), typ: t, imm: constant(t.Kind(), o.imm).Word()}
 		return
 	}
 	c.emit(node{run: regFit, kind: t.Kind(), a: c.read(j), dst: c.reg(j)})

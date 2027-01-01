@@ -121,7 +121,6 @@ func (f *fact) merge(src fact) bool {
 	if f.body != src.body {
 		f.body = 0
 	}
-	f.Inexact = f.Inexact || src.Inexact
 	return *f != was
 }
 

@@ -513,7 +513,6 @@ func (w *walker) load(space ssa.Space, index int) bool {
 	if space == ssa.SpaceLocal {
 		out.closure = w.closures[index]
 	}
-	out.Inexact = out.Kind.Repr() == types.KindI32
 	value := w.builder.Value(t)
 	w.builder.Add(w.block, ssa.Operation{Op: ssa.OpLoad, Slot: slot, Results: []ssa.Value{value}})
 	if out.Kind == types.KindI64 {
