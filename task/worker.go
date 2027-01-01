@@ -82,7 +82,7 @@ func (s *sched) land(c completion) {
 
 // dispatch starts the queued tasks, in submit order, on idle workers.
 func (s *sched) dispatch() {
-	for len(s.queue) > 0 && s.fault == nil && len(s.failed) == 0 {
+	for len(s.queue) > 0 && s.fault == nil && !s.broken() {
 		w := s.worker()
 		if w == nil {
 			return

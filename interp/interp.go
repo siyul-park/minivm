@@ -685,6 +685,13 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 	return addr, nil
 }
 
+// Pending returns the release failures that wait for a call to report them, each
+// a ReleaseError, or nil. They keep waiting: a Scheduler asks between two calls
+// of a Run, which they end.
+func (i *Interpreter) Pending() error {
+	return errors.Join(i.failed...)
+}
+
 // Retain retains addr for the caller, who owns the added reference and MUST
 // release it or hand it to the VM.
 func (i *Interpreter) Retain(addr int) (types.Value, error) {

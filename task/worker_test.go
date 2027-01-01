@@ -402,6 +402,144 @@ func TestSubmit(t *testing.T) {
 		require.ErrorIs(t, err, errClose)
 	})
 
+	t.Run("keeps what else went wrong beside a release failure", func(t *testing.T) {
+		boom := errors.New("boom")
+		t.Run("the end of the context a last Close cancels", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			holding := make(chan struct{})
+			closes := func(before func()) *interp.HostFunction {
+				return interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+					func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+						addr, err := i.Alloc(&closer{types.Null, before})
+						results[0] = types.BoxRef(addr)
+						return 1, nil, err
+					})
+			}
+			host := func(do func(ctx context.Context)) *interp.HostFunction {
+				return interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+					do(i.Context())
+					return 0, nil, nil
+				})
+			}
+			child := func(closes, then uint64) *types.Function {
+				return fn(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, closes).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, then).Emit(instr.CALL)
+					b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				})
+			}
+			root := fn(t, func(b *instr.Builder) {
+				submit(b, cChild)
+				b.Emit(instr.DROP)
+				submit(b, cChild+1)
+				b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+			})
+
+			_, _, err := work(t, ctx, 2, nil, root, child(cChild+2, cChild+3), child(cChild+4, cChild+5),
+				closes(cancel), host(func(ctx context.Context) {
+					close(holding)
+					<-ctx.Done()
+				}), closes(nil), host(func(context.Context) { <-holding }))
+
+			require.EqualError(t, err, "context canceled\nclose of *task_test.closer: close\nclose of *task_test.closer: close")
+		})
+
+		t.Run("the error of a scope the Run ended", func(t *testing.T) {
+			holding := make(chan struct{})
+			host := func(do func(ctx context.Context) error) *interp.HostFunction {
+				return interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+					return 0, nil, do(i.Context())
+				})
+			}
+			root := fn(t, func(b *instr.Builder) {
+				submit(b, cChild)
+				b.Emit(instr.DROP)
+				submit(b, cChild+1)
+				b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+			})
+			// fails has a scope whose first error cancels its root, which then
+			// runs on until the other worker has ended the Run.
+			fails := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0)
+				spawn(b, cChild+3)
+				b.Emit(instr.DROP)
+				catchCode(b, func() { sleep(b, hour) })
+				b.Emit(instr.CONST_GET, cChild+4).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			ends := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+6).Emit(instr.CALL)
+				b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			raises := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+5).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+
+			_, _, err := work(t, context.Background(), 2, nil, root, fails, ends, closing, raises,
+				host(func(ctx context.Context) error {
+					close(holding)
+					<-ctx.Done()
+					return nil
+				}),
+				host(func(context.Context) error { return boom }),
+				host(func(context.Context) error {
+					<-holding
+					return nil
+				}))
+
+			require.ErrorIs(t, err, boom)
+			require.NotErrorIs(t, err, context.Canceled)
+			var failure *interp.ReleaseError
+			require.ErrorAs(t, err, &failure)
+		})
+
+		t.Run("the first error of the scope", func(t *testing.T) {
+			child := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+				sleep(b, hour)
+				b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			}, types.TypeAny())
+			root := fn(t, func(b *instr.Builder) {
+				spawn(b, cChild)
+				b.Emit(instr.DROP)
+				sleep(b, 0)
+				b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			fails := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, boom
+			})
+
+			_, _, err := play(t, context.Background(), nil, root, child, closing, fails)
+
+			require.ErrorIs(t, err, boom)
+			require.ErrorIs(t, err, errClose)
+		})
+	})
+
+	t.Run("ends the Run with a release between two steps of its tasks", func(t *testing.T) {
+		submits := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		// drops lets go of the future of a task that returns a closer, and parks.
+		drops := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild+1)
+			b.Emit(instr.DROP)
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		returns := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.RETURN)
+		})
+		for _, root := range []*types.Function{drops, submits} {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			_, _, err := work(t, ctx, 1, nil, root, drops, returns, closing)
+
+			require.EqualError(t, err, "close of *task_test.closer: close")
+		}
+	})
+
 	t.Run("returns the error of the context itself when a host function returned it", func(t *testing.T) {
 		awaits := fn(t, func(b *instr.Builder) {
 			submit(b, cChild)

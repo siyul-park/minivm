@@ -94,8 +94,9 @@ var ErrWorkers = errors.New("task: pool smaller than workers")
 // first error, else the values the root task returns, or its exception. The
 // top-level code is the root task, so it can spawn and await. Canceling the
 // context of Run aborts the guest without running its finally bodies and
-// returns ctx.Err(). An interp.ReleaseError, a worker's included, ends the Run
-// as well and is returned beside any other error.
+// returns ctx.Err(), joined to the root scope's first error if it had one. An
+// interp.ReleaseError, a worker's included, ends the Run as well, and is joined
+// to both.
 func New(opts ...Option) interp.Scheduler {
 	x := &scheduler{}
 	for _, opt := range opts {
@@ -132,7 +133,8 @@ func (x *scheduler) Run(ctx context.Context, vm *interp.Interpreter, root types.
 // the Run faults, then stops and joins everything the Run started, and returns
 // the result. s.base is the context the Run is under; run ends it.
 func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
-	base, halt := context.WithCancel(s.base)
+	ctx := s.base
+	base, halt := context.WithCancel(ctx)
 	s.base = base
 	defer s.reap(halt)
 	t := &task{cont: root, scope: s.root}
@@ -141,6 +143,10 @@ func (s *sched) run(root types.Boxed) ([]types.Boxed, error) {
 	s.ready = append(s.ready, wake{task: t})
 	s.loop()
 	s.reap(halt)
+	if s.fault == nil && len(s.failed) > 0 {
+		// A release that reap ran may have ended the context.
+		s.fault = ctx.Err()
+	}
 	return s.result()
 }
 
@@ -174,7 +180,7 @@ func (s *sched) loop() {
 			s.fault = err
 			break
 		}
-		if len(s.failed) > 0 {
+		if s.broken() {
 			break
 		}
 		switch {
@@ -360,19 +366,34 @@ func (s *sched) fail(t *task, err error) {
 	s.exit(t)
 }
 
-// take reports whether err holds release failures of vm, and keeps them, with
-// the rest of err unless that only tells that the task was cancelled or the Run
-// ended.
+// broken reports whether a release failed, in the scheduler's own between two
+// steps too.
+func (s *sched) broken() bool {
+	return len(s.failed) > 0 || s.take(s.vm, s.vm.Pending())
+}
+
+// take reports whether err holds release failures of vm, and keeps each once,
+// with the rest of err unless that only tells that the task was cancelled or
+// the Run ended.
 func (s *sched) take(vm *interp.Interpreter, err error) bool {
+	if err == nil {
+		return false
+	}
 	failed, rest := split(vm, err)
 	if len(failed) == 0 {
 		return false
 	}
-	if s.ctx.Err() == nil {
-		rest = slices.DeleteFunc(rest, func(err error) bool { return interp.ErrorCode(err) == Cancelled })
-		failed = append(rest, failed...)
+	done := s.ctx.Err()
+	for _, each := range rest {
+		if interp.ErrorCode(each) != Cancelled && (done == nil || !errors.Is(each, done)) {
+			s.failed = append(s.failed, each)
+		}
 	}
-	s.failed = append(s.failed, failed...)
+	for _, each := range failed {
+		if !slices.Contains(s.failed, each) {
+			s.failed = append(s.failed, each)
+		}
+	}
 	return true
 }
 
@@ -490,17 +511,22 @@ func (s *sched) i64(value types.Boxed) int64 {
 	return int64(wide)
 }
 
-// result is the values the root task returned, which the caller owns, or the
-// error that ended the loop: release failures beside a fault, a fault, the root
-// scope's first error, or the root's exception.
+// result is the values the root task returned, which the caller owns, or what
+// ended the loop: a fault, the root scope's first error, and the release
+// failures, joined, or the root's exception.
 func (s *sched) result() ([]types.Boxed, error) {
+	errs := s.failed
+	if err := s.root.err; err != nil && !errors.Is(s.fault, err) {
+		errs = append([]error{err}, errs...)
+	}
+	if s.fault != nil {
+		errs = append([]error{s.fault}, errs...)
+	}
 	switch {
-	case len(s.failed) > 0:
-		return nil, errors.Join(s.fault, errors.Join(s.failed...))
-	case s.fault != nil:
-		return nil, s.fault
-	case s.root.err != nil:
-		return nil, s.root.err
+	case len(errs) == 1:
+		return nil, errs[0]
+	case len(errs) > 1:
+		return nil, errors.Join(errs...)
 	case s.root.returned:
 		return s.root.result, nil
 	}

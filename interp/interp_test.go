@@ -13651,7 +13651,8 @@ func TestWithThreshold(t *testing.T) {
 	t.Run("bridges a struct key native code cannot compare and ends as stack code does", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
 		for _, p := range structKeys(true) {
-			require.NotZero(t, compareNative(t, p.prog)["bridge"])
+			// Code that lands during a run may enter it past the last bridge.
+			compareRuns(t, p.prog, func(r run) bool { return r.exits["bridge"] > 0 })
 		}
 	})
 
@@ -26199,6 +26200,21 @@ func TestInterpreter_Alloc(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, after)
 	})
+}
+
+func TestInterpreter_Pending(t *testing.T) {
+	vm := interp.MustNew(program.New(nil))
+	defer vm.Close()
+	require.NoError(t, vm.Pending())
+	addr, err := vm.Alloc(&panicCloser{})
+	require.NoError(t, err)
+	vm.Heap().Release(types.BoxRef(addr))
+
+	for range 2 {
+		require.EqualError(t, vm.Pending(), "close of *interp_test.panicCloser: close")
+	}
+	require.EqualError(t, vm.Reset(), "close of *interp_test.panicCloser: close")
+	require.NoError(t, vm.Pending())
 }
 
 func TestInterpreter_Retain(t *testing.T) {
