@@ -187,8 +187,8 @@ var (
 		ssa.OpFloatSub:       binary(target.FSUB),
 		ssa.OpFloatMul:       binary(target.FMUL),
 		ssa.OpFloatDiv:       (*Machine).floatDiv,
-		ssa.OpFloatMin:       binary(target.FMIN),
-		ssa.OpFloatMax:       binary(target.FMAX),
+		ssa.OpFloatMin:       (*Machine).floatMin,
+		ssa.OpFloatMax:       (*Machine).floatMax,
 		ssa.OpFloatCopysign:  (*Machine).floatCopysign,
 		ssa.OpFloatNeg:       (*Machine).floatNeg,
 		ssa.OpFloatAbs:       unary(target.FABS),
@@ -726,6 +726,14 @@ func scratch(width asm.RegWidth) asm.PReg {
 		return target.W16
 	}
 	return target.X16
+}
+
+func (m *Machine) floatMin(op ssa.Operation) {
+	m.extreme(op, target.FMIN, math.Inf(-1))
+}
+
+func (m *Machine) floatMax(op ssa.Operation) {
+	m.extreme(op, target.FMAX, math.Inf(1))
 }
 
 // floatCopysign combines x's magnitude with y's sign through the integer
@@ -3042,6 +3050,26 @@ func (m *Machine) view(addr asm.VReg) (ptr, size asm.VReg) {
 		target.LDR(ptr, data, 0),
 	)
 	return ptr, size
+}
+
+// extreme sets the result of op by row, which yields NaN when either operand is
+// one, as stack code does by the Go builtin for a single. For a double it is
+// package math's: the infinity limit wins over a NaN.
+func (m *Machine) extreme(op ssa.Operation, row func(dst, x, y asm.Reg) asm.Instruction, limit float64) {
+	x, y, dst := m.Reg(op.Args[0]), m.Reg(op.Args[1]), m.Reg(op.Results[0])
+	m.Emit(row(dst, x, y))
+	if dst.Width() != asm.Width64 {
+		return
+	}
+	done := m.Label()
+	m.Emit(target.FCMP(dst, dst))
+	m.bc(target.CondVC, done)
+	m.ldi(target.X16, math.Float64bits(limit))
+	for _, v := range []asm.VReg{x, y} {
+		m.fmov(target.X17, v)
+		m.Emit(target.CMP(target.X17, target.X16), target.FCSEL(dst, v, dst, target.CondEQ))
+	}
+	m.Bind(done)
 }
 
 // strcmp compares the strings of data pointers ptr and sizes size, which it

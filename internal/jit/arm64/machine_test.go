@@ -2131,13 +2131,30 @@ func TestMachine_Lower(t *testing.T) {
 		{ssa.OpFloatAdd, 0, f32, target.FADD}, {ssa.OpFloatSub, 0, f32, target.FSUB}, {ssa.OpFloatMul, 0, f32, target.FMUL},
 		{ssa.OpFloatMin, 0, f32, target.FMIN}, {ssa.OpFloatMax, 0, f32, target.FMAX},
 		{ssa.OpFloatAdd, 0, f64, target.FADD}, {ssa.OpFloatSub, 0, f64, target.FSUB}, {ssa.OpFloatMul, 0, f64, target.FMUL},
-		{ssa.OpFloatMin, 0, f64, target.FMIN}, {ssa.OpFloatMax, 0, f64, target.FMAX},
 	} {
 		tests = append(tests, test{
 			name: c.op.String() + " " + c.cond.String(),
 			regs: regs{1: c.typ, 2: c.typ, 3: c.typ},
 			op:   exec(c.op, c.cond, 1, 2),
 			rows: []asm.Instruction{c.emit(reg(c.typ, 3), reg(c.typ, 1), reg(c.typ, 2))}, lower: true,
+		})
+	}
+	for _, c := range []struct {
+		op    ssa.Op
+		emit  emit3
+		limit uint64
+	}{{ssa.OpFloatMin, target.FMIN, 0xFFF0 << 48}, {ssa.OpFloatMax, target.FMAX, 0x7FF0 << 48}} {
+		x, y, dst := reg(f64, 1), reg(f64, 2), reg(f64, 3)
+		tests = append(tests, test{
+			name: c.op.String() + " of doubles, whose infinity wins over a NaN",
+			regs: regs{1: f64, 2: f64, 3: f64},
+			op:   exec(c.op, 0, 1, 2),
+			rows: rows(
+				c.emit(dst, x, y), target.FCMP(dst, dst), target.BCondLabel(target.CondVC, 2),
+				target.LDI(target.X16, c.limit),
+				target.FMOV(target.X17, x), target.CMP(target.X17, target.X16), target.FCSEL(dst, x, dst, target.CondEQ),
+				target.FMOV(target.X17, y), target.CMP(target.X17, target.X16), target.FCSEL(dst, y, dst, target.CondEQ),
+			), lower: true,
 		})
 	}
 	for _, c := range []struct {

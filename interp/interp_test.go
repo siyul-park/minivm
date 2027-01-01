@@ -4238,7 +4238,7 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
 		exits:   []string{"bridge", "resume"},
 	},
-}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), suspendedParamRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations(), formRows(), trappedForms(), transportRows(), cyclicRows(), aliasRows())
+}, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), suspendedParamRows(), castSequenceRows(), nanRows(), infinityRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations(), formRows(), trappedForms(), transportRows(), cyclicRows(), aliasRows())
 
 func (k *keyed) Kind() types.Kind { return types.KindRef }
 
@@ -8364,6 +8364,26 @@ func nanRows() []runTest {
 		{"f32 neg", single | 1<<31, []instr.Instruction{instr.MustNew(instr.F64_TO_F32), instr.MustNew(instr.F32_NEG), f32, instr.MustNew(instr.I32_TO_I64_U), instr.MustNew(instr.F64_REINTERPRET_I64)}},
 	} {
 		rows = append(rows, runTest{name: "keeps the NaN bits of " + tt.name, program: nanBits(tt.ops), values: []types.Value{tt.bits}, exits: boxed(tt.bits)})
+	}
+	return rows
+}
+
+// infinityRows state that f64.min is -Inf and f64.max is +Inf when either operand
+// is, whatever the other: a NaN does not decide them, as math.Min and math.Max
+// say.
+func infinityRows() []runTest {
+	f64 := func(v float64) instr.Instruction { return instr.MustNew(instr.F64_CONST, math.Float64bits(v)) }
+	var rows []runTest
+	for _, tt := range []struct {
+		op   instr.Opcode
+		sign int
+	}{{instr.F64_MIN, -1}, {instr.F64_MAX, 1}} {
+		infinity, mnemonic := math.Inf(tt.sign), instr.TypeOf(tt.op).Mnemonic
+		bits := types.I64(math.Float64bits(infinity))
+		rows = append(rows,
+			runTest{name: mnemonic + " of a NaN and an infinity", program: nanBits([]instr.Instruction{f64(infinity), instr.MustNew(tt.op)}), values: []types.Value{bits}, exits: boxed(bits)},
+			runTest{name: mnemonic + " of an infinity and a NaN", program: nanBits([]instr.Instruction{f64(infinity), instr.MustNew(instr.SWAP), instr.MustNew(tt.op)}), values: []types.Value{bits}, exits: boxed(bits)},
+		)
 	}
 	return rows
 }
