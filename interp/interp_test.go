@@ -23175,6 +23175,70 @@ func TestInterpreter_Invoke(t *testing.T) {
 		}
 	})
 
+	t.Run("reports the bad Refs of a live value once however often a collection reads it", func(t *testing.T) {
+		typ := types.NewArrayType(types.TypeAny())
+		vm := interp.MustNew(program.New(nil, program.WithTypes(typ), program.WithGlobals(types.TypeI32())), interp.WithHeapLimit(16))
+		defer vm.Close()
+		_, err := vm.Alloc(&panicRefs{})
+		require.NoError(t, err)
+		for range 100 {
+			cycle := types.NewArray(vm.Heap(), typ, 0)
+			addr, err := vm.Alloc(cycle)
+			require.NoError(t, err)
+			cycle.Append(types.BoxRef(addr))
+			vm.Heap().Release(types.BoxRef(addr))
+		}
+
+		require.EqualError(t, vm.SetGlobal(0, types.BoxI32(0)), "refs of *interp_test.panicRefs: refs")
+	})
+
+	t.Run("returns a pending panic of a Close from each call that runs or refuses", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
+		room := make([]types.Boxed, 1)
+		for name, call := range map[string]func(vm *interp.Interpreter, fn types.Boxed) error{
+			"Pop of a scalar": func(vm *interp.Interpreter, _ types.Boxed) error {
+				require.NoError(t, vm.Push(types.I32(1)))
+				_, err := vm.Pop()
+				return err
+			},
+			"Invoke": func(vm *interp.Interpreter, fn types.Boxed) error {
+				_, _, err := vm.Invoke(context.Background(), fn, nil, room)
+				return err
+			},
+			"Invoke of no function": func(vm *interp.Interpreter, _ types.Boxed) error {
+				_, _, err := vm.Invoke(context.Background(), types.BoxI32(1), nil, room)
+				return err
+			},
+			"Invoke without room": func(vm *interp.Interpreter, fn types.Boxed) error {
+				_, _, err := vm.Invoke(context.Background(), fn, nil, nil)
+				return err
+			},
+			"Resume": func(vm *interp.Interpreter, fn types.Boxed) error {
+				cont, err := vm.Alloc(interp.NewContinuation(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) { return 0, nil, nil }))
+				require.NoError(t, err)
+				_, _, err = vm.Resume(context.Background(), types.BoxRef(cont), nil, room)
+				return err
+			},
+			"Resume of no continuation": func(vm *interp.Interpreter, _ types.Boxed) error {
+				_, _, err := vm.Resume(context.Background(), types.BoxI32(1), nil, room)
+				return err
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				vm := interp.MustNew(program.New(nil, program.WithConstants(fn), program.WithGlobals(types.TypeI32())))
+				defer vm.Close()
+				target, err := vm.Const(0)
+				require.NoError(t, err)
+				addr, err := vm.Alloc(&panicCloser{})
+				require.NoError(t, err)
+				vm.Heap().Release(types.BoxRef(addr))
+
+				require.ErrorContains(t, call(vm, target), "close of *interp_test.panicCloser: close")
+				require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
+			})
+		}
+	})
+
 	t.Run("reports each panic of a Close once, with a cancellation it made", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		b := instr.NewBuilder()

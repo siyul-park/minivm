@@ -173,30 +173,43 @@ func TestSubmit(t *testing.T) {
 		}
 	})
 
-	t.Run("fails with the panic of a Close at the end of a cancelled task, though the awaiter catches the cancellation", func(t *testing.T) {
-		kept := make(chan struct{})
+	t.Run("fails with the panic of a Close in a cancelled task, though the awaiter catches the cancellation", func(t *testing.T) {
 		call := func(do func()) *interp.HostFunction {
 			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
 				do()
 				return 0, nil, nil
 			})
 		}
-		root := fn(t, func(b *instr.Builder) {
+		cancels := fn(t, func(b *instr.Builder) {
 			submit(b, cChild)
 			b.Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
 			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
 			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
 			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 		})
-		keeps := fn(t, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+3).Emit(instr.CALL)
-			sleep(b, hour)
-			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		// nests runs cancels in a scope of a task nothing awaits.
+		nests := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild+5)
+			b.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 		})
+		opens := fn(t, func(b *instr.Builder) {
+			scoped(b, cChild+4, 0)
+			b.Emit(instr.RETURN)
+		})
+		for _, root := range []*types.Function{cancels, nests} {
+			// The worker's Reset releases a global, its unwinding a local.
+			for _, keep := range []instr.Opcode{instr.GLOBAL_SET, instr.LOCAL_SET} {
+				keeps := fn(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(keep, 0).Emit(instr.CONST_GET, cChild+3).Emit(instr.CALL)
+					sleep(b, hour)
+					b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				}, types.TypeAny())
+				kept := make(chan struct{})
 
-		_, _, err := work(t, context.Background(), 1, nil, root, keeps, closing, call(func() { <-kept }), call(func() { close(kept) }))
-		require.ErrorIs(t, err, errClose)
-		require.Equal(t, task.Cancelled, interp.ErrorCode(err))
+				_, _, err := work(t, context.Background(), 1, nil, root, keeps, closing, call(func() { <-kept }), call(func() { close(kept) }), cancels, opens)
+				require.ErrorIs(t, err, errClose)
+			}
+		}
 	})
 
 	t.Run("refuses a channel or future in a capture or a result", func(t *testing.T) {

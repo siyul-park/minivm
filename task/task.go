@@ -155,6 +155,26 @@ func cancel(i *interp.Interpreter, params, _ []types.Boxed) (int, *types.Tag, er
 	return 0, nil, nil
 }
 
+// errorCode is interp.ErrorCode of err, but that errors joined to a cancellation
+// are none: err then has the code of the first that is not one.
+func errorCode(err error) types.ErrorCode {
+	if code := interp.ErrorCode(err); code != Cancelled {
+		return code
+	}
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		joined, ok := e.(interface{ Unwrap() []error })
+		if !ok {
+			continue
+		}
+		for _, each := range joined.Unwrap() {
+			if code := errorCode(each); code != Cancelled {
+				return code
+			}
+		}
+	}
+	return Cancelled
+}
+
 // failure is the exception a task raises for code.
 func failure(code types.ErrorCode) *types.Error {
 	var msg string

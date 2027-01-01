@@ -78,14 +78,6 @@ func (sc *scope) remove(t *task) {
 	sc.tasks.Remove(t.elem)
 }
 
-// fail ends sc with err, unless an earlier error did, and cancels its tasks.
-func (sc *scope) fail(s *sched, err error) {
-	if sc.err == nil {
-		sc.err = err
-		sc.cancel(s)
-	}
-}
-
 // cancel cancels every task of sc, in spawn order.
 func (sc *scope) cancel(s *sched) {
 	sc.cancelled = true

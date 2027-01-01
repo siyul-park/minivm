@@ -2746,13 +2746,17 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 	}
 }
 
-// reject records that the heap rejected what v's Refs reports.
+// reject records that the heap rejected what v's Refs reports, once: collections
+// read a live value again and again.
 func (i *Interpreter) reject(v types.Value, failure any) {
 	err := cause(failure)
 	if err == nil {
 		err = ErrSegmentationFault
 	}
-	i.failed = append(i.failed, fmt.Errorf("refs of %T: %w", v, err))
+	err = fmt.Errorf("refs of %T: %w", v, err)
+	if !slices.ContainsFunc(i.failed, func(failure error) bool { return failure.Error() == err.Error() }) {
+		i.failed = append(i.failed, err)
+	}
 	i.hosted()
 }
 

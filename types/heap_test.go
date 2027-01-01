@@ -19,7 +19,15 @@ type tracer struct {
 
 func (c *closer) Close() error { return nil }
 
+func (v *owning) Refs(dst []types.Ref) []types.Ref { return append(dst, v.refs...) }
+
 func (v *tracer) Refs(dst []types.Ref) []types.Ref { return append(dst, v.refs()...) }
+
+// owning is a closer of refs.
+type owning struct {
+	closer
+	refs []types.Ref
+}
 
 // filledHeap returns a heap holding null and 15 different strings.
 func filledHeap() *types.Heap {
@@ -152,7 +160,7 @@ func TestHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("a collection asks a host value for its refs once", func(t *testing.T) {
+	t.Run("a collection traces the refs it counted though a later Refs fails", func(t *testing.T) {
 		rejected, calls := 0, 0
 		h := types.NewHeap(4, 4, types.Hooks{Reject: func(types.Value, any) { rejected++ }})
 		h.Add(types.Null)
@@ -170,6 +178,59 @@ func TestHooks(t *testing.T) {
 		h.Add(types.I32(1))
 
 		require.Equal(t, []any{true, true, 1, 0}, []any{h.Alive(parent), h.Alive(child), calls, rejected})
+	})
+
+	t.Run("a collection frees a cycle a host value let go of since the last one", func(t *testing.T) {
+		h := types.NewHeap(8, 4, types.Hooks{})
+		h.Add(types.Null)
+		h.Recount(nil)
+		typ := types.NewArrayType(types.TypeAny())
+		cycle := func() int {
+			a := types.NewArray(filledHeap(), typ, 0)
+			addr := h.Add(a)
+			a.Append(types.BoxRef(addr))
+			return addr
+		}
+		held := cycle()
+		h.Inc(held, 1)
+		refs := []types.Ref{types.Ref(held)}
+		h.Add(&tracer{refs: func() []types.Ref { return refs }})
+		cycle()
+		h.Add(types.I32(1))
+		require.True(t, h.Alive(held))
+
+		refs = nil
+		h.Dec(held)
+		last := h.Add(types.I32(2))
+
+		require.Equal(t, held, last)
+	})
+
+	t.Run("a reference a Close takes from a dying host value is released once", func(t *testing.T) {
+		var h *types.Heap
+		var shared int
+		var queue *tracer
+		held := []types.Ref{}
+		h = types.NewHeap(8, 5, types.Hooks{Finalize: func(_ int, v types.Value) {
+			if len(held) == 2 {
+				held = held[:1]
+				h.Dec(shared)
+			}
+		}})
+		h.Add(types.Null)
+		h.Recount(nil)
+		shared = h.Add(types.String("shared"))
+		owner := h.Add(&owning{})
+		queue = &tracer{refs: func() []types.Ref { return held }}
+		at := h.Add(queue)
+		h.At(owner).(*owning).refs = []types.Ref{types.Ref(at)}
+		h.Inc(shared, 1)
+		held = append(held, types.Ref(owner), types.Ref(shared))
+		h.Add(types.I32(1))
+
+		h.Add(types.I32(2))
+
+		require.Equal(t, []any{false, true, 1}, []any{h.Alive(owner), h.Alive(shared), h.Count(shared)})
 	})
 
 	t.Run("finalize sees only functions and closers leaving their slot", func(t *testing.T) {

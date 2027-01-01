@@ -27,8 +27,8 @@ type Heap struct {
 	work    []int
 	refbuf  []Ref
 	// edges are the refs scan read of each value of another package, whose
-	// place in them spans holds by address: the phases of a collection MUST
-	// see the same ones, and a second Refs could answer otherwise.
+	// place in them spans holds by address: trace MUST follow the ones scan
+	// counted, and a second Refs could answer otherwise.
 	edges   []Ref
 	spans   map[int]span
 	arrays  freelist[*Array]
@@ -584,7 +584,9 @@ func (h *Heap) trace() {
 	}
 }
 
-// sweep reclaims every allocated unmarked slot and returns how many. Edges
+// sweep reclaims every allocated unmarked slot and returns how many. It reads the
+// refs anew, since a Close it ran may have taken one from a value not reached yet.
+// Edges
 // from dead objects to survivors are removed from exact rc; dead-to-dead edges
 // need no adjustment because both slots are discarded by this pass.
 func (h *Heap) sweep() int {
@@ -594,7 +596,7 @@ func (h *Heap) sweep() int {
 			continue
 		}
 		v := h.objects[addr]
-		for _, ref := range h.scanned(addr) {
+		for _, ref := range h.refs(v) {
 			child := int(ref)
 			if child > 0 && child < len(h.rc) && h.rc[child] > 0 && h.trial[child] < 0 {
 				h.rc[child]--

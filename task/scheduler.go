@@ -329,8 +329,11 @@ func (s *sched) fail(t *task, err error) {
 		s.fault = s.ctx.Err()
 		return
 	}
-	if interp.ErrorCode(err) != Cancelled {
-		t.scope.fail(s, err)
+	if errorCode(err) != Cancelled {
+		if sc := t.scope; sc.err == nil {
+			sc.err = err
+			sc.cancel(s)
+		}
 	}
 	if f := t.fut; f != nil {
 		f.done, f.err = true, err
@@ -439,7 +442,7 @@ func (s *sched) refuse(t *task, args []types.Boxed, err error) (wake, bool) {
 // raise returns the wake that throws err at t's suspension, or false after
 // faulting when the exception cannot be allocated.
 func (s *sched) raise(t *task, err error) (wake, bool) {
-	addr, allocErr := s.vm.Alloc(types.WrapError(interp.ErrorCode(err), err))
+	addr, allocErr := s.vm.Alloc(types.WrapError(errorCode(err), err))
 	if allocErr != nil {
 		s.fault = allocErr
 		return wake{}, false
