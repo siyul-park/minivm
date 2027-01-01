@@ -17114,6 +17114,71 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, types.BoxI8(44), got)
 	})
 
+	t.Run("compiles a return that converts one result and boxes another", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI8(), types.TypeAny()}}).
+			Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.RETURN).MustBuild()
+		prog := program.New(nil, program.WithConstants(fn))
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		callee, err := vm.Const(0)
+		require.NoError(t, err)
+		results := make([]types.Boxed, 2)
+		for range 20 {
+			_, _, err := vm.Invoke(context.Background(), callee, []types.Boxed{types.BoxI32(300)}, results)
+			require.NoError(t, err)
+			require.Equal(t, types.BoxI8(44), results[0])
+			wide, err := vm.Load(results[1].Ref())
+			require.NoError(t, err)
+			require.Equal(t, types.I64(1<<60), wide)
+			require.NoError(t, vm.Release(results[1].Ref()))
+		}
+		vm.Flush()
+		require.Positive(t, nativeEntries(profiler))
+	})
+
+	t.Run("gives the result of a host function its declared kind though the function ends the run", func(t *testing.T) {
+		for tier, opts := range tierOptions {
+			t.Run(tier, func(t *testing.T) {
+				var cancel context.CancelFunc
+				host := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeI8()}}, func(_ *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+					if cancel != nil {
+						cancel()
+					}
+					results[0] = types.BoxI32(300)
+					return 1, nil, nil
+				})
+				fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}).
+					Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
+				prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.CALL)}, program.WithConstants(host, fn))
+				vm := interp.MustNew(prog, opts...)
+				defer vm.Close()
+				run := func(ctx context.Context) error {
+					err := vm.Run(ctx)
+					if err != nil {
+						return err
+					}
+					got, err := vm.PopBoxed()
+					require.NoError(t, err)
+					require.Equal(t, types.BoxI8(44), got)
+					return vm.Reset()
+				}
+				for range 4 {
+					require.NoError(t, run(context.Background()))
+				}
+				ctx, stop := context.WithCancel(context.Background())
+				cancel = stop
+				// The run may also have ended before it sees the cancellation.
+				if err := run(ctx); err != nil {
+					require.ErrorIs(t, err, context.Canceled)
+				}
+				cancel = nil
+				require.NoError(t, run(context.Background()))
+			})
+		}
+	})
+
 	t.Run("gives a narrow integer the kind of the place it is stored in", func(t *testing.T) {
 		const summed = "what a global.tee leaves, added to 0"
 		bytes := types.TypedArray[int8]{5}
@@ -25887,6 +25952,47 @@ func TestInterpreter_Local(t *testing.T) {
 }
 
 func TestInterpreter_SetLocal(t *testing.T) {
+	t.Run("gives a narrow integer the declared kind of the param or local", func(t *testing.T) {
+		got := make([]types.Boxed, 0, 4)
+		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI8()}}).Locals(types.TypeI1(), types.TypeAny()).
+			Emit(instr.NOP).Emit(instr.RETURN).MustBuild()
+		vm := interp.MustNew(program.New(nil, program.WithConstants(fn)), interp.WithTick(1), interp.WithHook(func(vm *interp.Interpreter) error {
+			if len(got) > 0 {
+				return nil
+			}
+			for idx := range 3 {
+				if err := vm.SetLocal(idx, types.BoxI32(300)); err != nil {
+					return err
+				}
+				v, err := vm.Local(idx)
+				if err != nil {
+					return err
+				}
+				got = append(got, v)
+			}
+			return nil
+		}))
+		defer vm.Close()
+		callee, err := vm.Const(0)
+		require.NoError(t, err)
+
+		_, _, err = vm.Invoke(context.Background(), callee, []types.Boxed{types.BoxI8(0)}, nil)
+
+		require.NoError(t, err)
+		require.Equal(t, []types.Boxed{types.BoxI8(44), types.BoxI1(true), types.BoxI32(300)}, got)
+	})
+
+	t.Run("leaves an operand above the locals as it is", func(t *testing.T) {
+		vm := interp.MustNew(program.New(nil, program.WithLocals(types.TypeI8())))
+		defer vm.Close()
+		require.NoError(t, vm.Push(types.I8(1)))
+		require.NoError(t, vm.SetLocal(1, types.BoxI32(300)))
+
+		got, err := vm.PopBoxed()
+		require.NoError(t, err)
+		require.Equal(t, types.BoxI32(300), got)
+	})
+
 	t.Run("the same object in the other form keeps its one reference", func(t *testing.T) {
 		i := interp.MustNew(program.New(nil, program.WithLocals(types.TypeAny())))
 		defer i.Close()

@@ -783,6 +783,8 @@ func (w *walker) leave(ip int) ssa.Terminator {
 	n := min(w.activation.returns(), len(w.stack))
 	if n > 0 {
 		w.narrow(len(w.stack)-n, w.activation.function.Typ.Returns[:n])
+		// The RETURN itself leaves with the converted results.
+		w.before, w.state = append(w.before[:0], w.stack...), ssa.NoValue
 	}
 	args := make([]ssa.Value, 0, n)
 	for i := len(w.stack) - n; i < len(w.stack); i++ {

@@ -426,10 +426,16 @@ func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
 		return nil
 	}
 	i.drop(i.stack[base:top])
-	copy(i.stack[base:base+returns], results)
+	// Results that are already the words registers hold need no more than the
+	// frame; an i64, or a result of another kind, takes the general way.
+	ready := true
+	for j, k := range n.link.gives {
+		w := narrow(k, results[j])
+		i.stack[base+j] = w
+		ready = ready && k != types.KindI64 && (k == types.KindRef || w.Kind() == k)
+	}
 	i.sp = base + returns
 	if i.fr != f {
-		narrowAll(n.link.gives, i.stack[base:])
 		return nil
 	}
 	// The frame goes on past the CALL, through its slot once the budget is
@@ -437,12 +443,8 @@ func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
 	if f.ip += int(n.width); i.left <= 0 {
 		return nil
 	}
-	// Results that are already the words registers hold need no more than the
-	// frame; an i64, or a result of another kind, takes the general way.
-	for j, k := range n.link.gives {
-		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
-			return n.rejoin(i)
-		}
+	if !ready {
+		return n.rejoin(i)
 	}
 	i.regs = newWindow(i.stack, f.bp)
 	f.phase = standing

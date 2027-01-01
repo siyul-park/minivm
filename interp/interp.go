@@ -568,6 +568,11 @@ func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 	if val.Kind() == types.KindRef && !i.heap.Alive(val.Ref()) {
 		return i.settle(ErrSegmentationFault)
 	}
+	if u := f.fn; idx >= 0 && idx < u.params {
+		val = narrow(u.takes[idx], val)
+	} else if idx >= u.params && idx < u.slots {
+		val = narrow(u.zeros[idx-u.params].Kind(), val)
+	}
 	old := i.stack[addr]
 	i.stack[addr] = val
 	if old.ToPointer() != val.ToPointer() {

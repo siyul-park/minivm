@@ -565,11 +565,17 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		st.push(slot{kind: t.Kind(), typ: t})
 		return false, nil
 	case instr.LOCAL_SET, instr.LOCAL_TEE, instr.UPVAL_SET, instr.GLOBAL_SET, instr.GLOBAL_TEE:
-		if err := c.expect(st, ip, op, c.variable(inst)); err != nil {
+		t := c.variable(inst)
+		if err := c.expect(st, ip, op, t); err != nil {
 			return false, err
 		}
 		if op != instr.LOCAL_TEE && op != instr.GLOBAL_TEE {
 			st.drop(1)
+		} else if top := st.top(); top.kind != t.Kind() && top.kind.Repr() == types.KindI32 && t.Kind().Repr() == types.KindI32 {
+			// The tee leaves the integer as the variable holds it.
+			count := types.BoxWord(t.Kind(), uint64(uint32(top.count))).I32()
+			st.pop()
+			st.push(slot{kind: t.Kind(), typ: t, count: count, known: top.known})
 		}
 		return false, nil
 	case instr.DUP, instr.SWAP, instr.SELECT:
