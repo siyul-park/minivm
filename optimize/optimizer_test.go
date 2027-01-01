@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -738,6 +739,42 @@ func TestOptimizer_Add(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, len(fn.Code), p.length)
 	})
+}
+
+func BenchmarkOptimizer_Optimize(b *testing.B) {
+	// rounds is a function of n instructions that mixes its locals as a hash
+	// does, whose rotations read a value twice, with a branch every block
+	// instructions.
+	rounds := func(n, block int) *program.Program {
+		f := types.NewFunctionBuilder(&types.FunctionType{Params: slices.Repeat([]types.Type{types.TypeI32()}, 2), Returns: []types.Type{types.TypeI32()}})
+		for at, next := 0, block; at < n; at += 16 {
+			f.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_MUL).Emit(instr.I32_CONST, uint64(at)).Emit(instr.I32_ADD)
+			f.Emit(instr.DUP).Emit(instr.I32_CONST, 7).Emit(instr.I32_SHL)
+			f.Emit(instr.SWAP).Emit(instr.I32_CONST, 25).Emit(instr.I32_SHR_U).Emit(instr.I32_OR)
+			f.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_SET, 1)
+			if at >= next {
+				next += block
+				skip := f.Label()
+				f.Emit(instr.LOCAL_GET, 0).BrIf(skip).Emit(instr.I32_CONST, uint64(at)).Emit(instr.LOCAL_SET, 1).Bind(skip)
+			}
+		}
+		f.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.RETURN)
+		return program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithConstants(f.MustBuild()))
+	}
+	for _, n := range []int{1_000, 10_000, 100_000} {
+		for name, block := range map[string]int{"blocks": 64, "block": n} {
+			b.Run(fmt.Sprintf("%s/%d", name, n), func(b *testing.B) {
+				for b.Loop() {
+					// Optimize rewrites the program in place.
+					b.StopTimer()
+					prog := rounds(n, block)
+					b.StartTimer()
+					_, err := optimize.New(optimize.O2).Optimize(prog)
+					require.NoError(b, err)
+				}
+			})
+		}
+	}
 }
 
 func FuzzOptimizerParity(f *testing.F) {
