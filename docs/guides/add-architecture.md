@@ -14,6 +14,7 @@ Adds a native target architecture: encoding, executable memory, the entry trampo
 | platform selection | `internal/asm/` build-tagged files |
 | entry/exit trampoline | `internal/jit/enter_<arch>.{go,s}`; exclude the architecture in the build tag of `internal/jit/enter_noasm.go` |
 | SSA lowering and register pins for a target | `internal/jit/<arch>/` implementing `compile.Machine` |
+| lowering of references, maps, walkers, and continuations | `internal/jit/object/`, for every target; a target's `Machine` also implements `object.Target` |
 | host backend selection | `internal/jit/host/host_<arch>.go`; narrow the `!arm64` tag of `host_unsupported.go` |
 | platform support | `compatibility.md` |
 
@@ -29,7 +30,7 @@ Encoders `MUST` accept the architecture-neutral instruction representation and `
 
 The trampoline (`internal/jit/enter_<arch>.s`) `MUST` satisfy the `jit.State`, `jit.Enter` / `jit.Resume`, and exit-stub contracts in `jit-internals.md`, and its context register `MUST` be the lowering's `Ctx`.
 
-A `compile.Machine` implementation `MUST` return the concrete target type from one exported constructor (see `arm64.New`) and `MUST` call `compile.Driver.Serve` rather than emit incorrect code for an operation it does not support: `compile.Lower` then bridges it into the interpreter through `ExitBridge`, or refuses the function.
+A `compile.Machine` implementation `MUST` return the concrete target type from one exported constructor (see `arm64.New`) and `MUST` call `compile.Driver.Serve` rather than emit incorrect code for an operation it does not support: `compile.Lower` then bridges it into the interpreter through `ExitBridge`, or refuses the function. It `MUST` also implement `object.Target`, create an `object.Lowering` in `Prologue`, and hand it each operation it has no unit for, rather than lower maps or continuations itself.
 
 ## Platform
 
