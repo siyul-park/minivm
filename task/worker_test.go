@@ -27,10 +27,7 @@ func TestSubmit(t *testing.T) {
 	// numbers makes the array [3, 4].
 	numbers := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32Array}},
 		func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-			a := types.NewArray(i.Heap(), i32Array, 2)
-			a.SetIndex(0, types.BoxI32(3))
-			a.SetIndex(1, types.BoxI32(4))
-			addr, err := i.Alloc(a)
+			addr, err := i.Alloc(types.TypedArray[int32]{3, 4})
 			results[0] = types.BoxRef(addr)
 			return 1, nil, err
 		})
@@ -258,7 +255,12 @@ func TestSubmit(t *testing.T) {
 
 	t.Run("refuses a continuation that does not return one value", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
-			catchCode(b, func() { submit(b, cChild); b.Emit(instr.DROP) })
+			// The continuation passes through an any global, so Submit's guard
+			// refuses it, not Verify.
+			catchCode(b, func() {
+				b.Emit(instr.CONST_GET, cChild).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3)
+				b.Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL).Emit(instr.DROP)
+			})
 			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
 		})
 		none := bare(t, func(b *instr.Builder) { b.Emit(instr.RETURN) })

@@ -1475,6 +1475,105 @@ func castProgram(load func(b *instr.Builder), value types.Value, body func(b *in
 	return prog
 }
 
+// structKeys are programs that key a map, typed and of any keys, by references to
+// structs. Each stores the first struct in stack code, then in a hot loop looks
+// up, overwrites, and compares with it, and inserts and deletes, the second.
+// Those native code runs without leaving and, with bridged, the others.
+func structKeys(bridged bool) []nativeProg {
+	const (
+		table = iota
+		n
+		total
+	)
+	flat := func(typs ...types.Type) *types.StructType {
+		var fields []types.StructField
+		for _, t := range typs {
+			fields = append(fields, types.NewStructField(t))
+		}
+		return types.NewStructType(fields...)
+	}
+	empty := flat()
+	pair := flat(types.TypeI64(), types.TypeI64())
+	narrow := flat(types.TypeI1(), types.TypeI8(), types.TypeI32())
+	floats := flat(types.TypeF32(), types.TypeF64())
+	wide := flat(types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32(), types.TypeI32())
+	nested := flat(types.TypeString(), types.TypeI32())
+	lit := func(typ *types.StructType, fields ...types.Value) *types.StructLiteral {
+		return &types.StructLiteral{Typ: typ, Fields: fields}
+	}
+	nan32, nan64 := types.F32(float32(math.NaN())), types.F64(math.NaN())
+	zero32, zero64 := types.F32(float32(math.Copysign(0, -1))), types.F64(math.Copysign(0, -1))
+	five := []types.Value{types.I32(1), types.I32(2), types.I32(3), types.I32(4), types.I32(5)}
+	value := []instr.Opcode{instr.REF_TO_VALUE, instr.REF_TO_VALUE}
+	cases := []struct {
+		name          string
+		stored, asked *types.StructLiteral
+		forms         []instr.Opcode
+		lookup        bool
+		bridged       bool
+	}{
+		{"equal i64 pairs", lit(pair, types.I64(1<<60), types.I64(-2)), lit(pair, types.I64(1<<60), types.I64(-2)), value, false, false},
+		{"unequal i64 pairs", lit(pair, types.I64(1), types.I64(2)), lit(pair, types.I64(2), types.I64(1)), value, false, false},
+		{"equal narrow fields", lit(narrow, types.I1(true), types.I8(-3), types.I32(-4)), lit(narrow, types.I1(true), types.I8(-3), types.I32(-4)), value, false, false},
+		{"unequal narrow fields", lit(narrow, types.I1(true), types.I8(-3), types.I32(-4)), lit(narrow, types.I1(false), types.I8(-3), types.I32(-4)), value, false, false},
+		{"equal float fields", lit(floats, types.F32(1.5), types.F64(-2.5)), lit(floats, types.F32(1.5), types.F64(-2.5)), value, false, false},
+		{"zeros of either sign", lit(floats, types.F32(0), zero64), lit(floats, zero32, types.F64(0)), value, false, false},
+		{"no fields", lit(empty), lit(empty), value, false, false},
+		{"a pointer and a value", lit(pair, types.I64(1), types.I64(2)), lit(pair, types.I64(1), types.I64(2)), []instr.Opcode{instr.REF_TO_POINTER, instr.REF_TO_VALUE}, false, false},
+		{"two pointers", lit(pair, types.I64(1), types.I64(2)), lit(pair, types.I64(1), types.I64(2)), []instr.Opcode{instr.REF_TO_POINTER, instr.REF_TO_POINTER}, false, false},
+		{"a looked up f32 NaN", lit(floats, types.F32(1), types.F64(1)), lit(floats, nan32, types.F64(1)), value, true, false},
+		{"a looked up f64 NaN", lit(floats, types.F32(1), types.F64(1)), lit(floats, types.F32(1), nan64), value, true, false},
+		{"a stored NaN", lit(floats, types.F32(1), types.F64(1)), lit(floats, types.F32(1), nan64), value, false, true},
+		{"more fields than native code compares", lit(wide, five...), lit(wide, five...), value, false, true},
+		{"a reference field", lit(nested, types.String("a"), types.I32(1)), lit(nested, types.String("a"), types.I32(1)), value, false, true},
+		{"equal types declared twice", lit(pair, types.I64(1), types.I64(2)), lit(flat(types.TypeI64(), types.TypeI64()), types.I64(1), types.I64(2)), value, false, true},
+	}
+	var progs []nativeProg
+	for _, c := range cases {
+		if c.bridged != bridged {
+			continue
+		}
+		for _, key := range []types.Type{c.stored.Typ, types.TypeAny()} {
+			typ := types.NewMapType(key, types.TypeI32())
+			load := func(b *instr.Builder, i int) *instr.Builder {
+				return b.Emit(instr.CONST_GET, uint64(i)).Emit(c.forms[i])
+			}
+			b := instr.NewBuilder()
+			loop, done := b.Label(), b.Label()
+			fold := func() {
+				b.Emit(instr.LOCAL_GET, total).Emit(instr.I32_CONST, 31).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, total)
+			}
+			b.Emit(instr.I32_CONST, 4*castLoops).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, table)
+			load(b.Emit(instr.LOCAL_GET, table), 0).Emit(instr.I32_CONST, 7).Emit(instr.MAP_SET)
+			b.Bind(loop)
+			b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
+			load(b.Emit(instr.LOCAL_GET, table), 1).Emit(instr.MAP_LOOKUP).Emit(instr.I32_ADD)
+			fold()
+			load(b.Emit(instr.LOCAL_GET, table), 0).Emit(instr.MAP_GET)
+			fold()
+			load(load(b, 0), 1).Emit(instr.REF_EQ)
+			load(load(b, 1), 1).Emit(instr.REF_NE).Emit(instr.I32_ADD)
+			fold()
+			if !c.lookup {
+				load(b.Emit(instr.LOCAL_GET, table), 1).Emit(instr.LOCAL_GET, n).Emit(instr.MAP_SET)
+				b.Emit(instr.LOCAL_GET, table).Emit(instr.MAP_LEN)
+				fold()
+			}
+			load(b.Emit(instr.LOCAL_GET, table), 1).Emit(instr.MAP_DELETE)
+			b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, n).Br(loop)
+			b.Bind(done).Emit(instr.LOCAL_GET, total)
+			code, err := b.Assemble()
+			must(err)
+			progs = append(progs, nativeProg{c.name + " in a " + typ.String(), program.New(code,
+				program.WithConstants(c.stored, c.asked),
+				program.WithTypes(typ, c.stored.Typ),
+				program.WithLocals(typ, types.TypeI32(), types.TypeI32()),
+			)})
+		}
+	}
+	return progs
+}
+
 // i64Const returns a load of the i64 v.
 func i64Const(v int64) func(b *instr.Builder) {
 	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }

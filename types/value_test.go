@@ -8,6 +8,48 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// keyer is a host value compared by its name; one named nan equals nothing.
+type keyer struct {
+	name string
+	hash uint64
+	fail *bool
+}
+
+func (k *keyer) Kind() types.Kind { return types.KindRef }
+
+func (k *keyer) Type() types.Type { return types.TypeAny() }
+
+func (k *keyer) String() string { return "keyer(" + k.name + ")" }
+
+func (k *keyer) Hash() uint64 {
+	if k.fail != nil && *k.fail {
+		panic("hash")
+	}
+	return k.hash
+}
+
+func (k *keyer) Equal(other types.Value) bool {
+	o, ok := other.(*keyer)
+	return ok && o.name == k.name && k.name != "nan"
+}
+
+func TestKeyer(t *testing.T) {
+	h := newHeap()
+	box := func(name string) types.Boxed { return types.BoxRef(h.Add(&keyer{name: name})) }
+	a, same, other := box("a"), box("a"), box("b")
+
+	t.Run("compares by content through a value reference", func(t *testing.T) {
+		require.True(t, h.Equal(a.ToValue(), same.ToValue()))
+		require.False(t, h.Equal(a.ToValue(), other.ToValue()))
+	})
+
+	t.Run("compares by identity through a pointer", func(t *testing.T) {
+		require.True(t, h.Equal(a, a))
+		require.False(t, h.Equal(a, same))
+		require.False(t, h.Equal(a, a.ToValue()))
+	})
+}
+
 func TestIsNull(t *testing.T) {
 	tests := []struct {
 		val  types.Value
@@ -71,7 +113,7 @@ func TestClone(t *testing.T) {
 }
 
 func TestIdentity(t *testing.T) {
-	arr := types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0)
+	arr := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
 	typed := types.TypedArray[int32]{1, 2}
 
 	t.Run("pointer", func(t *testing.T) {
@@ -80,7 +122,7 @@ func TestIdentity(t *testing.T) {
 		b, _ := types.Identity(arr)
 		same := a == b
 		require.True(t, same)
-		c, _ := types.Identity(types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0))
+		c, _ := types.Identity(types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0))
 		sameOther := a == c
 		require.False(t, sameOther)
 	})

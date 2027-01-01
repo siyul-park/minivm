@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"fmt"
 	"math"
 	"math/bits"
 	"slices"
@@ -888,20 +889,38 @@ func refNe(i *Interpreter, x, y types.Boxed) bool {
 
 //op:ref.eq
 func refEq(i *Interpreter, x, y types.Boxed) bool {
-	// Two I64 cells of one integer are one value: which wide i64 share a cell is
-	// not the program's to choose.
-	if x == y {
-		return true
+	return i.heap.Equal(x, y)
+}
+
+//op:ref.to_value
+func refToValue(i *Interpreter, x types.Boxed) types.Boxed {
+	out := reform(i, x, true)
+	i.heap.Retain(out)
+	return out
+}
+
+//op:ref.to_pointer
+func refToPointer(i *Interpreter, x types.Boxed) types.Boxed {
+	out := reform(i, x, false)
+	i.heap.Retain(out)
+	return out
+}
+
+// reform is x as a value reference, or else as a pointer, and traps when its
+// object has no such form. A value only, such as a String, stays as it is. It
+// moves no count.
+func reform(i *Interpreter, x types.Boxed, byValue bool) types.Boxed {
+	pointer, value := i.heap.Forms(x)
+	switch {
+	case byValue && !value, !byValue && !pointer:
+		panic(ErrTypeMismatch)
+	case !byValue:
+		return x.ToPointer()
+	case pointer:
+		return x.ToValue()
+	default:
+		return x
 	}
-	if x.Kind() != types.KindRef || y.Kind() != types.KindRef {
-		return false
-	}
-	a, ok := i.heap.At(x.Ref()).(types.I64)
-	if !ok {
-		return false
-	}
-	b, ok := i.heap.At(y.Ref()).(types.I64)
-	return ok && a == b
 }
 
 //op:ref.is_null
@@ -1951,6 +1970,45 @@ func stringNewUTF32(a types.TypedArray[int32]) types.Value {
 //op:string.encode_utf32
 func stringEncodeUTF32(s types.String) types.Value {
 	return types.TypedArray[int32](s)
+}
+
+// scalarArray is a new typed array of typ's scalar element kind holding elems,
+// in which a null is zero. An element computed as another kind is
+// ErrTypeMismatch; an i32 element narrows to i8 or i1 as array.new narrows it.
+func scalarArray(i *Interpreter, typ *types.ArrayType, elems []types.Value) (types.Value, error) {
+	out, err := arrayNewDefault(i, typ, int32(len(elems)))
+	if err != nil {
+		return nil, err
+	}
+	for k, elem := range elems {
+		if elem == nil {
+			return nil, fmt.Errorf("%w: element=nil array=%s", ErrTypeMismatch, typ)
+		}
+		if types.IsNull(elem) {
+			continue
+		}
+		if elem.Kind().Repr() != typ.ElemKind.Repr() {
+			return nil, fmt.Errorf("%w: element=%s array=%s", ErrTypeMismatch, elem.Type(), typ)
+		}
+		// The lanes match, so the read of the other one is never used.
+		n, _ := asInt(elem)
+		f, _ := asFloat(elem)
+		switch a := out.(type) {
+		case types.TypedArray[bool]:
+			a[k] = n != 0
+		case types.TypedArray[int8]:
+			a[k] = int8(n)
+		case types.TypedArray[int32]:
+			a[k] = int32(n)
+		case types.TypedArray[int64]:
+			a[k] = n
+		case types.TypedArray[float32]:
+			a[k] = float32(f)
+		case types.TypedArray[float64]:
+			a[k] = f
+		}
+	}
+	return out, nil
 }
 
 // arrayNewDefault is a new array of typ's element kind holding size zero

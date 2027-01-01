@@ -686,6 +686,14 @@ func TestVerify(t *testing.T) {
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)
 	})
 
+	t.Run("accepts a change of form of a ref into a ref and rejects any other typing", func(t *testing.T) {
+		for _, op := range []ssa.Op{ssa.OpRefToValue, ssa.OpRefToPointer} {
+			require.NoError(t, data(ssa.Operation{Op: op}, []ssa.Type{ref}, []ssa.Type{ref}, true), op.String())
+			require.ErrorIs(t, data(ssa.Operation{Op: op}, []ssa.Type{i32}, []ssa.Type{ref}, true), ssa.ErrType, op.String())
+			require.ErrorIs(t, data(ssa.Operation{Op: op}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType, op.String())
+		}
+	})
+
 	t.Run("accepts ref.cast of a ref into its scalar type and rejects another scalar", func(t *testing.T) {
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i64}, true))
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpRefCast, Shape: ssa.Shape{Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)

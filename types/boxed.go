@@ -16,6 +16,9 @@ const (
 	VBits = 52 - TBits
 	// VMask selects the payload bits.
 	VMask = (1 << VBits) - 1
+	// ValueBit marks a reference word that compares by content, above the 32
+	// bits that address the heap.
+	ValueBit = 1 << 32
 )
 
 const (
@@ -204,6 +207,30 @@ func (v Boxed) F64() float64 {
 // Ref returns the referenced value index.
 func (v Boxed) Ref() int {
 	return int(int32(v & VMask))
+}
+
+// ToValue returns v as a value reference, which compares by content. A null and
+// a v that is not a reference are returned unchanged.
+func (v Boxed) ToValue() Boxed {
+	if v.IsRef() && v.Ref() != 0 {
+		return v | ValueBit
+	}
+	return v
+}
+
+// ToPointer returns v as a pointer, which compares by identity. A null and a v
+// that is not a reference are returned unchanged.
+func (v Boxed) ToPointer() Boxed {
+	if v.IsRef() && v.Ref() != 0 {
+		return v &^ ValueBit
+	}
+	return v
+}
+
+// ByValue reports whether v is a value reference. A null and a v that is not a
+// reference are not.
+func (v Boxed) ByValue() bool {
+	return v.IsRef() && v.Ref() != 0 && v&ValueBit != 0
 }
 
 // Word returns v's native word: i1 as 0 or 1, i8 and i32 as a zero-extended

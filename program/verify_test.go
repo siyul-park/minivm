@@ -561,7 +561,100 @@ func TestVerify(t *testing.T) {
 			wantSlot: 1,
 		},
 		{
-			// array.new pops a runtime count of elements: dataflow ends on its path.
+			name: "counts/array.new takes its constant count of elements",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())))
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "counts/array.new leaves an array of its type",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32())
+				b.Emit(instr.CONST_GET, uint64(b.Const(types.I32(0)))).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "counts/map.new takes a key and a value per entry",
+			prog: assemble(func(b *program.Builder) {
+				typ := uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeI32())))
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, typ)
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "counts/array.append leaves its array, which a loop must drop",
+			prog: assemble(func(b *program.Builder) {
+				loop := b.Label()
+				b.Locals(types.TypeI32Array())
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Br(loop)
+			}),
+			wantErr: program.ErrStackMismatch,
+		},
+		{
+			name: "valid/array.append in a loop that drops its array",
+			prog: assemble(func(b *program.Builder) {
+				loop := b.Label()
+				b.Locals(types.TypeI32Array())
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+			}),
+		},
+		{
+			name: "counts/paths of one count join into it",
+			prog: assemble(func(b *program.Builder) {
+				els, end := b.Label(), b.Label()
+				b.Locals(types.TypeI32()).Globals(types.TypeI32())
+				b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_GET, 0).BrIf(els)
+				b.Emit(instr.I32_CONST, 1).Br(end)
+				b.Bind(els).Emit(instr.I32_CONST, 1)
+				b.Bind(end).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "valid/array.new of another type traps before what follows",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32Array())
+				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/map.new of another type traps before what follows",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32Array())
+				b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/array.new of another type traps before it takes its operands",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType())))
+			}),
+		},
+		{
+			name: "valid/map.new of another type traps before it takes its operands",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType())))
+			}),
+		},
+		{
+			name: "counts/closure.new leaves a closure of its function's type",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32())
+				fn := types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.RETURN).MustBuild()
+				b.Emit(instr.CONST_GET, uint64(b.Const(fn))).Emit(instr.CLOSURE_NEW).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "valid/a computed count stops the dataflow",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeI32()).Globals(types.TypeI32())
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
 			name: "valid/array.new with several elements before a merge",
 			prog: assemble(func(b *program.Builder) {
 				els, end := b.Label(), b.Label()
@@ -643,7 +736,7 @@ func TestVerify(t *testing.T) {
 		},
 		{
 			name:     "constants/array",
-			prog:     program.New(nil, program.WithConstants(types.NewArray(types.NewHeap(1, 0, types.Hooks{}), types.NewArrayType(types.TypeI32()), 1))),
+			prog:     program.New(nil, program.WithConstants(types.NewArray(types.NewHeap(1, 0, types.Hooks{}), types.NewArrayType(types.TypeAny()), 1))),
 			wantErr:  program.ErrConstantRef,
 			wantSlot: 1,
 		},
@@ -1103,6 +1196,18 @@ func TestVerify(t *testing.T) {
 		{name: "local.set/an i64 for a ref", prog: store(instr.LOCAL_SET, types.TypeI32Array(), wide), wantErr: program.ErrTypeMismatch},
 		{name: "local.set/a match", prog: store(instr.LOCAL_SET, types.TypeF32(), wrong)},
 		{name: "local.set/an unknown value", prog: store(instr.LOCAL_SET, types.TypeI32(), unknown)},
+		{name: "ref.to_value/keeps the operand type", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) {
+			typ := b.Type(types.TypeI32Array())
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_TO_VALUE).Emit(instr.REF_TO_POINTER)
+		})},
+		{name: "ref.to_value/keeps the operand type, rejected by another", prog: store(instr.LOCAL_SET, types.NewArrayType(types.TypeF32()), func(b *program.Builder) {
+			typ := b.Type(types.TypeI32Array())
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.REF_TO_VALUE)
+		}), wantErr: program.ErrTypeMismatch},
+		{name: "ref.to_value/a null", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) { b.Emit(instr.REF_NULL).Emit(instr.REF_TO_VALUE) })},
+		{name: "ref.to_value/an i32", prog: store(instr.LOCAL_SET, types.TypeI32(), func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.REF_TO_VALUE) }), wantErr: program.ErrTypeMismatch},
+		{name: "ref.to_pointer/an i32", prog: store(instr.LOCAL_SET, types.TypeI32(), func(b *program.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.REF_TO_POINTER) }), wantErr: program.ErrTypeMismatch},
+		{name: "ref.to_pointer/an empty stack", prog: program.New([]instr.Instruction{instr.MustNew(instr.REF_TO_POINTER)}), wantErr: program.ErrStackUnderflow},
 		{name: "local.set/a value declared any", prog: store(instr.LOCAL_SET, types.TypeI32Array(), func(b *program.Builder) {
 			b.Locals(types.TypeAny()).Emit(instr.LOCAL_GET, 1)
 		})},

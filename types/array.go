@@ -1,7 +1,9 @@
 package types
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 )
@@ -9,7 +11,8 @@ import (
 // TypedArray is a dense array of a primitive element type.
 type TypedArray[T Scalar] []T
 
-// Array is a heap array of boxed elements of a ref or i64-wide element type.
+// Array is a heap array of boxed elements of a reference element type. An array
+// of a scalar element type is a TypedArray.
 //
 // An Array, a Struct, and a Map own the references their words hold and count
 // them themselves. A method borrows every word it is given: it retains what it
@@ -33,6 +36,8 @@ type ArrayType struct {
 	Elem     Type
 	ElemKind Kind
 }
+
+var errScalarArray = errors.New("types: an array of a scalar element type is a TypedArray")
 
 var (
 	typeI1Array  = NewArrayType(TypeI1())
@@ -91,10 +96,13 @@ func TypeF64Array() *ArrayType {
 	return typeF64Array
 }
 
-// NewArray returns an array of type typ in heap holding size zero values of its
-// element kind, null for a reference and a zero word, which the caller
-// overwrites, for any other. It takes a header and storage heap kept for reuse.
+// NewArray returns an array of type typ in heap holding size null elements. The
+// element type of typ MUST be a reference type: NewArray panics for a scalar one,
+// whose arrays are TypedArrays. It takes a header and storage heap kept for reuse.
 func NewArray(heap *Heap, typ *ArrayType, size int) *Array {
+	if typ.ElemKind != KindRef {
+		panic(errScalarArray)
+	}
 	a, ok := heap.arrays.get()
 	if !ok {
 		a = &Array{binding: binding{heap}}
@@ -105,10 +113,8 @@ func NewArray(heap *Heap, typ *ArrayType, size int) *Array {
 	} else {
 		a.elems = a.elems[:size]
 	}
-	if typ.ElemKind == KindRef {
-		for i := range a.elems {
-			a.elems[i] = BoxedNull
-		}
+	for i := range a.elems {
+		a.elems[i] = BoxedNull
 	}
 	return a
 }
@@ -332,6 +338,27 @@ func formatSlice(typ Type, n int, elem func(int) string) string {
 	}
 	sb.WriteByte('}')
 	return sb.String()
+}
+
+// word returns element i as a scalar struct field stores it.
+func (a TypedArray[T]) word(i int) uint64 {
+	switch v := any(a[i]).(type) {
+	case bool:
+		if v {
+			return 1
+		}
+		return 0
+	case int8:
+		return uint64(uint8(v))
+	case int32:
+		return uint64(uint32(v))
+	case int64:
+		return uint64(v)
+	case float32:
+		return uint64(math.Float32bits(v))
+	default:
+		return math.Float64bits(v.(float64))
+	}
 }
 
 func (a TypedArray[T]) clone() Value {

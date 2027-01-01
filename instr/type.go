@@ -105,8 +105,11 @@ var types = [256]Type{
 	REF_CAST: {Mnemonic: "ref.cast", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindAny}, Push: []Kind{KindAny}, Reads: Heap, Traps: true},
 
 	REF_IS_NULL: {Mnemonic: "ref.is_null", Pop: []Kind{KindRef}, Push: []Kind{KindI1}},
-	REF_EQ:      {Mnemonic: "ref.eq", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}, Reads: Heap},
-	REF_NE:      {Mnemonic: "ref.ne", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}, Reads: Heap},
+	REF_EQ:      {Mnemonic: "ref.eq", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}, Reads: Heap, Traps: true},
+	REF_NE:      {Mnemonic: "ref.ne", Pop: []Kind{KindRef, KindRef}, Push: []Kind{KindI1}, Reads: Heap, Traps: true},
+
+	REF_TO_VALUE:   {Mnemonic: "ref.to_value", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Traps: true},
+	REF_TO_POINTER: {Mnemonic: "ref.to_pointer", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Traps: true},
 
 	I32_CONST: {Mnemonic: "i32.const", Widths: []int{4}, Push: []Kind{KindI32}},
 
@@ -301,7 +304,7 @@ var types = [256]Type{
 	STRING_ENCODE_UTF32: {Mnemonic: "string.encode_utf32", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 	STRING_ITER:         {Mnemonic: "string.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
-	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32, KindAny}, Push: []Kind{KindRef}, Writes: Heap},
+	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Writes: Heap},
 	ARRAY_NEW_DEFAULT: {Mnemonic: "array.new_default", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
 
 	ARRAY_LEN:    {Mnemonic: "array.len", Pop: []Kind{KindRef}, Push: []Kind{KindI32}, Reads: Heap},

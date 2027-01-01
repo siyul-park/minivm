@@ -60,9 +60,10 @@ func TestNewArray(t *testing.T) {
 		require.Equal(t, nulls(3), words(array))
 	})
 
-	t.Run("keeps zero words for a scalar element", func(t *testing.T) {
-		array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 3)
-		require.Equal(t, make([]types.Boxed, 3), words(array))
+	t.Run("panics for a scalar element", func(t *testing.T) {
+		for _, typ := range []*types.ArrayType{types.TypeI1Array(), types.TypeI8Array(), types.TypeI32Array(), types.TypeI64Array(), types.TypeF32Array(), types.TypeF64Array()} {
+			require.Panics(t, func() { types.NewArray(filledHeap(), typ, 0) })
+		}
 	})
 
 	t.Run("leaves the null count unchanged", func(t *testing.T) {
@@ -403,8 +404,8 @@ func TestArray_Type(t *testing.T) {
 }
 
 func TestArray_Refs(t *testing.T) {
-	t.Run("primitive elements", func(t *testing.T) {
-		a := newArray(filledHeap(), types.NewArrayType(types.TypeI32()), types.BoxI32(1), types.BoxI32(2))
+	t.Run("scalar words", func(t *testing.T) {
+		a := newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxI32(1), types.BoxI32(2))
 
 		require.Equal(t, []types.Ref{9}, a.Refs([]types.Ref{9}))
 		var refs []types.Ref

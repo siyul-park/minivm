@@ -843,23 +843,17 @@ func (m *Machine) floatBitcast(op ssa.Operation) {
 	m.Emit(target.MOVF(m.Reg(op.Results[0]), m.Reg(op.Args[0])))
 }
 
-// refCmp lowers ref.cmp as stack-code same decides it: equal words are one
-// value, and so are two I64 cells of one integer. A word that is no such cell
-// branches to done with the flags of its failed check, which read unequal. An
-// operand that is no cell by construction leaves the words to decide.
+// refCmp compares a constant null by word, and has the interpreter perform any
+// other comparison.
 func (m *Machine) refCmp(op ssa.Operation) {
-	t := test{cond: integer[op.Cond]}
-	if m.cellless(op.Args[0]) || m.cellless(op.Args[1]) {
-		m.compare(op.Args[0], op.Args[1])
-		m.set(op.Results[0], t)
-		return
+	for _, v := range op.Args {
+		if word, ok := m.Word(v); ok && types.Boxed(word) == types.BoxedNull {
+			m.compare(op.Args[0], op.Args[1])
+			m.set(op.Results[0], test{cond: integer[op.Cond]})
+			return
+		}
 	}
-	x, y := m.Reg(op.Args[0]), m.Reg(op.Args[1])
-	done := m.Label()
-	m.bcmp(target.CondE, x, y, done)
-	m.cmpCells(x, y, done)
-	m.Bind(done)
-	m.set(op.Results[0], t)
+	m.Serve()
 }
 
 // refIsNull compares the whole boxed word with the null word, so a scalar
@@ -1459,9 +1453,9 @@ func reprs(shape ssa.Shape) (list []repr, decisive bool) {
 		}, false
 	case ssa.FormArray:
 		if shape.Elem != types.KindRef && shape.Elem != types.KindAny {
-			list = append(list, repr{itab: compile.Itab(shape), exact: true})
+			return []repr{{itab: compile.Itab(shape), exact: true}}, false
 		}
-		return append(list, repr{itab: jit.Itab((*types.Array)(nil)), typ: jit.OffsetArrayTyp}), false
+		return []repr{{itab: jit.Itab((*types.Array)(nil)), typ: jit.OffsetArrayTyp}}, false
 	case ssa.FormString:
 		return []repr{{itab: jit.Itab(types.String("")), exact: true}}, true
 	case ssa.FormError:
@@ -1534,31 +1528,6 @@ func (m *Machine) unboxInline(dst, src asm.Reg, k types.Kind) {
 	default:
 		m.mov(dst, src)
 	}
-}
-
-// cmpCells compares the integers of the I64 cells x and y name, branching to
-// done, the flags of the failed check, when either names none.
-func (m *Machine) cmpCells(x, y asm.VReg, done asm.Label) {
-	var n [2]asm.VReg
-	for i, ref := range []asm.Reg{x, y} {
-		m.bnref(ref, done)
-		n[i] = m.vreg()
-		m.loadI64(ref, n[i], done)
-	}
-	m.Emit(target.CMP(n[0], n[1]))
-}
-
-// cellless reports whether v is a constant that names no I64 cell: null, a
-// scalar word, or a String.
-func (m *Machine) cellless(v ssa.Value) bool {
-	word, ok := m.Word(v)
-	if !ok {
-		return false
-	}
-	if o, ok := m.Object(v); ok && o.String != nil {
-		return true
-	}
-	return types.Boxed(word) == types.BoxedNull || types.Boxed(word).Kind() != types.KindRef
 }
 
 // text loads the bytes of the String ref refers to: its data pointer and its

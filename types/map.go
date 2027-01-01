@@ -115,13 +115,6 @@ const (
 	tableHash        = 0x9E3779B97F4A7C15
 )
 
-// How a probe decides a key hit a slot whose word differs.
-const (
-	matchWord    byte = iota // words only
-	matchContent             // the same word, or a String or I64 cell of equal value
-	matchNone                // never: a NaN
-)
-
 var (
 	_ Value     = (*MapLiteral)(nil)
 	_ Traceable = (*Map)(nil)
@@ -218,7 +211,8 @@ func (m *Map) Accepts(key Boxed) bool {
 	return m.accepts(key)
 }
 
-// Load returns the value for key, lent, and whether it exists.
+// Load returns the value for key, lent, and whether it exists. It panics with
+// ErrCompareLimit, as Heap.Equal does.
 func (m *Map) Load(key Boxed) (Boxed, bool) {
 	hit, _, _, _ := m.find(key)
 	if hit < 0 {
@@ -228,6 +222,7 @@ func (m *Map) Load(key Boxed) (Boxed, bool) {
 }
 
 // Store stores value for key. An entry that exists keeps its key and place.
+// It panics with ErrCompareLimit, as Heap.Equal does, and changes nothing.
 func (m *Map) Store(key, value Boxed) {
 	if previous, loaded := m.Swap(key, value); loaded {
 		m.heap.Release(previous)
@@ -238,6 +233,11 @@ func (m *Map) Store(key, value Boxed) {
 // with its reference, and whether there was one.
 func (m *Map) Swap(key, value Boxed) (Boxed, bool) {
 	hit, free, tag, word := m.find(key)
+	if hit < 0 && (m.table.used+1)*4 > len(m.table.ctrl)*3 {
+		// A rehash places a mutated key by its new content, so key may hit.
+		m.rehash()
+		hit, free, tag, word = m.find(key)
+	}
 	if hit < 0 {
 		m.retain(Boxed(word), value)
 		m.insert(free, tag, word, value)
@@ -251,7 +251,8 @@ func (m *Map) Swap(key, value Boxed) (Boxed, bool) {
 }
 
 // LoadAndDelete removes the entry of key and returns its value, with its
-// reference, and whether there was one.
+// reference, and whether there was one. It panics as Load does and then changes
+// nothing.
 func (m *Map) LoadAndDelete(key Boxed) (Boxed, bool) {
 	hit, _, _, _ := m.find(key)
 	if hit < 0 {
@@ -265,7 +266,7 @@ func (m *Map) LoadAndDelete(key Boxed) (Boxed, bool) {
 	return value, true
 }
 
-// Delete removes the entry of key.
+// Delete removes the entry of key. It panics as LoadAndDelete does.
 func (m *Map) Delete(key Boxed) {
 	if value, loaded := m.LoadAndDelete(key); loaded {
 		m.heap.Release(value)
@@ -446,7 +447,8 @@ func (m *Map) release(key, value Boxed) {
 // find returns the slot holding key, or -1; the slot a new key goes in, the
 // first tombstone on the probe or else the empty slot that ended it; and the
 // control byte and table word of key. A NaN key never hits; it probes from the
-// home of the position an insert would give it.
+// home of the position an insert would give it. It panics with ErrCompareLimit
+// on a key past the limit.
 //
 //lighthouse:disable-next-line design/signature-size -- Store and Swap insert with the slot, tag and word of the same probe; splitting it would probe twice
 func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
@@ -493,11 +495,11 @@ func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 			}
 		case tag:
 			slot := t.slots[2*i]
-			if slot == word {
-				if match != matchNone {
-					return int(i), -1, tag, word
-				}
-			} else if match == matchContent && m.equal(slot, word) {
+			if slot == word && match <= matchContent {
+				return int(i), -1, tag, word
+			}
+			// A raw i64 word is no reference and equals no cell.
+			if (match == matchContent || match == matchRule) && slot>>VBits == refTag && m.heap.Equal(Boxed(slot), Boxed(word)) {
 				return int(i), -1, tag, word
 			}
 		}
@@ -508,8 +510,7 @@ func (m *Map) find(key Boxed) (hit, free int, tag byte, word uint64) {
 // resolve returns the table word and the base hash of a borrowed key find does
 // not read inline, a float, a key of a reference-keyed map, or a reference in
 // an i64 map, and how it matches a slot. The base hash is what hash returns
-// for the word. A reference key matches by value when it is a String or an I64
-// cell, else by identity.
+// for the word. A reference key is Heap's to hash and match.
 func (m *Map) resolve(key Boxed) (word, base uint64, match byte) {
 	switch m.Typ.KeyKind {
 	case KindF32:
@@ -527,42 +528,17 @@ func (m *Map) resolve(key Boxed) (word, base uint64, match byte) {
 		word = uint64(BoxF64(f))
 		return word, word, nanMatch(f)
 	}
-	switch key.Kind() {
-	case KindI1:
-		word = uint64(BoxI32(int32(min(uint64(key)&VMask, 1))))
-		return word, word, matchWord
-	case KindI8, KindI32:
-		word = uint64(BoxI32(key.I32()))
-		return word, word, matchWord
-	case KindF32:
-		if f := key.F32(); f == 0 {
-			word = uint64(BoxF32(0))
-			return word, word, matchWord
-		} else {
-			return uint64(key), uint64(key), nanMatch(float64(f))
-		}
-	case KindF64:
-		if f := key.F64(); f == 0 {
-			return 0, 0, matchWord
-		} else {
-			return uint64(key), uint64(key), nanMatch(f)
-		}
-	case KindRef:
-		switch v := m.heap.At(key.Ref()).(type) {
-		case String:
-			return uint64(key), v.Hash(), matchContent
-		case I64:
-			switch {
-			case !IsBoxable(int64(v)):
-				return uint64(key), uint64(v), matchContent
-			case m.Typ.KeyKind == KindI64:
-				return uint64(v), uint64(v), matchWord
-			}
-			word = uint64(BoxI64(int64(v)))
-			return word, word, matchWord
-		}
+	budget := compareLimit
+	v, base, match := m.heap.hash(key, &budget)
+	if budget == truncated {
+		panic(ErrCompareLimit)
 	}
-	return uint64(key), uint64(key), matchWord
+	// An i64 map stores a key that fits inline as its raw integer.
+	if m.Typ.KeyKind == KindI64 && v.Kind() == KindI64 {
+		word = uint64(v.I64())
+		return word, word, matchWord
+	}
+	return uint64(v), base, match
 }
 
 func nanMatch(f float64) byte {
@@ -572,22 +548,10 @@ func nanMatch(f float64) byte {
 	return matchWord
 }
 
-// equal reports whether the ref key word equals the stored word by content.
-func (m *Map) equal(slot, key uint64) bool {
-	if slot>>VBits != refTag {
-		return false
-	}
-	h := m.heap
-	return h.At(Boxed(slot).Ref()) == h.At(Boxed(key).Ref())
-}
-
-// insert appends a new entry at slot free, rehashing first when order is full.
+// insert appends a new entry at slot free, which find returned with room left
+// in order.
 func (m *Map) insert(free int, tag byte, word uint64, value Boxed) {
 	t := &m.table
-	if (t.used+1)*4 > len(t.ctrl)*3 {
-		m.rehash()
-		free, tag = t.place(m.hash(word, t.used))
-	}
 	t.ctrl[free] = tag
 	t.slots[2*free], t.slots[2*free+1] = word, uint64(value)
 	t.order[t.used], t.pos[free] = uint32(free), uint32(t.used)
@@ -599,21 +563,21 @@ func (m *Map) insert(free int, tag byte, word uint64, value Boxed) {
 // doubling them when more than three eighths of the slots hold live entries
 // and keeping the size otherwise, so tombstones alone never force growth. If a
 // walk has begun, it ends the current epoch with the order positions it
-// dropped.
+// dropped. It installs the new table only once built, so a panic of a
+// Keyer.Hash leaves m as it was.
 func (m *Map) rehash() {
-	t := &m.table
-	src := *t
+	src := &m.table
 	n := len(src.ctrl)
-	if t.count*8 > n*3 {
+	if src.count*8 > n*3 {
 		n *= 2
 	}
+	t := table{seed: src.seed, gen: src.gen, epoch: src.epoch}
 	t.alloc(n)
-	old := t.epoch
 	var holes []uint32
 	for p := range src.used {
 		slot, ok := src.live(p)
 		if !ok {
-			if old != nil {
+			if src.epoch != nil {
 				holes = append(holes, uint32(p))
 			}
 			continue
@@ -625,55 +589,39 @@ func (m *Map) rehash() {
 		t.used++
 		t.count++
 	}
-	if old != nil {
+	if old := src.epoch; old != nil {
 		t.epoch = &epoch{}
 		old.next, old.holes = t.epoch, holes
 	}
+	m.table = t
 }
 
 // hash returns the base hash of a table word placed at order position p: the
-// word itself, the content hash of a String, the value of an I64 cell, or p
-// for a NaN.
+// word itself, the Heap hash of a reference, or p for a NaN. The key kind
+// decides how the word reads, since an i64 word such as -1 has the bits of a
+// NaN.
 func (m *Map) hash(word uint64, p int) uint64 {
-	if m.nan(word) {
-		return uint64(p)
-	}
-	if word>>VBits != refTag || m.Typ.KeyKind == KindF64 {
-		return word
-	}
-	return m.digest(word)
-}
-
-// nan reports whether a table word is a NaN key. The key kind decides how the
-// word reads, since an i64 word such as -1 has the bits of a NaN.
-func (m *Map) nan(word uint64) bool {
+	budget := compareLimit
 	switch m.Typ.KeyKind {
 	case KindF32:
-		f := math.Float32frombits(uint32(word))
-		return f != f
-	case KindF64:
-		f := math.Float64frombits(word)
-		return f != f
-	case KindAny:
-		switch key := Boxed(word); key.Kind() {
-		case KindF32:
-			f := key.F32()
-			return f != f
-		case KindF64:
-			f := key.F64()
-			return f != f
+		if f := math.Float32frombits(uint32(word)); f != f {
+			return uint64(p)
 		}
-	}
-	return false
-}
-
-// digest returns the base hash of a ref word, read through the heap.
-func (m *Map) digest(word uint64) uint64 {
-	switch v := m.heap.At(Boxed(word).Ref()).(type) {
-	case String:
-		return v.Hash()
-	case I64:
-		return uint64(v)
+	case KindF64:
+		if f := math.Float64frombits(word); f != f {
+			return uint64(p)
+		}
+	case KindI64:
+		if word>>VBits == refTag {
+			_, sum, _ := m.heap.hash(Boxed(word), &budget)
+			return sum
+		}
+	case KindRef, KindAny:
+		_, sum, match := m.heap.hash(Boxed(word), &budget)
+		if match == matchNone {
+			return uint64(p)
+		}
+		return sum
 	}
 	return word
 }
@@ -708,13 +656,10 @@ func (m *Map) key(word uint64) Boxed {
 	return Boxed(word)
 }
 
-// format renders a key, through the heap when it is a String or an I64 cell.
+// format renders a key, through the heap when it compares by content.
 func (m *Map) format(key Boxed) string {
 	if m.Typ.traceKeys && key.Kind() == KindRef {
-		switch v := m.heap.At(key.Ref()).(type) {
-		case String:
-			return v.String()
-		case I64:
+		if v, ok := m.heap.content(key); ok {
 			return v.String()
 		}
 	}

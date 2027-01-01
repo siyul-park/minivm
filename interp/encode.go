@@ -16,7 +16,9 @@ import (
 // WithMarshaler to override how the built-in codec handles that type. A
 // types.Boxed reference it returns is lent: a container built from it retains
 // it. A Marshaler that made a value returns the value itself, not a reference
-// it allocated, which nobody would release.
+// it allocated, which nobody would release. For a struct, array, or complex type
+// that value becomes a value reference, so it MUST be fresh: one the VM can also
+// change elsewhere is returned as a types.Boxed in the form it is to have.
 type Marshaler interface {
 	// Marshal converts the value at p. p addresses a live Go value of the
 	// registered type and is valid only for the duration of the call.
@@ -115,23 +117,30 @@ func marshalConverting(t reflect.Type) MarshalerFunc {
 	}
 }
 
-// marshalNative passes a Go value that already holds a VM value through,
-// resolving a reference it carries so the caller sees the value itself.
-func marshalNative(t reflect.Type) MarshalerFunc {
-	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
+// marshalNative passes a Go value that already holds a VM value through. A
+// standalone conversion resolves a reference it carries so the caller sees the
+// value itself; a slot keeps the word, and so its form.
+func marshalNative(t reflect.Type, vm types.Type) (MarshalerFunc, boxer) {
+	load := func(p unsafe.Pointer) types.Value {
 		val, ok := reflect.NewAt(t, p).Elem().Interface().(types.Value)
-		if !ok || val == nil {
-			return types.Null, nil
+		if rv := reflect.ValueOf(val); !ok || rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return types.Null
 		}
-		return standalone(e.interp, val)
+		return val
+	}
+	value := func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
+		return standalone(e.interp, load(p))
+	}
+	return value, func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
+		return e.boxAs(load(p), vm)
 	}
 }
 
-// marshalDynamic converts through the concrete type an interface slot holds.
-// An interface slot is typed any, so complete derives its slot form: boxing
-// through TypeAny is the reference the conversion would have published itself.
-func marshalDynamic(t reflect.Type) MarshalerFunc {
-	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
+// marshalDynamic converts through the concrete type an interface slot holds. A
+// slot takes the form of that type's own slot, which the converted value alone
+// no longer names.
+func marshalDynamic(t reflect.Type) (MarshalerFunc, boxer) {
+	value := func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
 		rv := reflect.NewAt(t, p).Elem()
 		if rv.IsNil() {
 			return types.Null, nil
@@ -140,6 +149,13 @@ func marshalDynamic(t reflect.Type) MarshalerFunc {
 		holder := reflect.New(elem.Type())
 		holder.Elem().Set(elem)
 		return e.Encode(elem.Type(), holder.UnsafePointer())
+	}
+	return value, func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
+		rv := reflect.NewAt(t, p).Elem()
+		if rv.IsNil() {
+			return types.BoxedNull, nil
+		}
+		return e.slot(rv.Elem())
 	}
 }
 
@@ -188,6 +204,16 @@ func marshalPointer(elem *conversion) (MarshalerFunc, boxer) {
 			return 0, fmt.Errorf("%w: %s", ErrMarshalCycle, elem.typ)
 		}
 		defer e.leave(v)
+		// A pointer stays a pointer when its pointee is copied, so the box of
+		// the pointee, which marks a value, is skipped. elem is read here
+		// because a recursive type is still being compiled above.
+		if copied(elem.typ) || elem.typ.Kind() == reflect.Interface {
+			val, err := elem.value(e, target)
+			if err != nil {
+				return 0, err
+			}
+			return e.boxAs(val, elem.vm)
+		}
 		return elem.box(e, target)
 	}
 }
@@ -245,10 +271,11 @@ func marshalHostMap(t reflect.Type, vm *types.MapType, index UnmarshalerFunc, el
 	}
 }
 
-// marshalArray converts a Go array or slice. An element kind the VM stores
-// unboxed selects a typed array at compile time; anything else boxes into the
-// generic representation, where an element can reach the container again and
-// the walk has to refuse the cycle.
+// marshalArray converts a Go array or slice into the array of its element type,
+// a typed array for a scalar one. A plain scalar Go element is read straight from
+// memory, by a reader chosen at compile time; anything else converts element by
+// element, where an element can reach the container again and the walk has to
+// refuse the cycle.
 func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) MarshalerFunc {
 	bounds, stride := extentOf(t), t.Elem().Size()
 	switch elem.kind {
@@ -257,7 +284,7 @@ func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) Marshal
 	case reflect.Int8:
 		return typedArray(bounds, stride, func(p unsafe.Pointer) int8 { return *(*int8)(p) })
 	case reflect.Uint8:
-		return typedArray(bounds, stride, func(p unsafe.Pointer) int8 { return int8(*(*uint8)(p)) })
+		return typedArray(bounds, stride, func(p unsafe.Pointer) int32 { return int32(*(*uint8)(p)) })
 	case reflect.Int16:
 		return typedArray(bounds, stride, func(p unsafe.Pointer) int32 { return int32(*(*int16)(p)) })
 	case reflect.Int32:
@@ -299,6 +326,13 @@ func marshalArray(t reflect.Type, at *types.ArrayType, elem *conversion) Marshal
 			}
 			e.words = append(e.words, boxed)
 		}
+		if at.ElemKind != types.KindRef {
+			values := make([]types.Value, 0, n)
+			for _, w := range e.words[base:] {
+				values = append(values, e.interp.value(w))
+			}
+			return scalarArray(e.interp, at, values)
+		}
 		array := types.NewArray(&e.interp.heap, at, 0)
 		array.Append(e.words[base:]...)
 		return array, nil
@@ -338,8 +372,6 @@ func typedArray[T types.Scalar](
 // chosen once at compile time.
 func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) MarshalerFunc {
 	box := mapKey(mt, key)
-
-	shared := !key.host && !elem.host
 	return func(e *Encoder, p unsafe.Pointer) (types.Value, error) {
 		if target := *(*unsafe.Pointer)(p); target != nil {
 			v := visit{target, t}
@@ -354,8 +386,11 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 		defer func() { e.words = e.words[:base] }()
 		entryKey, entryValue := reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
 		for iter := rv.MapRange(); iter.Next(); {
-			if !shared {
-				entryKey, entryValue = reflect.New(t.Key()).Elem(), reflect.New(t.Elem()).Elem()
+			if key.keeps() {
+				entryKey = reflect.New(t.Key()).Elem()
+			}
+			if elem.keeps() {
+				entryValue = reflect.New(t.Elem()).Elem()
 			}
 			entryKey.SetIterKey(iter)
 			entryValue.SetIterValue(iter)
@@ -372,10 +407,71 @@ func marshalMap(t reflect.Type, mt *types.MapType, key, elem *conversion) Marsha
 			}
 			e.words = append(e.words, k, value)
 		}
+		// Storing compares value keys, which can panic and would leave what the
+		// map holds counted.
+		stored := false
+		defer func() {
+			if !stored {
+				out.Clear()
+			}
+		}()
 		for entries := e.words[base:]; len(entries) > 0; entries = entries[2:] {
 			out.Store(entries[0], entries[1])
 		}
+		stored = true
 		return out, nil
+	}
+}
+
+// mapKey selects how a Go key boxes, from the key kind the map type already
+// fixed. A key that does not fit the kind is an error; one the map does not
+// accept is the caller's.
+func mapKey(mt *types.MapType, key *conversion) func(*Encoder, unsafe.Pointer) (types.Boxed, error) {
+	switch mt.KeyKind {
+	case types.KindI1, types.KindI8, types.KindI32, types.KindI64:
+		return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
+			val, err := key.value(e, p)
+			if err != nil {
+				return 0, err
+			}
+			n, err := keyInt(val, mt.Key)
+			if err != nil {
+				return 0, err
+			}
+			switch mt.KeyKind {
+			case types.KindI1:
+				return types.BoxI1(n != 0), nil
+			case types.KindI8:
+				return types.BoxI8(int8(n)), nil
+			case types.KindI32:
+				if n < math.MinInt32 || n > math.MaxInt32 {
+					return 0, fmt.Errorf("%w: %d overflows i32", ErrValueOverflow, n)
+				}
+				return types.BoxI32(int32(n)), nil
+			}
+			return e.boxI64(n)
+		}
+	case types.KindF32, types.KindF64:
+		return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
+			val, err := key.value(e, p)
+			if err != nil {
+				return 0, err
+			}
+			f, err := keyFloat(val, mt.Key)
+			if err != nil {
+				return 0, err
+			}
+			if mt.KeyKind == types.KindF32 {
+				return types.BoxF32(float32(f)), nil
+			}
+			return types.BoxF64(f), nil
+		}
+	case types.KindRef, types.KindAny:
+		// A recursive key type compiles its box after this one.
+		return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) { return key.box(e, p) }
+	}
+	return func(*Encoder, unsafe.Pointer) (types.Boxed, error) {
+		return 0, fmt.Errorf("%w: map key type=%s", ErrUnsupportedMarshalType, mt.Key)
 	}
 }
 
@@ -433,14 +529,17 @@ func (e *Encoder) wrap(fn reflect.Value, typ *types.FunctionType) *HostFunction 
 			out = out[:len(out)-1]
 		}
 
+		// results takes the words once all are converted: the VM owns what it
+		// holds when a conversion panics.
+		defer enc.release()
 		for idx := range out {
-			boxed, err := enc.slot(out[idx], typ.Returns[idx], f.holders[idx])
+			boxed, err := enc.slot(out[idx], f.holders[idx])
 			if err != nil {
-				enc.release()
 				return 0, nil, fmt.Errorf("function return %d: %w", idx, err)
 			}
-			results[idx] = boxed
+			enc.words = append(enc.words, boxed)
 		}
+		copy(results, enc.words)
 		enc.give(results[:len(out)])
 		return len(typ.Returns), nil, nil
 	})
@@ -566,32 +665,24 @@ func (e *Encoder) scalar(k reflect.Kind, p unsafe.Pointer) (types.Boxed, error) 
 	return 0, fmt.Errorf("%w: %s", ErrUnsupportedMarshalType, k)
 }
 
-// slot converts the Go value v into a slot of typ, the form a declared VM
-// signature holds a parameter or a result in. The conversion reads v through a
-// pointer to a Go value of v's type: the optional holder, which a caller that
-// converts repeatedly owns and reuses, or else a fresh one. A primitive Go kind
-// compiles its slot form directly, which is typ by construction; any other
-// converts to a standalone value and narrows it to typ.
-func (e *Encoder) slot(v reflect.Value, typ types.Type, holders ...reflect.Value) (types.Boxed, error) {
+// slot converts the Go value v into the slot form of its type, which is the one
+// a declared VM signature holds a parameter or a result in. The conversion reads
+// v through a pointer to a Go value of v's type: the optional holder, which a
+// caller that converts repeatedly owns and reuses, or else a fresh one, which a
+// conversion that keeps the pointer always gets.
+func (e *Encoder) slot(v reflect.Value, holders ...reflect.Value) (types.Boxed, error) {
+	c, err := e.registry.conversion(v.Type())
+	if err != nil {
+		return 0, err
+	}
 	holder := reflect.Value{}
-	if len(holders) > 0 {
+	if len(holders) > 0 && !c.keeps() {
 		holder = holders[0]
 	} else {
 		holder = reflect.New(v.Type())
 	}
 	holder.Elem().Set(v)
-	c, err := e.registry.conversion(v.Type())
-	if err != nil {
-		return 0, err
-	}
-	if c.kind != reflect.Invalid {
-		return c.box(e, holder.UnsafePointer())
-	}
-	val, err := c.value(e, holder.UnsafePointer())
-	if err != nil {
-		return 0, err
-	}
-	return e.boxAs(val, typ)
+	return c.box(e, holder.UnsafePointer())
 }
 
 // boxAs narrows a standalone value into a slot of typ, publishing a heap ref when
@@ -626,10 +717,19 @@ func (e *Encoder) boxAs(val types.Value, typ types.Type) (types.Boxed, error) {
 			return types.BoxF64(f), nil
 		}
 	case types.KindRef:
-		if err := assignable(val, typ); err != nil {
+		// Boxed before it is checked, so that the end of the conversion releases
+		// a value that does not fit.
+		w, err := e.box(val)
+		if err != nil || w == types.BoxedNull {
+			return w, err
+		}
+		if w.IsRef() && !e.interp.heap.Alive(w.Ref()) {
+			return 0, ErrSegmentationFault
+		}
+		if err := assignable(e.interp.value(w), typ); err != nil {
 			return 0, err
 		}
-		return e.ref(val)
+		return w, nil
 	}
 	return 0, fmt.Errorf("%w: target=%s", ErrTypeMismatch, typ)
 }
@@ -679,65 +779,8 @@ func (e *Encoder) leave(v visit) {
 	delete(e.seen, v)
 }
 
-// mapKey selects how a Go key boxes, from the key kind the map type already
-// fixed. A key that does not fit the kind is an error; one the map does not
-// accept is the caller's.
-func mapKey(mt *types.MapType, key *conversion) func(*Encoder, unsafe.Pointer) (types.Boxed, error) {
-	switch mt.KeyKind {
-	case types.KindI1, types.KindI8, types.KindI32, types.KindI64:
-		return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			val, err := key.value(e, p)
-			if err != nil {
-				return 0, err
-			}
-			n, err := keyInt(val, mt.Key)
-			if err != nil {
-				return 0, err
-			}
-			switch mt.KeyKind {
-			case types.KindI1:
-				return types.BoxI1(n != 0), nil
-			case types.KindI8:
-				return types.BoxI8(int8(n)), nil
-			case types.KindI32:
-				if n < math.MinInt32 || n > math.MaxInt32 {
-					return 0, fmt.Errorf("%w: %d overflows i32", ErrValueOverflow, n)
-				}
-				return types.BoxI32(int32(n)), nil
-			}
-			return e.boxI64(n)
-		}
-	case types.KindF32, types.KindF64:
-		return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			val, err := key.value(e, p)
-			if err != nil {
-				return 0, err
-			}
-			f, err := keyFloat(val, mt.Key)
-			if err != nil {
-				return 0, err
-			}
-			if mt.KeyKind == types.KindF32 {
-				return types.BoxF32(float32(f)), nil
-			}
-			return types.BoxF64(f), nil
-		}
-	case types.KindRef, types.KindAny:
-		return func(e *Encoder, p unsafe.Pointer) (types.Boxed, error) {
-			val, err := key.value(e, p)
-			if err != nil {
-				return 0, err
-			}
-			return e.box(val)
-		}
-	}
-	return func(*Encoder, unsafe.Pointer) (types.Boxed, error) {
-		return 0, fmt.Errorf("%w: map key type=%s", ErrUnsupportedMarshalType, mt.Key)
-	}
-}
-
-// box holds val the way the VM holds a value on its stack, so a key or an
-// element reaches a map in the same form an opcode would hand it over. It is the
+// box holds val the way the VM holds a value on its stack, so a value reaches a
+// slot in the same form an opcode would hand it over. It is the
 // error-returning counterpart of (*Interpreter).box, which panics on heap
 // exhaustion where conversion must report it.
 func (e *Encoder) box(val types.Value) (types.Boxed, error) {
@@ -754,7 +797,8 @@ func (e *Encoder) box(val types.Value) (types.Boxed, error) {
 }
 
 // ref publishes val as a heap reference, reusing one it already carries or the
-// slot that already holds it, which it takes a reference to.
+// slot that already holds it, which it takes a reference to. A Keyer the
+// conversion names by its Go value is a value reference.
 func (e *Encoder) ref(val types.Value) (types.Boxed, error) {
 	if val == nil || types.IsNull(val) {
 		return types.BoxedNull, nil
@@ -768,10 +812,17 @@ func (e *Encoder) ref(val types.Value) (types.Boxed, error) {
 	case types.Ref:
 		return e.retain(int(v))
 	default:
+		var w types.Boxed
+		var err error
 		if addr := e.interp.owner(val); addr >= 0 {
-			return e.retain(addr)
+			w, err = e.retain(addr)
+		} else {
+			w, err = e.alloc(val)
 		}
-		return e.alloc(val)
+		if _, ok := val.(types.Keyer); ok {
+			w = w.ToValue()
+		}
+		return w, err
 	}
 }
 

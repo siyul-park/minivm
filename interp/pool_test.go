@@ -475,13 +475,13 @@ func TestPool_Get(t *testing.T) {
 	})
 	t.Run("a pooled interpreter does not compile again what another invalidated for good", func(t *testing.T) {
 		testenv.MustHaveJIT(t)
-		// ARRAY_NEW is never served natively, so f's native code exits on
+		// A fill of a host array is never served natively, so f's native code exits on
 		// every iteration until its ledger refuses it, with no profile moved.
 		b := instr.NewBuilder()
 		header, done := b.Label(), b.Label()
 		b.Bind(header)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+		b.Emit(instr.CONST_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_FILL)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(header)
 		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 		body, err := b.Assemble()
@@ -492,7 +492,7 @@ func TestPool_Get(t *testing.T) {
 			Code:   instr.Marshal(body),
 		}
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
-			program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+			program.WithConstants(f, hostArray(t)))
 		profiler := prof.New()
 		p, err := interp.NewPool(prog, 2, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
 		require.NoError(t, err)

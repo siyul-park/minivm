@@ -73,9 +73,10 @@ func TestTypeOf(t *testing.T) {
 			instr.CONST_GET:    "uses the constant value kind",
 			instr.UPVAL_GET:    "uses the declared capture kind",
 			instr.STRUCT_NEW:   "uses the declared struct field count",
-			instr.ARRAY_APPEND: "stops dataflow at its stack-counted arity",
-			instr.MAP_NEW:      "stops dataflow at its stack-counted arity",
-			instr.CLOSURE_NEW:  "stops dataflow at its capture-counted arity",
+			instr.ARRAY_NEW:    "uses the constant count on the stack",
+			instr.ARRAY_APPEND: "uses the constant count on the stack",
+			instr.MAP_NEW:      "uses the constant count on the stack",
+			instr.CLOSURE_NEW:  "uses the constant callee's captures",
 			instr.SUSPEND:      "uses the tag's declared params and returns",
 			instr.RESUME:       "uses the continuation's static signature and the clause tags",
 			instr.RESUME_THROW: "uses the continuation's static signature and the clause tags",
@@ -209,6 +210,16 @@ func TestOpcode_Traps(t *testing.T) {
 	t.Run("marks resume and resume_throw, which trap on a consumed, running, or mistyped continuation", func(t *testing.T) {
 		require.True(t, instr.RESUME.Traps())
 		require.True(t, instr.RESUME_THROW.Traps())
+	})
+
+	t.Run("marks ref.eq and ref.ne, which trap on a comparison that reaches too much", func(t *testing.T) {
+		require.True(t, instr.REF_EQ.Traps())
+		require.True(t, instr.REF_NE.Traps())
+	})
+
+	t.Run("marks ref.to_value and ref.to_pointer, which trap on an object without the form", func(t *testing.T) {
+		require.True(t, instr.REF_TO_VALUE.Traps())
+		require.True(t, instr.REF_TO_POINTER.Traps())
 	})
 
 	t.Run("leaves an operation total over its operands unmarked", func(t *testing.T) {

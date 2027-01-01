@@ -45,6 +45,16 @@ func TestItab(t *testing.T) {
 	})
 }
 
+func TestTypeItab(t *testing.T) {
+	t.Run("equals the first word of a map type's key", func(t *testing.T) {
+		typ := types.NewMapType(types.NewStructType(types.NewStructField(types.TypeI32())), types.TypeI32())
+		word := *(*uintptr)(unsafe.Add(unsafe.Pointer(typ), jit.OffsetMapTypeKey))
+
+		require.Equal(t, word, jit.TypeItab((*types.StructType)(nil)))
+		require.NotEqual(t, word, jit.TypeItab(types.TypeString()))
+	})
+}
+
 func TestStride(t *testing.T) {
 	tests := []struct {
 		kind types.Kind

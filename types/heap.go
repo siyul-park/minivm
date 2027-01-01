@@ -55,9 +55,34 @@ type Hooks struct {
 	Collect func(slots, freed int)
 }
 
-const heapRunway = 64
+const (
+	heapRunway = 64
+	// compareLimit bounds one comparison or hash of value references: each
+	// struct, array of references, field and element it visits costs one, and
+	// each compareBytes of a String or of a scalar array's elements another.
+	// Only visiting a field or element past the limit exceeds it, so a String or
+	// scalar array is always compared and hashed whole.
+	compareLimit = 1 << 16
+	compareBytes = 64
+	// truncated is the budget of a hash that stopped at the limit.
+	truncated = math.MinInt
+)
 
-var errHook = errors.New("types: heap hook is not set")
+// How a key matches a stored word, as hash decides.
+const (
+	matchWord    byte = iota // words only
+	matchContent             // the same word, or as Heap.Equal does
+	matchRule                // only as Heap.Equal does, the same word included
+	matchNone                // never: it holds a NaN
+)
+
+var (
+	// ErrCompareLimit is the panic of a comparison or hash of value references
+	// that reaches too much, as one that holds itself does.
+	ErrCompareLimit = errors.New("comparison limit exceeded")
+
+	errHook = errors.New("types: heap hook is not set")
+)
 
 // NewHeap returns an empty heap with room for capacity values that holds at
 // most limit slots, or any number when limit is 0.
@@ -367,6 +392,39 @@ func (h *Heap) Bases() (objects, rc uintptr) {
 	return uintptr(unsafe.Pointer(unsafe.SliceData(h.objects))), uintptr(unsafe.Pointer(unsafe.SliceData(h.rc)))
 }
 
+// Equal reports whether x and y are equal, as map keys are, by the rule of
+// Go's ==. i1, i8, and i32 are one integer kind, in which a nonzero i1 is 1,
+// and an I64 cell equals its integer; other scalars of different kinds differ.
+// -0 equals +0, and a NaN equals nothing.
+//
+// A String and an I64 cell compare by content. Any other reference is a pointer
+// or a value reference (Boxed.ByValue), and one of each is unequal. Two pointers
+// are equal when they are the same word. Two value references to structs or
+// arrays of equal types compare fields and elements by their own words under
+// this rule, and two to Keyers by Equal. So a value reference holding a NaN
+// equals nothing, itself included. A value reference to anything else compares
+// as its word.
+//
+// It panics with ErrCompareLimit when the comparison takes too long.
+func (h *Heap) Equal(x, y Boxed) bool {
+	budget := compareLimit
+	return h.equal(x, y, &budget)
+}
+
+// Forms reports whether v can be a pointer and whether it can be a value
+// reference. A scalar, a String, and an I64 cell are values only; a struct, an
+// array, and a Keyer can be either; anything else is a pointer only; null is
+// both.
+func (h *Heap) Forms(v Boxed) (pointer, value bool) {
+	switch {
+	case v.Kind() != KindRef:
+		return false, true
+	case v.Ref() == 0:
+		return true, true
+	}
+	return forms(h.At(v.Ref()))
+}
+
 // exhaust calls Hooks.Exhaust for Add of v, and releases what v references
 // when it panics.
 func (h *Heap) exhaust(v Value) {
@@ -601,4 +659,290 @@ func (h *Heap) refs(v Value) []Ref {
 	}
 	h.refbuf = t.Refs(h.refbuf[:0])
 	return h.refbuf
+}
+
+// content returns the value the reference v names and whether it compares by
+// content.
+func (h *Heap) content(v Boxed) (Value, bool) {
+	x := h.At(v.Ref())
+	pointer, value := forms(x)
+	return x, value && (!pointer || v.ByValue())
+}
+
+// forms is Forms of the object x.
+func forms(x Value) (pointer, value bool) {
+	switch x.(type) {
+	case String, I64:
+		return false, true
+	case *Struct, *Array, TypedArray[bool], TypedArray[int8], TypedArray[int32], TypedArray[int64], TypedArray[float32], TypedArray[float64], Keyer:
+		return true, true
+	default:
+		return true, false
+	}
+}
+
+// equal is Equal within budget. The bytes of a String are charged when they
+// are compared, so no comparison costs more than the hash of either side.
+func (h *Heap) equal(x, y Boxed, budget *int) bool {
+	if x.Kind() == KindRef && y.Kind() == KindRef {
+		switch a := h.At(x.Ref()).(type) {
+		case String:
+			b, ok := h.At(y.Ref()).(String)
+			if !ok || len(a) != len(b) {
+				return false
+			}
+			*budget -= len(a) / compareBytes
+			return a == b
+		case I64:
+			b, ok := h.At(y.Ref()).(I64)
+			return ok && a == b
+		}
+		if x.ByValue() != y.ByValue() {
+			return false
+		}
+		if x.ByValue() {
+			switch a := h.At(x.Ref()).(type) {
+			case *Struct:
+				b, ok := h.At(y.Ref()).(*Struct)
+				return ok && a.Typ.Equals(b.Typ) && h.equalFields(a, b, budget)
+			case *Array:
+				b, ok := h.At(y.Ref()).(*Array)
+				return ok && h.equalElements(a, b, budget)
+			case TypedArray[bool]:
+				return equalTyped(a, h.At(y.Ref()), budget)
+			case TypedArray[int8]:
+				return equalTyped(a, h.At(y.Ref()), budget)
+			case TypedArray[int32]:
+				return equalTyped(a, h.At(y.Ref()), budget)
+			case TypedArray[int64]:
+				return equalTyped(a, h.At(y.Ref()), budget)
+			case TypedArray[float32]:
+				return equalTyped(a, h.At(y.Ref()), budget)
+			case TypedArray[float64]:
+				return equalTyped(a, h.At(y.Ref()), budget)
+			case Keyer:
+				b, ok := h.At(y.Ref()).(Keyer)
+				return ok && a.Equal(b)
+			}
+		}
+		return x == y
+	}
+	x, nan := h.fold(x)
+	y, _ = h.fold(y)
+	return !nan && x == y
+}
+
+// equalFields compares the fields of two structs of equal types.
+func (h *Heap) equalFields(a, b *Struct, budget *int) bool {
+	*budget -= 1 + len(a.Typ.Fields)
+	for i, f := range a.Typ.Fields {
+		if *budget < 0 {
+			panic(ErrCompareLimit)
+		}
+		if f.Kind == KindRef {
+			if !h.equal(Boxed(a.Raw(i)), Boxed(b.Raw(i)), budget) {
+				return false
+			}
+			continue
+		}
+		x, nan := scalarWord(f.Kind, a.Raw(i))
+		if y, _ := scalarWord(f.Kind, b.Raw(i)); nan || x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// equalElements compares the elements of two arrays of references.
+func (h *Heap) equalElements(a, b *Array, budget *int) bool {
+	if len(a.elems) != len(b.elems) || !a.Typ.Equals(b.Typ) {
+		return false
+	}
+	*budget -= 1 + len(a.elems)
+	for i := range a.elems {
+		if *budget < 0 {
+			panic(ErrCompareLimit)
+		}
+		if !h.equal(a.elems[i], b.elems[i], budget) {
+			return false
+		}
+	}
+	return true
+}
+
+// hash returns the folded word of v, its base hash, consistent with Equal, and
+// how it matches a stored word. The hash of a scalar is its word, of a String
+// its content hash, of an I64 cell its value: native code computes the same.
+// The budget is truncated when the hash stopped at the limit.
+func (h *Heap) hash(v Boxed, budget *int) (Boxed, uint64, byte) {
+	if v.Kind() != KindRef {
+		v, nan := h.fold(v)
+		if nan {
+			return v, uint64(v), matchNone
+		}
+		return v, uint64(v), matchWord
+	}
+	object := h.At(v.Ref())
+	switch x := object.(type) {
+	case String:
+		*budget -= len(x) / compareBytes
+		return v, x.Hash(), matchContent
+	case I64:
+		if IsBoxable(int64(x)) {
+			v = BoxI64(int64(x))
+			return v, uint64(v), matchWord
+		}
+		return v, uint64(x), matchContent
+	}
+	if !v.ByValue() {
+		return v, uint64(v), matchWord
+	}
+	var sum uint64
+	var nan bool
+	switch x := object.(type) {
+	case *Struct:
+		sum, nan = h.hashFields(x, budget)
+	case *Array:
+		sum, nan = h.hashElements(x, budget)
+	case TypedArray[bool]:
+		sum, nan = hashTyped(x, budget)
+	case TypedArray[int8]:
+		sum, nan = hashTyped(x, budget)
+	case TypedArray[int32]:
+		sum, nan = hashTyped(x, budget)
+	case TypedArray[int64]:
+		sum, nan = hashTyped(x, budget)
+	case TypedArray[float32]:
+		sum, nan = hashTyped(x, budget)
+	case TypedArray[float64]:
+		sum, nan = hashTyped(x, budget)
+	case Keyer:
+		return v, x.Hash(), matchRule
+	default:
+		return v, uint64(v), matchWord
+	}
+	if nan {
+		return v, sum, matchNone
+	}
+	return v, sum, matchRule
+}
+
+// hashFields mixes the fields of a struct in order and reports whether
+// one holds a NaN.
+func (h *Heap) hashFields(s *Struct, budget *int) (sum uint64, nan bool) {
+	*budget -= 1 + len(s.Typ.Fields)
+	sum = hashkey ^ uint64(len(s.Typ.Fields))
+	for i, f := range s.Typ.Fields {
+		if *budget < 0 {
+			*budget = truncated
+			break
+		}
+		var word uint64
+		var none bool
+		if f.Kind == KindRef {
+			var match byte
+			_, word, match = h.hash(Boxed(s.Raw(i)), budget)
+			none = match == matchNone
+		} else {
+			word, none = scalarWord(f.Kind, s.Raw(i))
+		}
+		sum, nan = mix(word^HashMix1, sum^HashMix0), nan || none
+	}
+	return sum, nan
+}
+
+// hashElements mixes the elements of an array of references in order and reports
+// whether one holds a NaN.
+func (h *Heap) hashElements(a *Array, budget *int) (sum uint64, nan bool) {
+	*budget -= 1 + len(a.elems)
+	sum = hashkey ^ uint64(len(a.elems))
+	for _, e := range a.elems {
+		if *budget < 0 {
+			*budget = truncated
+			break
+		}
+		_, word, match := h.hash(e, budget)
+		sum, nan = mix(word^HashMix1, sum^HashMix0), nan || match == matchNone
+	}
+	return sum, nan
+}
+
+// fold returns the one word v shares with the scalars equal to it: i1 and i8
+// retag to i32, -0 is +0, and an I64 cell that fits inline is its integer. It
+// also reports whether v is a NaN.
+func (h *Heap) fold(v Boxed) (Boxed, bool) {
+	switch v.Kind() {
+	case KindI1:
+		return BoxI32(int32(min(uint64(v)&VMask, 1))), false
+	case KindI8, KindI32:
+		return BoxI32(v.I32()), false
+	case KindF32:
+		if f := v.F32(); f == 0 {
+			return BoxF32(0), false
+		} else if f != f {
+			return v, true
+		}
+	case KindF64:
+		if f := v.F64(); f == 0 {
+			return BoxF64(0), false
+		} else if f != f {
+			return v, true
+		}
+	case KindRef:
+		if i, ok := h.At(v.Ref()).(I64); ok && IsBoxable(int64(i)) {
+			return BoxI64(int64(i)), false
+		}
+	}
+	return v, false
+}
+
+// equalTyped compares a with other by Go's ==, charging its bytes once other is
+// an array of the same type and length.
+func equalTyped[T Scalar](a TypedArray[T], other Value, budget *int) bool {
+	b, ok := other.(TypedArray[T])
+	if !ok || len(a) != len(b) {
+		return false
+	}
+	var zero T
+	*budget -= len(a) * int(unsafe.Sizeof(zero)) / compareBytes
+	return slices.Equal(a, b)
+}
+
+// hashTyped mixes the elements of a in order and reports whether one is a NaN.
+func hashTyped[T Scalar](a TypedArray[T], budget *int) (sum uint64, nan bool) {
+	var zero T
+	*budget -= len(a) * int(unsafe.Sizeof(zero)) / compareBytes
+	sum = hashkey ^ uint64(len(a))
+	kind := a.Type().(*ArrayType).ElemKind
+	for i := range a {
+		word, none := scalarWord(kind, a.word(i))
+		sum, nan = mix(word^HashMix1, sum^HashMix0), nan || none
+	}
+	return sum, nan
+}
+
+// scalarWord returns the word a scalar field or element of kind compares by,
+// from its stored word, and whether it is a NaN.
+func scalarWord(kind Kind, word uint64) (uint64, bool) {
+	switch kind {
+	case KindI1:
+		return uint64(min(uint32(word), 1)), false
+	case KindI8:
+		return uint64(uint8(word)), false
+	case KindI32:
+		return uint64(uint32(word)), false
+	case KindF32:
+		f := math.Float32frombits(uint32(word))
+		if f == 0 {
+			return 0, false
+		}
+		return uint64(uint32(word)), f != f
+	case KindF64:
+		f := math.Float64frombits(word)
+		if f == 0 {
+			return 0, false
+		}
+		return word, f != f
+	}
+	return word, false
 }

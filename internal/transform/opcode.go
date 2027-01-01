@@ -150,6 +150,8 @@ var rows = func() []row {
 	plain(instr.REF_CAST, ssa.OpRefCast, 0)
 	plain(instr.REF_EQ, ssa.OpRefCmp, ssa.CondEQ)
 	plain(instr.REF_NE, ssa.OpRefCmp, ssa.CondNE)
+	plain(instr.REF_TO_VALUE, ssa.OpRefToValue, 0)
+	plain(instr.REF_TO_POINTER, ssa.OpRefToPointer, 0)
 	plain(instr.STRING_LEN, ssa.OpStringLen, 0)
 	plain(instr.STRING_EQ, ssa.OpStringCmp, ssa.CondEQ)
 	plain(instr.STRING_NE, ssa.OpStringCmp, ssa.CondNE)

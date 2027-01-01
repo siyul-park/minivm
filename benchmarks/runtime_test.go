@@ -88,7 +88,7 @@ func benchmarkScripts(b *testing.B, spec registry.Spec, want int32) {
 	if source.Python != "" {
 		b.Run("gpython", func(b *testing.B) {
 			switch spec.Name {
-			case "map-ops", "map-churn", "map-iter":
+			case "map-ops", "map-churn", "map-iter", "map-tuple":
 				b.Skip("gpython dicts accept only string keys")
 			}
 			benchmarkGpython(b, source.Python, spec.Host, want)

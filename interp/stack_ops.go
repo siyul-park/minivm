@@ -97,6 +97,32 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
+	instr.REF_TO_VALUE: func(c *stackCompiler) func(i *Interpreter) {
+		c.ip++
+		return func(i *Interpreter) {
+			if i.depth() < 1 {
+				panic(ErrStackUnderflow)
+			}
+			x := i.stack[i.sp-1]
+			result := refToValue(i, x)
+			i.stack[i.sp-1] = result
+			i.heap.Release(x)
+			i.fr.ip += 1
+		}
+	},
+	instr.REF_TO_POINTER: func(c *stackCompiler) func(i *Interpreter) {
+		c.ip++
+		return func(i *Interpreter) {
+			if i.depth() < 1 {
+				panic(ErrStackUnderflow)
+			}
+			x := i.stack[i.sp-1]
+			result := refToPointer(i, x)
+			i.stack[i.sp-1] = result
+			i.heap.Release(x)
+			i.fr.ip += 1
+		}
+	},
 	instr.I32_CONST: stackI32Const,
 	instr.I32_ADD: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
