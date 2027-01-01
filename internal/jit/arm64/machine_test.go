@@ -1544,6 +1544,8 @@ func TestMachine_Lower(t *testing.T) {
 		add(of(ssa.OpFloatBitcast, 15, 4))
 		add(with(of(ssa.OpRefCmp, 14, 9, 10), ssa.Shape{}, ssa.CondEQ))
 		add(of(ssa.OpRefIsNull, 14, 9))
+		add(of(ssa.OpRefToValue, 9, 10))
+		add(of(ssa.OpRefToPointer, 9, 10))
 		add(with(of(ssa.OpRefTest, 14, 9), ssa.Shape{Elem: types.KindI32}, 0))
 		add(with(of(ssa.OpRefCast, 3, 9), ssa.Shape{Elem: types.KindI32}, 0))
 		add(with(of(ssa.OpStringCmp, 14, 9, 10), ssa.Shape{}, ssa.CondEQ))
@@ -2386,9 +2388,6 @@ func TestMachine_Lower(t *testing.T) {
 		}},
 		{"i64.le_u 9", i64, 9, ssa.OpIntCmp, ssa.CondULE, false, false, func(x, y asm.VReg) []asm.Instruction {
 			return []asm.Instruction{target.CMPI(x, 9), target.CSET(reg(ssa.TypeI1, 3), target.CondLS)}
-		}},
-		{"ref.eq 3", ssa.TypeRef, 3, ssa.OpRefCmp, ssa.CondEQ, false, false, func(x, y asm.VReg) []asm.Instruction {
-			return []asm.Instruction{target.CMPI(x, 3), target.CSET(reg(ssa.TypeI1, 3), target.CondEQ)}
 		}},
 		{"ref.ne null", ssa.TypeRef, uint64(types.BoxedNull), ssa.OpRefCmp, ssa.CondNE, false, false, func(x, y asm.VReg) []asm.Instruction {
 			return []asm.Instruction{target.CMP(x, y), target.CSET(reg(ssa.TypeI1, 3), target.CondNE)}
@@ -3693,12 +3692,11 @@ func TestMachine_Lower(t *testing.T) {
 			lower: true,
 		},
 		{
-			name: "ref.test of an array type of a scalar admits the typed array of its kind by itab alone, and an array by declared type",
+			name: "ref.test of an array type of a scalar admits the typed array of its kind by itab alone",
 			regs: regs{1: ssa.TypeRef, 2: ssa.TypeI1},
 			op:   ssa.Operation{Op: ssa.OpRefTest, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32, Index: 3, Type: castArray.Type}, Args: []ssa.Value{1}, Results: []ssa.Value{2}},
 			rows: reference(reg(ssa.TypeI1, 2), []repr{
 				{jit.Itab(types.TypedArray[int32](nil)), noType},
-				{jit.Itab((*types.Array)(nil)), jit.OffsetArrayTyp},
 			}, castArray.Type, asm.Label(6), exit, resume, false),
 			lower: true,
 		},
@@ -4384,48 +4382,64 @@ func TestMachine_Lower(t *testing.T) {
 			target.ADD(dst, target.X16, dst),
 		}
 	}
-	// anyKey derives the key of a reference operand of an any map, which is a
-	// boxed word of unknown kind: the registers from from on are the word, the
-	// base hash, the pointer, and the size (-1 for a key that is no String), then
-	// the String's heap slot, data, size, and pointer, and the eleven of its hash.
-	// The labels are the dispatch's seven (the i1 path's last), then the hash's five; nan is where a NaN goes.
-	// An I64 cell of a wide value takes the register after the hash's.
-	anyKey := func(ref asm.Reg, from int, labels [7]asm.Label, hashLabels [5]asm.Label, nan asm.Label) []asm.Instruction {
-		word, base, ptr, size, cell := vr(from), vr(from+1), vr(from+2), vr(from+3), vr(from+19)
-		small, refer, same, other, ident, done, flag := labels[0], labels[1], labels[2], labels[3], labels[4], labels[5], labels[6]
-		rows := []asm.Instruction{
-			target.MOVN(size, 0, 0), target.MOVZ(ptr, 0, 0),
-			target.LSRI(target.X16, ref, 49),
-		}
+	// foldRows is the word a boxed scalar of unknown kind compares by, in dst,
+	// from the word: a reference branches to refer and a NaN to nan. The labels
+	// are the f32's, the i8 and i32's, the i64's, the i1's, and the end.
+	foldRows := func(word asm.Reg, dst asm.VReg, refer, nan asm.Label, labels [5]asm.Label) []asm.Instruction {
+		f32, small, same, flag, done := labels[0], labels[1], labels[2], labels[3], labels[4]
+		rows := []asm.Instruction{target.LSRI(target.X16, word, 49)}
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI32)>>49)...)
 		rows = append(rows,
 			target.SUB(target.X16, target.X16, target.X17),
 			target.CMPI(target.X16, 1), target.BCondLabel(target.CondLS, small),
 			target.CMNI(target.X16, 1), target.BCondLabel(target.CondEQ, refer),
 			target.CMNI(target.X16, 2), target.BCondLabel(target.CondEQ, same),
-			target.CMNI(target.X16, 3), target.BCondLabel(target.CondEQ, exit),
+			target.CMNI(target.X16, 3), target.BCondLabel(target.CondEQ, f32),
 			target.CMPI(target.X16, 2), target.BCondLabel(target.CondEQ, flag),
-			target.LSLI(target.X16, ref, 1),
+			target.LSLI(target.X16, word, 1),
 		)
 		rows = append(rows, target.LDI(target.X17, 0xFFE0<<48)...)
 		rows = append(rows,
 			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondHI, nan),
-			target.CMPI(target.X16, 0), target.CSEL(word, target.XZR, ref, target.CondEQ),
-			target.MOV(base, word), target.BLabel(done),
+			target.CMPI(target.X16, 0), target.CSEL(dst, target.XZR, word, target.CondEQ),
+			target.BLabel(done),
 			// small
-			target.UXTW(word, ref),
+			target.UXTW(dst, word),
 		)
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI32))...)
 		rows = append(rows,
-			target.ORR(word, word, target.X17), target.MOV(base, word), target.BLabel(done),
+			target.ORR(dst, dst, target.X17), target.BLabel(done),
 			// i1
-			target.TSTI(ref, types.VMask), target.CSET(word, target.CondNE),
+			target.TSTI(word, types.VMask), target.CSET(dst, target.CondNE),
 		)
 		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI32))...)
-		rows = append(rows,
-			target.ORR(word, word, target.X17), target.MOV(base, word), target.BLabel(done),
+		rows = append(rows, target.ORR(dst, dst, target.X17), target.BLabel(done))
+		// f32
+		rows = append(rows, target.LSLI(target.X16, word, 33))
+		rows = append(rows, target.LDI(target.X17, 0xFF<<56)...)
+		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondHI, nan))
+		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindF32))...)
+		return append(rows,
+			target.CMPI(target.X16, 0), target.CSEL(dst, target.X17, word, target.CondEQ), target.BLabel(done),
 			// same
-			target.MOV(word, ref), target.MOV(base, ref), target.BLabel(done),
+			target.MOV(dst, word),
+		)
+	}
+	// anyKey derives the key of a reference operand of an any map, which is a
+	// boxed word of unknown kind: the registers from from on are the word, the
+	// base hash, the pointer, and the size (-1 for a key that is no String), then
+	// the String's heap slot, data, size, and pointer, and the eleven of its hash.
+	// The labels are the dispatch's four (a reference's, then another object's,
+	// an identity object's, and the end), the fold's five, then the hash's five;
+	// nan is where a NaN goes. An I64 cell of a wide value takes the register
+	// after the hash's.
+	anyKey := func(ref asm.Reg, from int, labels [9]asm.Label, hashLabels [5]asm.Label, nan asm.Label) []asm.Instruction {
+		word, base, ptr, size, cell := vr(from), vr(from+1), vr(from+2), vr(from+3), vr(from+19)
+		refer, other, ident, done := labels[0], labels[1], labels[2], labels[3]
+		rows := []asm.Instruction{target.MOVN(size, 0, 0), target.MOVZ(ptr, 0, 0)}
+		rows = append(rows, foldRows(ref, word, refer, nan, [5]asm.Label{labels[4], labels[5], labels[6], labels[7], labels[8]})...)
+		rows = append(rows,
+			target.MOV(base, word), target.BLabel(done),
 			// reference
 			target.SBFX(target.X16, ref, 0, 32), target.CBZLabel(target.X16, exit),
 		)
@@ -4436,14 +4450,14 @@ func TestMachine_Lower(t *testing.T) {
 		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
 		rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, ident))
 		rows = append(rows, heapOf(ref, cell)...)
-		rows = append(rows,
+		return append(rows,
 			target.LDR(cell, cell, int16(jit.OffsetData)), target.LDR(cell, cell, 0),
 			target.SBFX(target.X16, cell, 0, types.VBits), target.CMP(target.X16, cell), target.BCondLabel(target.CondEQ, exit),
 			target.MOV(word, ref), target.MOV(base, cell), target.MOV(ptr, cell), target.MOVN(size, 1, 0), target.BLabel(done),
 			// identity
+			target.TSTI(ref, uint64(types.ValueBit)), target.BCondLabel(target.CondNE, exit),
 			target.MOV(word, ref), target.MOV(base, ref),
 		)
-		return rows
 	}
 	// longContent is the probe's check of a tag hit whose word differs from a wide
 	// key's: a slot holding an I64 cell of the key's value (ptr) is a hit.
@@ -4528,8 +4542,8 @@ func TestMachine_Lower(t *testing.T) {
 	// comparison's 20 to 24.
 	anyGet := func(ref, dst asm.VReg, key asm.Reg) []asm.Instruction {
 		w := layout(2, 23, false)
-		rows := slices.Concat(tableOf(ref, 1), anyKey(key, 3, [7]asm.Label{5, 6, 7, 8, 9, 10, 11}, [5]asm.Label{12, 13, 14, 15, 16}, 3), words(w), home(w, vr(4)),
-			probe(w, vr(3), 17, 18, 2, 3, anyContent(vr(w.word), w.word+1, vr(5), vr(6), 18, 2, 19, [5]asm.Label{20, 21, 22, 23, 24})...))
+		rows := slices.Concat(tableOf(ref, 1), anyKey(key, 3, [9]asm.Label{5, 6, 7, 8, 9, 10, 11, 12, 13}, [5]asm.Label{14, 15, 16, 17, 18}, 3), words(w), home(w, vr(4)),
+			probe(w, vr(3), 19, 20, 2, 3, anyContent(vr(w.word), w.word+1, vr(5), vr(6), 20, 2, 21, [5]asm.Label{22, 23, 24, 25, 26})...))
 		return append(rows, target.LDR(dst, vr(w.slot), 8), target.BLabel(4), target.LDR(dst, vr(2), offset(jit.OffsetMapZero)))
 	}
 	// anySet is map.set of a reference operand in an any map and an i32 value in
@@ -4539,13 +4553,13 @@ func TestMachine_Lower(t *testing.T) {
 	// A miss counts one more reference to the key word, after it bridges a wide key.
 	anySet := func(ref asm.VReg, key asm.Reg, value asm.Reg) []asm.Instruction {
 		w := layout(3, 24, true)
-		w.step = 24
-		rows := slices.Concat(box32(reg(i32, 4)), tableOf(ref, 2), anyKey(key, 4, [7]asm.Label{4, 5, 6, 7, 8, 9, 10}, [5]asm.Label{11, 12, 13, 14, 15}, exit), words(w), home(w, vr(5)),
+		w.step = 26
+		rows := slices.Concat(box32(reg(i32, 4)), tableOf(ref, 2), anyKey(key, 4, [9]asm.Label{4, 5, 6, 7, 8, 9, 10, 11, 12}, [5]asm.Label{13, 14, 15, 16, 17}, exit), words(w), home(w, vr(5)),
 			[]asm.Instruction{target.MOVN(vr(w.free), 0, 0)},
-			probe(w, vr(4), 16, 17, 2, 3, anyContent(vr(w.word), w.word+1, vr(6), vr(7), 17, 2, 18, [5]asm.Label{19, 20, 21, 22, 23})...))
+			probe(w, vr(4), 18, 19, 2, 3, anyContent(vr(w.word), w.word+1, vr(6), vr(7), 19, 2, 20, [5]asm.Label{21, 22, 23, 24, 25})...))
 		rows = append(rows, target.CMNI(vr(7), 2), target.BCondLabel(target.CondEQ, exit))
 		rows = append(rows, insert(w, w.word+9, vr(4), value)...)
-		rows = append(rows, retained(vr(4), 25)...)
+		rows = append(rows, retained(vr(4), 27)...)
 		return append(rows, target.BLabel(resume), target.STR(value, vr(w.slot), 8))
 	}
 	// anyDelete is map.delete of a reference operand in an any map: a hit releases
@@ -4553,8 +4567,8 @@ func TestMachine_Lower(t *testing.T) {
 	anyDelete := func(ref asm.VReg, key asm.VReg) []asm.Instruction {
 		w := layout(2, 23, false)
 		state, count, stored := w.word+9, w.word+10, w.word+11
-		rows := slices.Concat(tableOf(ref, 1), anyKey(key, 3, [7]asm.Label{4, 5, 6, 7, 8, 9, 10}, [5]asm.Label{11, 12, 13, 14, 15}, 3), words(w), home(w, vr(4)),
-			probe(w, vr(3), 16, 17, 2, 3, anyContent(vr(w.word), w.word+1, vr(5), vr(6), 17, 2, 18, [5]asm.Label{19, 20, 21, 22, 23})...))
+		rows := slices.Concat(tableOf(ref, 1), anyKey(key, 3, [9]asm.Label{4, 5, 6, 7, 8, 9, 10, 11, 12}, [5]asm.Label{13, 14, 15, 16, 17}, 3), words(w), home(w, vr(4)),
+			probe(w, vr(3), 18, 19, 2, 3, anyContent(vr(w.word), w.word+1, vr(5), vr(6), 19, 2, 20, [5]asm.Label{21, 22, 23, 24, 25})...))
 		rows = append(rows, target.LDI(vr(state), jit.SlotDead)...)
 		rows = append(rows,
 			target.STRBR(vr(state), vr(w.ctrl), vr(w.index)),
@@ -4565,6 +4579,33 @@ func TestMachine_Lower(t *testing.T) {
 		return append(rows, released(key)...)
 	}
 	literal := types.String("constant-key")
+	// itabOf branches to hit when the heap object of the reference word ref is
+	// a struct or an array.
+	itabOf := func(ref asm.Reg, addr asm.VReg, hit asm.Label) []asm.Instruction {
+		rows := append(heapOf(ref, addr), target.LDR(target.X16, addr, 0))
+		for _, v := range []types.Value{
+			(*types.Struct)(nil), (*types.Array)(nil), types.TypedArray[bool](nil), types.TypedArray[int8](nil),
+			types.TypedArray[int32](nil), types.TypedArray[int64](nil), types.TypedArray[float32](nil), types.TypedArray[float64](nil),
+		} {
+			rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(v)))...)
+			rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, hit))
+		}
+		return rows
+	}
+	// equalCell compares the integer of the I64 cell ref names with the word of
+	// an inline i64, and ends at done.
+	equalCell := func(ref, word asm.Reg, n, boxed, addr asm.VReg, done asm.Label) []asm.Instruction {
+		rows := append(heapOf(ref, addr), target.LDR(target.X16, addr, 0))
+		rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
+		rows = append(rows,
+			target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, done),
+			target.LDR(n, addr, int16(jit.OffsetData)), target.LDR(n, n, 0),
+			target.SBFX(target.X16, n, 0, types.VBits), target.CMP(target.X16, n), target.BCondLabel(target.CondNE, done),
+			target.ANDI(boxed, n, types.VMask),
+		)
+		rows = append(rows, target.LDI(target.X17, types.Mark(types.KindI64))...)
+		return append(rows, target.ORR(boxed, boxed, target.X17), target.CMP(boxed, word), target.BLabel(done))
+	}
 	ref, mapped := ssa.TypeRef, func(kind ssa.Op, results int, args ...ssa.Value) ssa.Operation {
 		op := ssa.Operation{Op: kind, Args: args}
 		for i := range results {
@@ -4573,6 +4614,97 @@ func TestMachine_Lower(t *testing.T) {
 		return op
 	}
 	tests = append(tests, []test{
+		{
+			name: "ref.eq bridges two value references, compares one word, a String and an I64 cell by what they hold, and a scalar by its folded word",
+			regs: regs{1: ref, 2: ref, 3: ssa.TypeI1}, op: exec(ssa.OpRefCmp, ssa.CondEQ, 1, 2),
+			rows: func() []asm.Instruction {
+				const xScalar, yScalar, notString, scalars, done = 1, 2, 3, 4, 5
+				const out, tail, step, words, bytes = 6, 7, 8, 9, 10
+				x, y := reg(ref, 1), reg(ref, 2)
+				rows := append(checkRef(x, xScalar), checkRef(y, yScalar)...)
+				rows = append(rows, target.AND(vr(0), x, y), target.TSTI(vr(0), uint64(types.ValueBit)), target.BCondLabel(target.CondNE, exit))
+				rows = append(rows, target.CMP(x, y), target.BCondLabel(target.CondEQ, done))
+				rows = append(rows, text(x, vr(1), vr(2), vr(3), vr(4), notString)...)
+				rows = append(rows, text(y, vr(5), vr(6), vr(7), vr(8), done)...)
+				rows = append(rows, strcmp([2]asm.VReg{vr(3), vr(7)}, [2]asm.VReg{vr(4), vr(8)}, vr(9), out, tail, step, words, bytes, true)...)
+				rows = append(rows, target.BLabel(done))
+				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
+				rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, done))
+				rows = append(rows, heapOf(x, vr(12))...)
+				rows = append(rows, target.LDR(vr(13), vr(12), int16(jit.OffsetData)), target.LDR(vr(10), vr(13), 0))
+				rows = append(rows, heapOf(y, vr(14))...)
+				rows = append(rows, target.LDR(target.X16, vr(14), 0))
+				rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(types.I64(0))))...)
+				rows = append(rows,
+					target.CMP(target.X16, target.X17), target.BCondLabel(target.CondNE, done),
+					target.LDR(vr(11), vr(14), int16(jit.OffsetData)), target.LDR(vr(11), vr(11), 0),
+					target.CMP(vr(10), vr(11)), target.BLabel(done),
+				)
+				rows = append(rows, checkRef(y, scalars)...)
+				rows = append(rows, equalCell(y, x, vr(15), vr(16), vr(17), done)...)
+				rows = append(rows, equalCell(x, y, vr(18), vr(19), vr(20), done)...)
+				rows = append(rows, foldRows(x, vr(21), done, done, [5]asm.Label{11, 12, 13, 14, 15})...)
+				rows = append(rows, foldRows(y, vr(22), done, done, [5]asm.Label{16, 17, 18, 19, 20})...)
+				rows = append(rows, target.CMP(vr(21), vr(22)))
+				return append(rows, target.CSET(reg(ssa.TypeI1, 3), target.CondEQ))
+			}(), lower: true,
+		},
+		{
+			name: "ref.eq against a constant string compares only the other operand's content",
+			regs: regs{1: ref, 2: ref, 3: ssa.TypeI1}, op: exec(ssa.OpRefCmp, ssa.CondEQ, 1, 2),
+			consts: map[ssa.Value]uint64{2: uint64(types.BoxRef(1))}, objects: map[ssa.Value]transform.Object{2: {String: &literal}},
+			rows: func() []asm.Instruction {
+				const done, out, tail, step, words, bytes = 1, 2, 3, 4, 5, 6
+				rows := []asm.Instruction{target.CMP(reg(ref, 2), reg(ref, 1)), target.BCondLabel(target.CondEQ, done)}
+				rows = append(rows, heapOf(reg(ref, 2), vr(0))...)
+				rows = append(rows,
+					target.LDR(vr(1), vr(0), int16(jit.OffsetData)),
+					target.LDR(vr(2), vr(1), int16(jit.OffsetStringLen)),
+					target.LDR(vr(3), vr(1), 0),
+				)
+				rows = append(rows, checkRef(reg(ref, 1), done)...)
+				rows = append(rows, text(reg(ref, 1), vr(4), vr(5), vr(6), vr(7), done)...)
+				rows = append(rows, strcmp([2]asm.VReg{vr(2), vr(6)}, [2]asm.VReg{vr(3), vr(7)}, vr(8), out, tail, step, words, bytes, true)...)
+				return append(rows, target.CSET(reg(ssa.TypeI1, 3), target.CondEQ))
+			}(), lower: true,
+		},
+		{
+			name: "ref.to_value passes a scalar and null, sets V on a struct or an array, and bridges the rest",
+			regs: regs{1: ref, 2: ref}, op: exec(ssa.OpRefToValue, 0, 1),
+			rows: func() []asm.Instruction {
+				const pass, object, done = 1, 2, 3
+				src, dst := reg(ref, 1), reg(ref, 2)
+				rows := append(checkRef(src, pass), target.SBFX(target.X16, src, 0, 32), target.CBZLabel(target.X16, pass))
+				rows = append(rows, itabOf(src, vr(0), object)...)
+				return append(rows,
+					target.BLabel(exit),
+					target.ORRI(dst, src, uint64(types.ValueBit)), target.BLabel(done),
+					target.MOV(dst, src),
+				)
+			}(), lower: true,
+		},
+		{
+			name: "ref.to_pointer passes null and a struct or array pointer, clears V but for a String and an I64 cell, and bridges the rest",
+			regs: regs{1: ref, 2: ref}, op: exec(ssa.OpRefToPointer, 0, 1),
+			rows: func() []asm.Instruction {
+				const pass, byValue, done = 1, 2, 3
+				src, dst := reg(ref, 1), reg(ref, 2)
+				rows := append(checkRef(src, exit), target.SBFX(target.X16, src, 0, 32), target.CBZLabel(target.X16, pass))
+				rows = append(rows, target.TSTI(src, uint64(types.ValueBit)), target.BCondLabel(target.CondNE, byValue))
+				rows = append(rows, itabOf(src, vr(0), pass)...)
+				rows = append(rows, target.BLabel(exit))
+				rows = append(rows, heapOf(src, vr(1))...)
+				rows = append(rows, target.LDR(target.X16, vr(1), 0))
+				for _, v := range []types.Value{types.String(""), types.I64(0)} {
+					rows = append(rows, target.LDI(target.X17, uint64(jit.Itab(v)))...)
+					rows = append(rows, target.CMP(target.X16, target.X17), target.BCondLabel(target.CondEQ, exit))
+				}
+				return append(rows,
+					target.EORI(dst, src, uint64(types.ValueBit)), target.BLabel(done),
+					target.MOV(dst, src),
+				)
+			}(), lower: true,
+		},
 		{
 			name: "map.len loads the count of the guarded map",
 			regs: regs{1: ref, 2: ref, 3: i32}, guard: intMap(types.KindI32, types.KindI32),
@@ -5146,7 +5278,10 @@ func TestMachine_Lower(t *testing.T) {
 		{"bridges null in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxedNull}, bridges(every...)},
 		{"matches a wide I64 cell in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(2)}, bridges(instr.MAP_SET)},
 		{"bridges an I64 cell of an inline value in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(6)}, bridges(every...)},
-		{"bridges an f32 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxF32(1.5)}, bridges(every...)},
+		{"serves an f32 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxF32(1.5)}, nil},
+		{"bridges the set of a boxed f32 NaN in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxF32(float32(math.NaN()))}, bridges(instr.MAP_SET)},
+		{"bridges a value reference in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(1).ToValue()}, bridges(every...)},
+		{"serves a value string in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxRef(3).ToValue()}, nil},
 		{"serves an i32 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxI32(1)}, nil},
 		{"serves an inline i64 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxI64(1 << 40)}, nil},
 		{"serves an f64 in an any map", anys, types.TypeAny(), []types.Boxed{types.BoxF64(1.5)}, nil},

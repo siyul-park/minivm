@@ -41,6 +41,14 @@ type copier struct {
 	dst, src *Interpreter
 	seen     map[int]types.Boxed
 	made     []int
+	entries  []entry
+}
+
+// entry is one a copied map stores once every copy is filled, since a value
+// reference key hashes by its content.
+type entry struct {
+	m          *types.Map
+	key, value types.Boxed
 }
 
 // ErrPoolClosed is returned by Get once the pool is closed.
@@ -214,7 +222,7 @@ func (c *copier) fill(addr int) {
 	case *types.Map:
 		m := d.(*types.Map)
 		v.Range(func(key, value types.Boxed) bool {
-			m.Store(c.word(key), c.word(value))
+			c.entries = append(c.entries, entry{m, c.word(key), c.word(value)})
 			return true
 		})
 	case *types.Closure:
@@ -231,15 +239,15 @@ func (c *copier) fill(addr int) {
 }
 
 // word returns the word dst holds for w, a word of src: a scalar and null
-// are the same word, a reference is one to the copy, lent: the copier holds one
-// to each until the copy ends.
+// are the same word, a reference is one to the copy, by value when w is, lent:
+// the copier holds one to each until the copy ends.
 func (c *copier) word(w types.Boxed) types.Boxed {
 	if w.Kind() != types.KindRef || w.Ref() == 0 {
 		return w
 	}
 	addr := w.Ref()
 	if d, ok := c.seen[addr]; ok {
-		return d
+		return like(d, w)
 	}
 	if !c.src.heap.Alive(addr) {
 		panic(ErrSegmentationFault)
@@ -281,7 +289,7 @@ func (c *copier) word(w types.Boxed) types.Boxed {
 	out := types.BoxRef(d)
 	c.seen[addr] = out
 	c.made = append(c.made, addr)
-	return out
+	return like(out, w)
 }
 
 // cont returns dst's address of a fresh continuation over a copy of v's
@@ -292,4 +300,12 @@ func (c *copier) cont(v *Continuation) int {
 		panic(ErrTypeMismatch)
 	}
 	return c.dst.heap.Add(over(c.dst, c.word(types.BoxRef(v.held))))
+}
+
+// like returns the reference ref as w is: by value or by pointer.
+func like(ref, w types.Boxed) types.Boxed {
+	if w.ByValue() {
+		return ref.ToValue()
+	}
+	return ref
 }

@@ -13,6 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	// pairType is the struct {i64; i64} the content-key cases share.
+	pairType = types.NewStructType(types.NewStructField(types.TypeI64()), types.NewStructField(types.TypeI64()))
+	// anyType is the struct {any}, which can hold itself.
+	anyType = types.NewStructType(types.NewStructField(types.TypeAny()))
+)
+
 // newHeap returns a heap whose address 0 is the null slot.
 func newHeap() *types.Heap {
 	h := types.NewHeap(64, 0, types.Hooks{})
@@ -56,6 +63,28 @@ func describe(h *types.Heap, key types.Boxed) string {
 		}
 	}
 	return fmt.Sprintf("%d:%s", key.Kind(), key.String())
+}
+
+// pair returns a value reference to a new {a, b}.
+func pair(h *types.Heap, a, b int64) types.Boxed {
+	return types.BoxRef(h.Add(types.NewStruct(h, pairType, types.BoxI64(a), types.BoxI64(b)))).ToValue()
+}
+
+func cyclic(h *types.Heap) types.Boxed {
+	s := types.NewStruct(h, anyType)
+	ref := types.BoxRef(h.Add(s)).ToValue()
+	s.SetField(0, ref)
+	return ref
+}
+
+// array returns a value reference to a new *Array of typ holding elems.
+func array(h *types.Heap, typ *types.ArrayType, elems ...types.Boxed) types.Boxed {
+	a := types.NewArray(h, typ, len(elems))
+	for i, e := range elems {
+		a.SetIndex(i, e)
+		h.Release(e)
+	}
+	return types.BoxRef(h.Add(a)).ToValue()
 }
 
 // ctrlLen returns the slots of m's table.
@@ -149,7 +178,7 @@ func TestMap(t *testing.T) {
 		return append(out, nan(types.BoxF64(math.NaN())), nan(types.BoxF64(math.Copysign(math.NaN(), -1))))
 	}
 	anys := func(h *types.Heap) ([]item, []int) {
-		typ := types.NewArrayType(types.TypeI32())
+		typ := types.NewArrayType(types.TypeAny())
 		var arrays []int
 		out := []item{
 			scalar(h, types.BoxI8(5), types.BoxI32(5)), scalar(h, types.BoxI32(5), types.BoxI32(5)),
@@ -663,7 +692,7 @@ func TestMapIterator_Value(t *testing.T) {
 func TestMap_Accepts(t *testing.T) {
 	h := newHeap()
 	str, wide := text(h, "a"), cell(h, 1<<50)
-	array := types.BoxRef(h.Add(types.NewArray(filledHeap(), types.NewArrayType(types.TypeI32()), 0)))
+	array := types.BoxRef(h.Add(types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)))
 	structKey := types.NewStructType(types.NewStructField(types.TypeI32()))
 	tests := []struct {
 		name string
@@ -704,6 +733,63 @@ func TestMap_Accepts(t *testing.T) {
 }
 
 func TestMap_Load(t *testing.T) {
+	t.Run("a scalar array key hits by content in every element type", func(t *testing.T) {
+		h := newHeap()
+		pairs := []struct{ stored, same, other types.Value }{
+			{types.TypedArray[bool]{true, false}, types.TypedArray[bool]{true, false}, types.TypedArray[bool]{true, true}},
+			{types.TypedArray[int8]{-1, 2}, types.TypedArray[int8]{-1, 2}, types.TypedArray[int8]{1, 2}},
+			{types.TypedArray[int32]{-1, 2}, types.TypedArray[int32]{-1, 2}, types.TypedArray[int32]{-1}},
+			{types.TypedArray[int64]{-1, 1 << 62}, types.TypedArray[int64]{-1, 1 << 62}, types.TypedArray[int64]{-1, 1 << 61}},
+			{types.TypedArray[float32]{float32(math.Copysign(0, -1))}, types.TypedArray[float32]{0}, types.TypedArray[float32]{1}},
+			{types.TypedArray[float64]{math.Copysign(0, -1)}, types.TypedArray[float64]{0}, types.TypedArray[float64]{1}},
+		}
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		for i, p := range pairs {
+			m.Store(types.BoxRef(h.Add(p.stored)).ToValue(), types.BoxI32(int32(i)))
+			got, ok := m.Load(types.BoxRef(h.Add(p.same)).ToValue())
+			require.True(t, ok)
+			require.Equal(t, types.BoxI32(int32(i)), got)
+			_, ok = m.Load(types.BoxRef(h.Add(p.other)).ToValue())
+			require.False(t, ok)
+		}
+	})
+
+	t.Run("a value key hits by content in ref and any maps", func(t *testing.T) {
+		for _, key := range []types.Type{pairType, types.TypeAny()} {
+			h := newHeap()
+			m := types.NewMap(h, types.NewMapType(key, types.TypeI32()), 0)
+			m.Store(pair(h, 1, 2), types.BoxI32(7))
+
+			value, ok := m.Load(pair(h, 1, 2))
+			require.True(t, ok)
+			require.Equal(t, types.BoxI32(7), value)
+			_, ok = m.Load(pair(h, 2, 1))
+			require.False(t, ok)
+		}
+	})
+
+	t.Run("a value key allocates nothing", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(pairType, types.TypeI32()), 0)
+		m.Store(pair(h, 1, 2), types.BoxI32(7))
+		key := pair(h, 1, 2)
+		require.Zero(t, testing.AllocsPerRun(100, func() { m.Load(key) }))
+	})
+
+	t.Run("a keyer key hits by content and colliding unequal keyers stay apart", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		m.Store(types.BoxRef(h.Add(&keyer{name: "a"})).ToValue(), types.BoxI32(1))
+		m.Store(types.BoxRef(h.Add(&keyer{name: "b"})).ToValue(), types.BoxI32(2))
+
+		value, ok := m.Load(types.BoxRef(h.Add(&keyer{name: "b"})).ToValue())
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(2), value)
+		_, ok = m.Load(types.BoxRef(h.Add(&keyer{name: "c"})).ToValue())
+		require.False(t, ok)
+		require.Equal(t, 2, m.Len())
+	})
+
 	t.Run("borrows the key", func(t *testing.T) {
 		h := newHeap()
 		m := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeI32()), 0)
@@ -828,6 +914,298 @@ func TestMap_Load(t *testing.T) {
 }
 
 func TestMap_Store(t *testing.T) {
+	t.Run("a pointer and a value reference of one object are two entries that come back as stored", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		value := pair(h, 1, 2)
+		pointer := value.ToPointer()
+		m.Store(pointer, types.BoxI32(1))
+		m.Store(value, types.BoxI32(2))
+		for i := range int32(40) {
+			m.Store(types.BoxI32(i), types.BoxI32(i))
+		}
+		require.Equal(t, 42, m.Len())
+
+		var keys []types.Boxed
+		m.Clone().Range(func(key, _ types.Boxed) bool {
+			keys = append(keys, key)
+			return true
+		})
+		require.Equal(t, []types.Boxed{pointer, value}, keys[:2])
+		it := types.NewMapIterator(m)
+		require.True(t, it.Next())
+		require.Equal(t, pointer, current(it))
+		require.True(t, it.Next())
+		require.Equal(t, value, current(it))
+
+		got, ok := m.Load(pointer)
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(1), got)
+		got, ok = m.Load(pair(h, 1, 2))
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(2), got)
+		_, ok = m.Load(pair(h, 1, 2).ToPointer())
+		require.False(t, ok)
+	})
+
+	t.Run("the value bit of a string or an i64 cell changes no key", func(t *testing.T) {
+		tests := []struct {
+			key  types.Type
+			make func(h *types.Heap) types.Boxed
+		}{
+			{types.TypeAny(), func(h *types.Heap) types.Boxed { return text(h, "a") }},
+			{types.TypeString(), func(h *types.Heap) types.Boxed { return text(h, "a") }},
+			{types.TypeAny(), func(h *types.Heap) types.Boxed { return cell(h, 1<<50) }},
+			{types.TypeI64(), func(h *types.Heap) types.Boxed { return cell(h, 1<<50) }},
+			{types.TypeI64(), func(h *types.Heap) types.Boxed { return cell(h, 5) }},
+		}
+		for _, tt := range tests {
+			for _, stored := range []bool{false, true} {
+				h := newHeap()
+				m := types.NewMap(h, types.NewMapType(tt.key, types.TypeI32()), 0)
+				a, b := tt.make(h), tt.make(h)
+				if stored {
+					a = a.ToValue()
+				} else {
+					b = b.ToValue()
+				}
+				m.Store(a, types.BoxI32(1))
+				m.Store(b, types.BoxI32(2))
+				got, ok := m.Load(tt.make(h))
+				require.True(t, ok)
+				require.Equal(t, types.BoxI32(2), got)
+				require.Equal(t, 1, m.Len())
+			}
+		}
+	})
+
+	t.Run("a value reference to a map is the key word", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		inner := types.NewMapType(types.TypeI32(), types.TypeI32())
+		key := types.BoxRef(h.Add(types.NewMap(h, inner, 0))).ToValue()
+		m.Store(key, types.BoxI32(1))
+
+		got, ok := m.Load(key)
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(1), got)
+		_, ok = m.Load(key.ToPointer())
+		require.False(t, ok)
+		_, ok = m.Load(types.BoxRef(h.Add(types.NewMap(h, inner, 0))).ToValue())
+		require.False(t, ok)
+	})
+
+	t.Run("an array key hits by content", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		key := types.BoxRef(h.Add(types.TypedArray[int64]{-1, 1 << 50})).ToValue()
+		probe := types.BoxRef(h.Add(types.TypedArray[int64]{-1, 1 << 50})).ToValue()
+		m.Store(key, types.BoxI32(1))
+		m.Store(probe, types.BoxI32(2))
+
+		got, ok := m.Load(key)
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(2), got)
+		require.Equal(t, 1, m.Len())
+		require.Zero(t, testing.AllocsPerRun(100, func() { m.Load(probe) }))
+	})
+
+	t.Run("an array holding itself panics and leaves the map and counts", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		m.Store(types.BoxI32(1), types.BoxI32(1))
+		key := array(h, types.NewArrayType(types.TypeAny()), types.BoxedNull)
+		h.At(key.Ref()).(*types.Array).SetIndex(0, key)
+		count := h.Count(key.Ref())
+
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { m.Store(key, types.BoxI32(2)) })
+		require.Equal(t, 1, m.Len())
+		require.Equal(t, count, h.Count(key.Ref()))
+	})
+
+	t.Run("value keys keep the counts balanced", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeAny()), 0)
+		key, probe, value := pair(h, 1, 2), pair(h, 1, 2), pair(h, 3, 4)
+		counts := func() []int { return []int{h.Count(key.Ref()), h.Count(probe.Ref()), h.Count(value.Ref())} }
+
+		m.Store(key, value)
+		require.Equal(t, []int{2, 1, 2}, counts())
+		previous, ok := m.Swap(probe, value)
+		require.True(t, ok)
+		require.Equal(t, value, previous)
+		h.Release(previous)
+		require.Equal(t, []int{2, 1, 2}, counts())
+		c := m.Clone()
+		require.Equal(t, []int{3, 1, 3}, counts())
+		c.Delete(probe)
+		require.Equal(t, []int{2, 1, 2}, counts())
+		m.Clear()
+		require.Equal(t, []int{1, 1, 1}, counts())
+	})
+
+	t.Run("an equal value key updates the entry and keeps the stored key and place", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		first, again := pair(h, 1, 2), pair(h, 1, 2)
+		m.Store(first, types.BoxI32(1))
+		m.Store(pair(h, 3, 4), types.BoxI32(2))
+		m.Store(again, types.BoxI32(3))
+
+		var keys, values []types.Boxed
+		m.Range(func(key, value types.Boxed) bool {
+			keys, values = append(keys, key), append(values, value)
+			return true
+		})
+		require.Len(t, keys, 2)
+		require.Equal(t, first, keys[0])
+		require.Equal(t, []types.Boxed{types.BoxI32(3), types.BoxI32(2)}, values)
+		require.Equal(t, 1, h.Count(again.Ref()))
+	})
+
+	t.Run("a value key holding a NaN adds an entry every time", func(t *testing.T) {
+		h := newHeap()
+		typ := types.NewStructType(types.NewStructField(types.TypeF64()))
+		m := types.NewMap(h, types.NewMapType(typ, types.TypeI32()), 0)
+		key := types.BoxRef(h.Add(types.NewStruct(h, typ, types.BoxF64(math.NaN())))).ToValue()
+		for range 100 {
+			m.Store(key, types.BoxI32(1))
+		}
+		require.Equal(t, 100, m.Len())
+		_, ok := m.Load(key)
+		require.False(t, ok)
+	})
+
+	t.Run("a keyer unequal to itself adds an entry every time", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		key := types.BoxRef(h.Add(&keyer{name: "nan"})).ToValue()
+		m.Store(key, types.BoxI32(1))
+		m.Store(key, types.BoxI32(2))
+		require.Equal(t, 2, m.Len())
+	})
+
+	t.Run("a long string is within the comparison limit, alone and as a field", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		long, short := strings.Repeat("a", 1<<23), strings.Repeat("a", 1<<20)
+		m.Store(text(h, long), types.BoxI32(1))
+		m.Store(types.BoxRef(h.Add(types.NewStruct(h, anyType, text(h, short)))).ToValue(), types.BoxI32(2))
+
+		value, ok := m.Load(text(h, long))
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(1), value)
+		value, ok = m.Load(types.BoxRef(h.Add(types.NewStruct(h, anyType, text(h, short)))).ToValue())
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(2), value)
+	})
+
+	t.Run("a string reached many times passes the comparison limit", func(t *testing.T) {
+		h := newHeap()
+		typ := types.NewStructType(types.NewStructField(types.TypeAny()), types.NewStructField(types.TypeAny()))
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		node := text(h, strings.Repeat("a", 1<<20))
+		for range 14 {
+			node = types.BoxRef(h.Add(types.NewStruct(h, typ, node, node))).ToValue()
+		}
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { m.Store(node, types.BoxI32(1)) })
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { h.Equal(node, node) })
+	})
+
+	t.Run("a key past the comparison limit leaves the map and counts", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeAny()), 0)
+		for i := range 6 {
+			m.Store(types.BoxI32(int32(i)), types.BoxI32(1))
+		}
+		key, value := cyclic(h), text(h, "v")
+		want := []int{h.Count(key.Ref()), h.Count(value.Ref())}
+		slots := ctrlLen(m)
+
+		require.PanicsWithValue(t, types.ErrCompareLimit, func() { m.Store(key, value) })
+		require.Equal(t, 6, m.Len())
+		require.Equal(t, slots, ctrlLen(m))
+		require.Equal(t, want, []int{h.Count(key.Ref()), h.Count(value.Ref())})
+	})
+
+	t.Run("a stored key mutated past the limit survives a rehash", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(anyType, types.TypeI32()), 0)
+		key := types.BoxRef(h.Add(types.NewStruct(h, anyType))).ToValue()
+		m.Store(key, types.BoxI32(1))
+		h.At(key.Ref()).(*types.Struct).SetField(0, key)
+		for i := range 20 {
+			m.Store(types.BoxRef(h.Add(types.NewStruct(h, anyType, types.BoxI32(int32(i))))).ToValue(), types.BoxI32(1))
+		}
+		require.Equal(t, 21, m.Len())
+	})
+
+	t.Run("a stored key mutated into the incoming one is found across a rehash", func(t *testing.T) {
+		for range 50 {
+			h := newHeap()
+			m := types.NewMap(h, types.NewMapType(pairType, types.TypeI32()), 0)
+			keys := make([]types.Boxed, 6)
+			for i := range keys {
+				keys[i] = pair(h, int64(i), 0)
+				m.Store(keys[i], types.BoxI32(int32(i)))
+			}
+			h.At(keys[0].Ref()).(*types.Struct).SetField(0, types.BoxI64(100))
+
+			m.Store(pair(h, 100, 0), types.BoxI32(9))
+			require.Equal(t, 6, m.Len())
+			value, ok := m.Load(pair(h, 100, 0))
+			require.True(t, ok)
+			require.Equal(t, types.BoxI32(9), value)
+		}
+	})
+
+	t.Run("a keyer that panics during a rehash leaves entries, order and walks", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		fail := false
+		var keys []types.Boxed
+		for i := range 6 {
+			k := &keyer{name: strconv.Itoa(i), hash: uint64(i)}
+			if i == 3 {
+				k.fail = &fail
+			}
+			keys = append(keys, types.BoxRef(h.Add(k)).ToValue())
+			m.Store(keys[i], types.BoxI32(int32(i)))
+		}
+		it := types.NewMapIterator(m)
+		require.True(t, it.Next())
+		extra := types.BoxRef(h.Add(&keyer{name: "x", hash: 9})).ToValue()
+		slots := ctrlLen(m)
+		counts := func() []int {
+			out := []int{h.Count(extra.Ref())}
+			for _, key := range keys {
+				out = append(out, h.Count(key.Ref()))
+			}
+			return out
+		}
+		want := counts()
+
+		fail = true
+		require.Panics(t, func() { m.Store(extra, types.BoxI32(9)) })
+		require.Equal(t, want, counts())
+		require.Equal(t, slots, ctrlLen(m))
+		require.Equal(t, 6, m.Len())
+		var walked []types.Boxed
+		for it.Next() {
+			walked = append(walked, current(it))
+		}
+		require.Equal(t, keys[1:], walked)
+
+		fail = false
+		m.Store(extra, types.BoxI32(9))
+		require.Equal(t, 7, m.Len())
+		for i, key := range keys {
+			value, ok := m.Load(key)
+			require.True(t, ok)
+			require.Equal(t, types.BoxI32(int32(i)), value)
+		}
+	})
+
 	t.Run("a miss retains the key and value", func(t *testing.T) {
 		h := newHeap()
 		m := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeString()), 0)
@@ -961,6 +1339,17 @@ func TestMap_Store(t *testing.T) {
 }
 
 func TestMap_Swap(t *testing.T) {
+	t.Run("an equal value key gives the previous value", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(pairType, types.TypeI32()), 0)
+		m.Store(pair(h, 1, 2), types.BoxI32(1))
+
+		previous, ok := m.Swap(pair(h, 1, 2), types.BoxI32(2))
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(1), previous)
+		require.Equal(t, 1, m.Len())
+	})
+
 	t.Run("a hit gives the previous value and leaves the incoming key", func(t *testing.T) {
 		h := newHeap()
 		m := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeString()), 0)
@@ -1013,6 +1402,18 @@ func TestMap_LoadAndDelete(t *testing.T) {
 }
 
 func TestMap_Delete(t *testing.T) {
+	t.Run("an equal value key releases the stored key", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(pairType, types.TypeI32()), 0)
+		stored, probe := pair(h, 1, 2), pair(h, 1, 2)
+		m.Store(stored, types.BoxI32(1))
+
+		m.Delete(probe)
+		require.Zero(t, m.Len())
+		require.Equal(t, 1, h.Count(stored.Ref()))
+		require.Equal(t, 1, h.Count(probe.Ref()))
+	})
+
 	t.Run("releases the stored key and value", func(t *testing.T) {
 		h := newHeap()
 		m := types.NewMap(h, types.NewMapType(types.TypeString(), types.TypeString()), 0)
@@ -1227,6 +1628,19 @@ func TestMap_Refs(t *testing.T) {
 }
 
 func TestMap_Clone(t *testing.T) {
+	t.Run("finds value keys by content", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(pairType, types.TypeI32()), 0)
+		key := pair(h, 1, 2)
+		m.Store(key, types.BoxI32(5))
+
+		c := m.Clone()
+		value, ok := c.Load(pair(h, 1, 2))
+		require.True(t, ok)
+		require.Equal(t, types.BoxI32(5), value)
+		require.Equal(t, 3, h.Count(key.Ref()))
+	})
+
 	t.Run("retains every reference", func(t *testing.T) {
 		h := newHeap()
 		typ := types.NewMapType(types.TypeAny(), types.TypeAny())
@@ -1276,6 +1690,22 @@ func TestMap_Clone(t *testing.T) {
 }
 
 func TestMap_String(t *testing.T) {
+	t.Run("value keys", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		m.Store(pair(h, 1, 2), types.BoxI32(1))
+		m.Store(types.BoxRef(h.Add(&keyer{name: "a"})).ToValue(), types.BoxI32(2))
+		require.Equal(t, "map[any]i32{struct {i64; i64}{1, 2}: 1, keyer(a): 2}", m.String())
+	})
+
+	t.Run("a pointer key renders as its reference", func(t *testing.T) {
+		h := newHeap()
+		m := types.NewMap(h, types.NewMapType(types.TypeAny(), types.TypeI32()), 0)
+		key := pair(h, 1, 2).ToPointer()
+		m.Store(key, types.BoxI32(1))
+		require.Equal(t, "map[any]i32{"+key.String()+": 1}", m.String())
+	})
+
 	t.Run("insertion order", func(t *testing.T) {
 		m := types.NewMap(filledHeap(), types.NewMapType(types.TypeI32(), types.TypeI32()), 0)
 		m.Store(types.BoxI32(2), types.BoxI32(4))
@@ -1354,6 +1784,85 @@ func TestMapType_Equals(t *testing.T) {
 
 func TestMapType_String(t *testing.T) {
 	require.Equal(t, "map[i32]string", types.NewMapType(types.TypeI32(), types.TypeString()).String())
+}
+
+// FuzzMap compares a map keyed by the value struct {i64; f64; string; []f64}
+// with the Go map of the same struct.
+func FuzzMap(f *testing.F) {
+	f.Add([]byte{0, 0, 0, 1, 0, 0, 0, 1, 1, 0})
+	f.Add([]byte{0, 3, 0, 3, 1, 3, 0, 5, 2, 3})
+	f.Fuzz(func(t *testing.T, ops []byte) {
+		type key struct {
+			i int64
+			f float64
+			s string
+			a [2]float64
+		}
+		ints := []int64{0, 1, -1, 1 << 50}
+		floats := []float64{0, math.Copysign(0, -1), 1, math.NaN()}
+		texts := []string{"", "a", "b"}
+		typ := types.NewStructType(
+			types.NewStructField(types.TypeI64()),
+			types.NewStructField(types.TypeF64()),
+			types.NewStructField(types.TypeString()),
+			types.NewStructField(types.TypeF64Array()),
+		)
+		arrays := [][2]float64{{0, 0}, {math.Copysign(0, -1), 0}, {1, 2}, {math.NaN(), 0}}
+
+		h := newHeap()
+		live := h.Live()
+		m := types.NewMap(h, types.NewMapType(typ, types.TypeI32()), 0)
+		model := map[key]int32{}
+		for n := 0; n+1 < len(ops) && n < 512; n += 2 {
+			b := int(ops[n+1])
+			k := key{ints[b%4], floats[b/4%4], texts[b/16%3], arrays[int(ops[n])/3%4]}
+			s := types.NewStruct(h, typ)
+			s.SetRaw(0, uint64(k.i))
+			s.SetRaw(1, math.Float64bits(k.f))
+			str := text(h, k.s)
+			s.SetField(2, str)
+			h.Release(str)
+			elems := types.BoxRef(h.Add(types.TypedArray[float64]{k.a[0], k.a[1]})).ToValue()
+			s.SetField(3, elems)
+			h.Release(elems)
+			ref := types.BoxRef(h.Add(s)).ToValue()
+
+			switch ops[n] % 3 {
+			case 0:
+				m.Store(ref, types.BoxI32(int32(n)))
+				model[k] = int32(n)
+			case 1:
+				value, ok := m.Load(ref)
+				want, found := model[k]
+				require.Equal(t, found, ok)
+				if found {
+					require.Equal(t, types.BoxI32(want), value)
+				}
+			case 2:
+				m.Delete(ref)
+				delete(model, k)
+			}
+			h.Release(ref)
+			require.Equal(t, len(model), m.Len())
+		}
+
+		// A Go map keeps the sign of the zero stored last; adding 0 drops it.
+		var got, want []string
+		m.Range(func(ref, value types.Boxed) bool {
+			s := h.At(ref.Ref()).(*types.Struct)
+			str := h.At(types.Boxed(s.Raw(2)).Ref()).(types.String)
+			a := [2]float64(h.At(types.Boxed(s.Raw(3)).Ref()).(types.TypedArray[float64]))
+			got = append(got, fmt.Sprint(int64(s.Raw(0)), math.Float64frombits(s.Raw(1))+0, string(str), a[0]+0, a[1]+0, value.I32()))
+			return true
+		})
+		for k, v := range model {
+			want = append(want, fmt.Sprint(k.i, k.f+0, k.s, k.a[0]+0, k.a[1]+0, v))
+		}
+		require.ElementsMatch(t, want, got)
+
+		m.Clear()
+		require.Equal(t, live, h.Live())
+	})
 }
 
 func BenchmarkMap_Store(b *testing.B) {

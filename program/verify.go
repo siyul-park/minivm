@@ -533,6 +533,15 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		}
 		st.push(slot{kind: t.Kind(), typ: t})
 		return false, nil
+	case instr.REF_TO_VALUE, instr.REF_TO_POINTER:
+		// A change of form leaves the operand what it was.
+		if st.len() == 0 {
+			return false, c.fail(ip, op, ErrStackUnderflow)
+		}
+		if !accepts(st.top().kind, types.KindRef) {
+			return false, c.fail(ip, op, ErrTypeMismatch)
+		}
+		return false, nil
 	case instr.CONST_GET:
 		v := c.prog.Constants[inst.Operand(0)]
 		fn, _ := v.(*types.Function)

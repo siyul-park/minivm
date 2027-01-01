@@ -1,0 +1,97 @@
+.code
+0000:	i32.const 0x00000100
+0005:	map.new_default 0x0000
+0008:	local.set 0x00
+0010:	i64.const 0x0000000000000000
+0019:	local.set 0x01
+L0021:
+0021:	local.get 0x01
+0023:	i64.const 0x0000000000000010
+0032:	i64.ge_s
+0033:	br_if L0123
+0036:	i64.const 0x0000000000000000
+0045:	local.set 0x02
+L0047:
+0047:	local.get 0x02
+0049:	i64.const 0x0000000000000010
+0058:	i64.ge_s
+0059:	br_if L0106
+0062:	local.get 0x00
+0064:	local.get 0x01
+0066:	local.get 0x02
+0068:	struct.new 0x0001
+0071:	ref.to_value
+0072:	local.get 0x01
+0074:	i64.const 0x0000000000000010
+0083:	i64.mul
+0084:	local.get 0x02
+0086:	i64.add
+0087:	i64.to_i32
+0088:	map.set
+0089:	local.get 0x02
+0091:	i64.const 0x0000000000000001
+0100:	i64.add
+0101:	local.set 0x02
+0103:	br L0047
+L0106:
+0106:	local.get 0x01
+0108:	i64.const 0x0000000000000001
+0117:	i64.add
+0118:	local.set 0x01
+0120:	br L0021
+L0123:
+0123:	local.get 0x03
+0125:	i32.const 0x00000004
+0130:	i32.ge_s
+0131:	br_if L0249
+0134:	i64.const 0x0000000000000000
+0143:	local.set 0x01
+L0145:
+0145:	local.get 0x01
+0147:	i64.const 0x0000000000000020
+0156:	i64.ge_s
+0157:	br_if L0236
+0160:	i64.const 0x0000000000000000
+0169:	local.set 0x02
+L0171:
+0171:	local.get 0x02
+0173:	i64.const 0x0000000000000010
+0182:	i64.ge_s
+0183:	br_if L0219
+0186:	local.get 0x04
+0188:	local.get 0x00
+0190:	local.get 0x01
+0192:	local.get 0x02
+0194:	struct.new 0x0001
+0197:	ref.to_value
+0198:	map.get
+0199:	i32.add
+0200:	local.set 0x04
+0202:	local.get 0x02
+0204:	i64.const 0x0000000000000001
+0213:	i64.add
+0214:	local.set 0x02
+0216:	br L0171
+L0219:
+0219:	local.get 0x01
+0221:	i64.const 0x0000000000000001
+0230:	i64.add
+0231:	local.set 0x01
+0233:	br L0145
+L0236:
+0236:	local.get 0x03
+0238:	i32.const 0x00000001
+0243:	i32.add
+0244:	local.set 0x03
+0246:	br L0123
+L0249:
+0249:	local.get 0x04
+.locals
+0000:	map[struct {x: i64; y: i64}]i32
+0001:	i64
+0002:	i64
+0003:	i32
+0004:	i32
+.types
+0000:	map[struct {x: i64; y: i64}]i32
+0001:	struct {x: i64; y: i64}

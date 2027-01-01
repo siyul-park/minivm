@@ -27,10 +27,7 @@ func TestSubmit(t *testing.T) {
 	// numbers makes the array [3, 4].
 	numbers := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{i32Array}},
 		func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
-			a := types.NewArray(i.Heap(), i32Array, 2)
-			a.SetIndex(0, types.BoxI32(3))
-			a.SetIndex(1, types.BoxI32(4))
-			addr, err := i.Alloc(a)
+			addr, err := i.Alloc(types.TypedArray[int32]{3, 4})
 			results[0] = types.BoxRef(addr)
 			return 1, nil, err
 		})

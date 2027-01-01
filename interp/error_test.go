@@ -32,6 +32,7 @@ func TestErrorCode(t *testing.T) {
 		{err: interp.ErrContinuationConsumed, want: interp.TrapCodeContinuationConsumed},
 		{err: interp.ErrContinuationRunning, want: interp.TrapCodeContinuationRunning},
 		{err: interp.ErrUnhandledTag, want: interp.TrapCodeUnhandledTag},
+		{err: types.ErrCompareLimit, want: interp.TrapCodeCompareLimit},
 		{err: interp.ErrUncaughtException, want: interp.TrapCodeUncaughtException},
 		{err: errors.New("host"), want: interp.TrapCodeHostError}}
 	for _, tt := range tests {

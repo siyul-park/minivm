@@ -27,7 +27,7 @@ minivm uses NaN boxing.
 ```
 
 - Non-NaN values are `f64`; other values use quiet-NaN tags.
-- `KindRef` stores a heap index.
+- `KindRef` stores a reference word.
 - Tag `111` is reserved.
 - `KindAny` is never a tag: the verifier uses it for an operand of any kind, and `MapType.KeyKind` for an `any` key.
 
@@ -43,14 +43,29 @@ A boxed NaN keeps its sign but not its payload:
 | `KindF64` | IEEE-754 `float64` |
 | `KindF32` | low 32 bits |
 | `KindI64` | inline signed 49-bit integer |
-| `KindRef` | heap index |
+| `KindRef` | heap index and value bit |
 | `KindI32` | signed 32-bit integer |
 | `KindI8` | signed 8-bit integer |
 | `KindI1` | `0` or `1` |
 
+## Reference Words
+
+```text
+63      52 51 49 48        33  32  31                 0
+┌─────────┬───────┬───────────┬───┬────────────────────┐
+│  0x7FF  │  Ref  │     0     │ V │     heap index     │
+└─────────┴───────┴───────────┴───┴────────────────────┘
+```
+
+V, bit 32, says how the reference compares: a clear V makes a pointer, which compares by identity, and a set V a value reference, which compares by content. V belongs to the word, not to the object or its type, so one object can be reached both ways. `Boxed.ToValue` sets V, `Boxed.ToPointer` clears it, and `Boxed.ByValue` reads it; all three leave a null and a non-reference alone. In bytecode, `ref.to_value` and `ref.to_pointer` set and clear it, and `Heap.Forms` decides which forms an object has (`instruction-set.md`). Reference counting and object access read the heap index only. `types.Ref` holds the index only, so a reference that passes through it (`Unbox`) comes back a pointer. `Interpreter.Copy` keeps V on every word it copies.
+
 ## Zero
 
 A non-parameter local, a global, a `STRUCT_NEW_DEFAULT` field, and an `ARRAY_NEW_DEFAULT` element start as `types.Zero` of their declared kind, so a `ref` or `any` slot is null. Null is exactly `BoxedNull` in every slot; `REF_IS_NULL` compares the whole word with it. Every tier observes the same words.
+
+## Arrays
+
+An array type has one representation. An array of a scalar element type is a `types.TypedArray`. A `types.Array` holds the elements of a reference element type only, and `types.NewArray` panics for a scalar one. Every source of an array, constant literals and marshaled Go arrays included, follows this; a null element of such a literal or Go array is zero in a scalar array.
 
 ## Computational Types
 
@@ -105,7 +120,25 @@ A map key is one table word whose form depends on the map's key kind (`memory-mo
 | `string`, other reference types | the `Boxed` word |
 | `any` (`KindAny`) | the `Boxed` word; `i8` and `i32` retag to `i32`, `i1` to `i32` 0 or 1 (any nonzero payload is 1), and floats follow the float rule |
 
-Keys compare as their Go values: a float `-0` equals `+0`, and a `NaN` key never matches, so each store adds an entry that only `map.clear` removes. The hash of a key is its base hash: the table word, except the content hash `String.Hash` (which mixes the process `Hashkey`) for a `String`, the value for a wide `I64` cell, and the entry's order position for a `NaN`, which no key finds, so `NaN` entries spread across the table instead of sharing one probe. A reference key compares by its value, in every map: a `String` by content, an `I64` cell by its integer, any other reference by identity.
+A map keeps the key word it was first stored with, V included, and iteration returns that word.
+
+Keys compare as `types.Heap.Equal` does in every `types.Map`, and `ref.eq` and `ref.ne` apply the same rule to their operands in every execution tier:
+
+| Operands | Equal when |
+|---|---|
+| scalars | their Go values are equal: `-0` equals `+0`, a `NaN` equals nothing, and `i1`, `i8`, and `i32` are one integer kind |
+| `String`, `I64` cell | the content or integer is equal, whatever V is; an `I64` cell also equals its inline integer |
+| two pointers | they are the same word |
+| a pointer and a value reference | never, even for one object |
+| two value references to structs or arrays | the types are equal and so are all fields or elements, each compared by its own word under these rules |
+| two value references to `types.Keyer`s | `Keyer.Equal` says so |
+| two value references to anything else | they are the same word |
+
+A value reference holding a `NaN` equals nothing, itself included.
+
+The hash of a key is its base hash: the table word, except the content hash `String.Hash` (which mixes the process `Hashkey`) for a `String`, the value for a wide `I64` cell, a hash of the content for a value reference to a struct, array, or `Keyer` (a struct and an array mix their field or element hashes in order with `Hashkey`, a `Keyer` uses its `Hash`), and the entry's order position for a `NaN` or a value reference holding one. No key finds such an entry, so each store adds one that only `map.clear` removes, and those entries spread across the table instead of sharing one probe.
+
+A comparison or hash has a budget: each struct, array of references, field, and reference element costs one, and so does every 64 bytes of a `String` or of a scalar array's elements. Visiting a field or element past the budget, as a value reference that holds itself does, panics with `types.ErrCompareLimit` before the map changes. A `String` or scalar array is compared and hashed whole, so one is within the budget at any length, alone or as the last field or element.
 
 ## Native Representation
 

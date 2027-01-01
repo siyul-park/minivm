@@ -364,6 +364,51 @@ func TestBoxed_Ref(t *testing.T) {
 	require.Equal(t, 42, types.BoxRef(42).Ref())
 }
 
+func TestBoxed_ToValue(t *testing.T) {
+	t.Run("sets the value bit and keeps the address", func(t *testing.T) {
+		got := types.BoxRef(42).ToValue()
+		require.NotEqual(t, types.BoxRef(42), got)
+		require.Equal(t, 42, got.Ref())
+		require.Equal(t, types.KindRef, got.Kind())
+		require.True(t, got.IsRef())
+		require.Equal(t, got, got.ToValue())
+	})
+
+	t.Run("leaves null and scalars unchanged", func(t *testing.T) {
+		for _, v := range []types.Boxed{
+			types.BoxedNull, types.BoxI1(true), types.BoxI8(-1), types.BoxI32(-1),
+			types.BoxI64(1), types.BoxI64(1 << 32), types.BoxF32(1.5), types.BoxF64(1.5), types.BoxF64(math.NaN()), types.BoxF64(math.Float64frombits(1 << 32)),
+		} {
+			require.Equal(t, v, v.ToValue())
+		}
+	})
+}
+
+func TestBoxed_ToPointer(t *testing.T) {
+	t.Run("clears the value bit", func(t *testing.T) {
+		require.Equal(t, types.BoxRef(42), types.BoxRef(42).ToValue().ToPointer())
+		require.Equal(t, types.BoxRef(42), types.BoxRef(42).ToPointer())
+	})
+
+	t.Run("leaves null and scalars unchanged", func(t *testing.T) {
+		for _, v := range []types.Boxed{
+			types.BoxedNull, types.BoxI1(true), types.BoxI8(-1), types.BoxI32(-1),
+			types.BoxI64(-1), types.BoxI64(1 << 32), types.BoxF32(1.5), types.BoxF64(-1.5), types.BoxF64(math.Float64frombits(1 << 32)),
+		} {
+			require.Equal(t, v, v.ToPointer())
+		}
+	})
+}
+
+func TestBoxed_ByValue(t *testing.T) {
+	require.True(t, types.BoxRef(42).ToValue().ByValue())
+	require.False(t, types.BoxRef(42).ByValue())
+	require.False(t, types.BoxedNull.ByValue())
+	require.False(t, types.BoxI64(1<<32).ByValue())
+	require.False(t, types.BoxI64(-1).ByValue())
+	require.False(t, types.BoxF64(math.Float64frombits(1<<32)).ByValue())
+}
+
 func TestBoxed_Word(t *testing.T) {
 	for _, c := range []struct {
 		name string

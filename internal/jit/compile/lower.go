@@ -880,9 +880,12 @@ func (l *lowering) exit(k jit.Kind) int {
 }
 
 // outside refuses an exit the prefix of an OSR unit takes on every run: one
-// outside every loop, when the unit starts before its loop.
+// outside every loop, when the unit starts before its loop. A reference
+// comparison or change of form bridges only for some operands, so its bridge
+// is no such exit.
 func (l *lowering) outside(k jit.Kind) {
-	if l.prefix && l.loops[l.block] == nil && (k == jit.ExitBridge || k == jit.ExitBox) {
+	rare := k == jit.ExitBridge && (l.op.Op == ssa.OpRefCmp || l.op.Op == ssa.OpRefToValue || l.op.Op == ssa.OpRefToPointer)
+	if l.prefix && l.loops[l.block] == nil && !rare && (k == jit.ExitBridge || k == jit.ExitBox) {
 		l.fail(fmt.Errorf("%w: prefix %s exit outside every loop", ErrUnsupported, k))
 	}
 }

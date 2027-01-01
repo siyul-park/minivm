@@ -1957,6 +1957,14 @@ func init() {
 			kind: types.KindAny,
 		}: regRefTest,
 		{
+			code: instr.REF_TO_POINTER,
+			kind: types.KindAny,
+		}: regRefToPointer,
+		{
+			code: instr.REF_TO_VALUE,
+			kind: types.KindAny,
+		}: regRefToValue,
+		{
 			code: instr.SELECT,
 			kind: types.KindAny,
 		}: regSelect,
@@ -2131,6 +2139,26 @@ func regRefNe(n *node, i *Interpreter) *node {
 	n.record(i)
 	out := refNe(i, x0, x1)
 	result := types.BoxI1(out)
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regRefToValue(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	n.record(i)
+	out := refToValue(i, x0)
+	result := out
+	r.set(n.dst, result)
+	return n.next
+}
+
+func regRefToPointer(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	n.record(i)
+	out := refToPointer(i, x0)
+	result := out
 	r.set(n.dst, result)
 	return n.next
 }

@@ -71,7 +71,7 @@ A declaration is typed by its own signature, so code that calls it verifies befo
 
 ## Casts
 
-`REF_CAST` pushes the operand typed by the cast's target, or unchanged for an `any` target.
+`REF_CAST` pushes the operand typed by the cast's target, or unchanged for an `any` target. `REF_TO_VALUE` and `REF_TO_POINTER` leave the operand's type and kind.
 
 | Target | Pushed value |
 |---|---|

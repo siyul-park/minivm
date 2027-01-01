@@ -41,13 +41,43 @@ An unmarshalled Go func returns a failed call as its trailing `error`. A func ty
 | `float32` / `float64` | `F32` / `F64` |
 | `string` | string ref |
 | `[]T` | live host-array view |
+| `[N]T` | VM array |
 | `map[K]V` | live host-map view |
 | exported struct | VM struct |
 | struct with unexported fields | host-struct view |
 | function | host-function ref |
-| `any` | ref |
+| `any` | as the concrete type |
 | `types.Value` | passthrough |
-| `types.Boxed` | unboxed value |
+| `types.Boxed` | unboxed value; in a slot, the word as given |
+
+## Reference Forms
+
+A reference word in a slot, such as a struct field, array element, map key or value, or func param or result, is a value reference or a pointer (`value-representation.md`, Reference Words and Map Key Words, owns how each compares). A conversion picks the form from the Go value:
+
+| Go value | Form |
+|---|---|
+| a `types.Keyer`, new, or already in the heap and named by its Go value | value |
+| a copied struct or `[N]T`, `complex64`, `complex128` | value |
+| a pointer, also to a struct or `[N]T`; a slice, map, or func; a struct exposed as a view | pointer |
+| a `types.Boxed` | as given |
+| a `types.Ref`, or any other `types.Value` object | pointer |
+| the value an interface holds | as in a slot of its own type; a scalar is inline |
+
+A pointer to a Go scalar or string converts to what it points at. Each conversion of a pointer makes its own view, so two conversions of one Go pointer are unequal. A `Marshaler` of a struct, array, or complex type keeps the form of a `types.Boxed` or `types.Ref` it returns; any other VM struct or array it returns is a value reference. A copied struct or array holds what its own fields convert to, so a slice, map, or opaque struct in it is a live view that compares by identity. Forms compare by VM type: two Go types with one VM type, such as two structs of equal fields or `int32` and `uint32`, give equal values, and `HostMap.Clone` keeps one entry for equal `any` keys. A `HostMap` whose key type is a copied struct, array, or complex holds no pointer: one finds and deletes nothing, and storing it is `ErrTypeMismatch`. Any other key decodes into the Go key type and compares as Go does, so the forms inside a key are ignored and a `types.Keyer` pointer is found by identity; `HostMap.Clone` compares by the forms above.
+
+A `HostFunction` with an `any` param receives a scalar inline, so it `MUST` check `Boxed.Kind` before `Boxed.Ref`.
+
+A host type compares by content by implementing `types.Keyer`: `Equal` values `MUST` hash equally, and `Hash` and `Equal` `MUST NOT` call the VM and `MUST` be safe for concurrent use.
+
+The form belongs to the word, not the object:
+
+| API | Form |
+|---|---|
+| `Marshal` | none: the result is a `types.Value`, so a host that builds `types.BoxRef(addr)` from it adds `ToValue` itself |
+| `Push`, constant loading | value for a `types.Keyer`, else pointer; a `types.Boxed` is kept |
+| `Load`, `Pop`, `Alloc` | none: they name objects and addresses |
+| `PopBoxed`, `Peek`, `Global`, `Local`, `Const` | the word's |
+| `Unmarshal` | ignored |
 
 ## Ownership
 

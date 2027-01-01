@@ -108,7 +108,7 @@ func (m *Module) Step(inst instr.Instruction, stack Stack) (Effect, bool) {
 	var effect Effect
 	var ok bool
 	switch code {
-	case instr.SELECT, instr.ARRAY_GET, instr.ARRAY_DELETE, instr.STRUCT_GET, instr.MAP_GET, instr.MAP_LOOKUP, instr.REF_CAST, instr.I32_AND, instr.I32_OR, instr.I32_XOR:
+	case instr.SELECT, instr.ARRAY_GET, instr.ARRAY_DELETE, instr.STRUCT_GET, instr.MAP_GET, instr.MAP_LOOKUP, instr.REF_CAST, instr.REF_TO_VALUE, instr.REF_TO_POINTER, instr.I32_AND, instr.I32_OR, instr.I32_XOR:
 		effect, ok = m.read(inst, stack), true
 	case instr.MAP_NEW_DEFAULT, instr.ARRAY_NEW_DEFAULT, instr.STRUCT_NEW_DEFAULT, instr.STRUCT_NEW, instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND,
 		instr.CLOSURE_NEW, instr.CONT_NEW, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
@@ -162,6 +162,13 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 			return Effect{Pops: 2, Yields: []types.Type{elem, types.TypeI1()}}
 		}
 		return Effect{Pops: 2, Yields: []types.Type{elem}}
+
+	case instr.REF_TO_VALUE, instr.REF_TO_POINTER:
+		t := peek(stack, 0).Type
+		if t == nil {
+			t = types.TypeAny()
+		}
+		return Effect{Pops: 1, Yields: []types.Type{t}}
 
 	case instr.REF_CAST:
 		t, kind := m.named(inst), peek(stack, 0).Kind
