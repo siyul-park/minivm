@@ -304,7 +304,7 @@ var types = [256]Type{
 	STRING_ENCODE_UTF32: {Mnemonic: "string.encode_utf32", Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 	STRING_ITER:         {Mnemonic: "string.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
-	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32, KindAny}, Push: []Kind{KindRef}, Writes: Heap},
+	ARRAY_NEW:         {Mnemonic: "array.new", Widths: []int{2}, Spaces: []Space{SpaceType}, Writes: Heap},
 	ARRAY_NEW_DEFAULT: {Mnemonic: "array.new_default", Widths: []int{2}, Spaces: []Space{SpaceType}, Pop: []Kind{KindI32}, Push: []Kind{KindRef}, Writes: Heap},
 
 	ARRAY_LEN:    {Mnemonic: "array.len", Pop: []Kind{KindRef}, Push: []Kind{KindI32}, Reads: Heap},

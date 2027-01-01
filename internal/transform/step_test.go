@@ -102,6 +102,7 @@ func TestModule_Step(t *testing.T) {
 		{"a change to a pointer of an unknown reference yields any", instr.MustNew(instr.REF_TO_POINTER), stack{ref(nil)}, 1, []types.Type{types.TypeAny()}},
 		{"a cast of a reference yields the type it names", instr.MustNew(instr.REF_CAST, 1), stack{ref(nil)}, 1, []types.Type{record}},
 		{"an array of a constant count takes its elements", instr.MustNew(instr.ARRAY_NEW, 0), stack{of(types.KindF64), k}, 2, []types.Type{floats}},
+		{"an array of a constant count of zero takes its count alone", instr.MustNew(instr.ARRAY_NEW, 0), stack{{Kind: types.KindI32, Const: true}}, 1, []types.Type{floats}},
 		{"a struct takes a value per field", instr.MustNew(instr.STRUCT_NEW, 1), stack{n, ref(str)}, 2, []types.Type{record}},
 		{"a default map takes a capacity", instr.MustNew(instr.MAP_NEW_DEFAULT, 2), stack{n}, 1, []types.Type{counts}},
 		{"an error payload is known only at run time", instr.MustNew(instr.ERROR_GET), stack{ref(nil)}, 1, []types.Type{nil}},

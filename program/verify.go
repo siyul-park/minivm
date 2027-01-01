@@ -61,6 +61,10 @@ type slot struct {
 	// fn is the constant function the slot holds, whose captures
 	// CLOSURE_NEW checks.
 	fn *types.Function
+	// count is the constant i32 the slot holds when known, which an
+	// instruction that takes as many operands as it says reads.
+	count int32
+	known bool
 }
 
 var (
@@ -408,7 +412,7 @@ func (c *checker) terminate(g *cfg.Graph) error {
 // flow runs an abstract interpretation of the operand stack over the CFG to a
 // fixpoint, checking for underflow, operand type confusion, and height
 // disagreement at merges. When an instruction's stack effect cannot be
-// determined statically (a dynamic-arity CALL, a stack-counted MAP_NEW, an
+// determined statically (a dynamic-arity CALL, a MAP_NEW of a computed count, an
 // extension op), its block hands on no state: code reached only through it is
 // not checked, the structural passes already hold, and the interpreter guards
 // the rest at runtime.
@@ -542,6 +546,9 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			return false, c.fail(ip, op, ErrTypeMismatch)
 		}
 		return false, nil
+	case instr.I32_CONST:
+		st.push(slot{kind: types.KindI32, count: int32(inst.Operand(0)), known: true})
+		return false, nil
 	case instr.CONST_GET:
 		v := c.prog.Constants[inst.Operand(0)]
 		fn, _ := v.(*types.Function)
@@ -550,7 +557,8 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			// Read as run reads its body: no params and no results.
 			typ = &types.FunctionType{}
 		}
-		st.push(slot{kind: v.Kind(), typ: typ, fn: fn})
+		count, known := v.(types.I32)
+		st.push(slot{kind: v.Kind(), typ: typ, fn: fn, count: int32(count), known: known})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.GLOBAL_GET:
 		t := c.variable(inst)
@@ -626,8 +634,8 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		st.drop(len(fields))
 		st.push(slot{kind: types.KindRef, typ: t})
 		return false, nil
-	case instr.ARRAY_NEW, instr.MAP_NEW:
-		return true, nil
+	case instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND:
+		return c.counted(st, inst, ip)
 	case instr.CLOSURE_NEW:
 		return c.closure(st, ip)
 	case instr.CONT_NEW:
@@ -693,21 +701,59 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	return false, c.expect(st, ip, op, c.results...)
 }
 
+// counted resolves ARRAY_NEW, MAP_NEW, and ARRAY_APPEND, which take as many
+// operands as the count on top of st says: each leaves its container. A count
+// known only at run time, or a negative one, which traps, ends the dataflow of
+// the path. The elements are checked when it runs.
+func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, error) {
+	op := inst.Opcode()
+	if st.len() == 0 {
+		return false, c.fail(ip, op, ErrStackUnderflow)
+	}
+	top := st.pop()
+	if !accepts(top.kind, types.KindI32) {
+		return false, c.fail(ip, op, ErrTypeMismatch)
+	}
+	if !top.known || top.count < 0 {
+		return true, nil
+	}
+	values, container := int(top.count), 0
+	switch op {
+	case instr.MAP_NEW:
+		values *= 2
+	case instr.ARRAY_APPEND:
+		container = 1
+	}
+	if st.len() < values+container {
+		return false, c.fail(ip, op, ErrStackUnderflow)
+	}
+	st.drop(values)
+	if op != instr.ARRAY_APPEND {
+		t := c.prog.Types[inst.Operand(0)]
+		st.push(slot{kind: types.KindRef, typ: t})
+	} else if !accepts(st.top().kind, types.KindRef) {
+		return false, c.fail(ip, op, ErrTypeMismatch)
+	}
+	return false, nil
+}
+
 // closure resolves CLOSURE_NEW: it pops the callee and, when the callee is a
-// constant function, its captures, each of which must fit its declared type.
-// The path's dataflow ends either way.
+// constant function, its captures, each of which must fit its declared type,
+// pushing the closure. A dynamic callee ends the dataflow of the path.
 func (c *checker) closure(st *stack, ip int) (bool, error) {
 	if st.len() == 0 {
 		return false, c.fail(ip, instr.CLOSURE_NEW, ErrStackUnderflow)
 	}
-	fn := st.pop().fn
-	if fn == nil {
+	callee := st.pop()
+	if callee.fn == nil {
 		return true, nil
 	}
-	if err := c.expect(st, ip, instr.CLOSURE_NEW, fn.Captures...); err != nil {
+	if err := c.expect(st, ip, instr.CLOSURE_NEW, callee.fn.Captures...); err != nil {
 		return false, err
 	}
-	return true, nil
+	st.drop(len(callee.fn.Captures))
+	st.push(slot{kind: types.KindRef, typ: callee.typ})
+	return false, nil
 }
 
 // cont resolves CONT_NEW: it pops the callee and, when the callee signature is
@@ -912,6 +958,10 @@ func (s *stack) merge(other *stack) (changed, balanced bool) {
 		}
 		if s.slots[i].fn != nil && s.slots[i].fn != other.slots[i].fn {
 			s.slots[i].fn = nil
+			changed = true
+		}
+		if s.slots[i].known && (!other.slots[i].known || s.slots[i].count != other.slots[i].count) {
+			s.slots[i].count, s.slots[i].known = 0, false
 			changed = true
 		}
 	}

@@ -1883,6 +1883,16 @@ var runTests = slices.Concat([]runTest{
 		exits:  []string{"bridge"},
 	},
 	{
+		name: "a function that starts with an array.new of no elements runs natively",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
+			program.WithTypes(types.NewArrayType(types.TypeAny())),
+			program.WithConstants(types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
+			}))),
+		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
+	},
+	{
 		name:    "array.new_default of i32 is zeros",
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0)}, program.WithTypes(types.TypeI32Array())),
 		values:  []types.Value{types.TypedArray[int32]{0, 0, 0}},
@@ -2459,7 +2469,7 @@ var runTests = slices.Concat([]runTest{
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"), types.String("other"), keysOf(types.NewMapType(types.TypeString(), types.TypeI32()))),
 			program.WithLocals(types.TypeI32(), types.TypeI32(), types.TypeI32())),
 		values: []types.Value{types.I32(30), types.I32(2), types.String("HiThere")},
-		exits:  []string{"bridge", "deopt", "call"},
+		exits:  []string{"bridge", "resume"},
 	},
 	{
 		name: "map.keys lists concatenated keys",
@@ -2475,7 +2485,7 @@ var runTests = slices.Concat([]runTest{
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"), types.String("other"), keysOf(types.NewMapType(types.TypeString(), types.TypeI32()))),
 			program.WithLocals(types.NewArrayType(types.TypeString()))),
 		values: []types.Value{types.String("HiThere"), types.String("other")},
-		exits:  []string{"bridge", "call"},
+		exits:  []string{"bridge", "resume"},
 	},
 	{
 		name: "map.get of an i32 keyed map returns its value and length",
@@ -2558,8 +2568,8 @@ var runTests = slices.Concat([]runTest{
 		// A scalar is no key of a string map.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_GET),
-		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())), program.WithConstants(types.String("one"))),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_GET),
+		}, program.WithLocals(types.TypeAny()), program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())), program.WithConstants(types.String("one"))),
 		err:   interp.ErrTypeMismatch,
 		exits: []string{"bridge"},
 	},
@@ -2568,8 +2578,8 @@ var runTests = slices.Concat([]runTest{
 		// An array is no key of a string map.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1), instr.MustNew(instr.MAP_DELETE),
-		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithConstants(types.String("one"))),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_DELETE),
+		}, program.WithLocals(types.TypeAny()), program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithConstants(types.String("one"))),
 		err:   interp.ErrTypeMismatch,
 		exits: []string{"bridge"},
 	},
@@ -2780,7 +2790,7 @@ var runTests = slices.Concat([]runTest{
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithTags(keysTag),
 			program.WithConstants(keysOf(types.NewMapType(types.TypeI32(), types.TypeI32())))),
 		values: []types.Value{types.I32(2)},
-		exits:  []string{"bridge", "call"},
+		exits:  []string{"bridge", "resume"},
 	},
 	{
 		name: "map.keys keeps insertion order",
@@ -2799,7 +2809,7 @@ var runTests = slices.Concat([]runTest{
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithLocals(types.NewArrayType(types.TypeI32())), program.WithTags(keysTag),
 			program.WithConstants(keysOf(types.NewMapType(types.TypeI32(), types.TypeI32())))),
 		values: []types.Value{types.I32(3), types.I32(2), types.I32(1)},
-		exits:  []string{"bridge", "call"},
+		exits:  []string{"bridge", "resume"},
 	},
 	{
 		name: "map.keys holds a concatenated key past the map",
@@ -2814,7 +2824,7 @@ var runTests = slices.Concat([]runTest{
 			program.WithConstants(types.String("Hi"), types.String("There"), keysOf(types.NewMapType(types.TypeString(), types.TypeI32()))),
 			program.WithLocals(types.NewMapType(types.TypeString(), types.TypeI32()))),
 		values: []types.Value{types.String("HiThere")},
-		exits:  []string{"bridge", "deopt", "call"},
+		exits:  []string{"bridge", "resume"},
 	},
 	{
 		name: "a map walker yields the first key",
@@ -3536,7 +3546,7 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "a deleted array key that no string map accepts traps",
-		program: badStringKey(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1)),
+		program: badStringKey(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1), instr.MustNew(instr.LOCAL_SET, 3), instr.MustNew(instr.LOCAL_GET, 3)),
 		err:     interp.ErrTypeMismatch,
 		exits:   []string{"bridge"},
 	},
@@ -3853,7 +3863,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "a repeated literal key keeps its first place and last value",
 		program: repeatedKeys(),
 		values:  []types.Value{types.I32(3), types.I32(2), types.String("a")},
-		exits:   []string{"deopt", "call"},
+		exits:   []string{"bridge", "resume"},
 	},
 	{
 		name:        "a repeated literal key with equal values is one entry",
@@ -3996,13 +4006,13 @@ var runTests = slices.Concat([]runTest{
 		name:    "lists i32 map keys in insertion order",
 		program: keyOrder(types.TypeI32()),
 		values:  []types.Value{types.TypedArray[int32]{1, 2, 3}},
-		exits:   []string{"bridge", "call"},
+		exits:   []string{"bridge", "resume"},
 	},
 	{
 		name:    "lists i8 map keys in insertion order",
 		program: keyOrder(types.TypeI8()),
 		values:  []types.Value{types.TypedArray[int8]{1, 2, 3}},
-		exits:   []string{"bridge", "call"},
+		exits:   []string{"bridge", "resume"},
 	},
 	{
 		name:    "keeps f32 map elements",
@@ -4226,7 +4236,7 @@ var runTests = slices.Concat([]runTest{
 		name:    "reads back the i64 keys of an any map",
 		program: wideAnyKeys(),
 		values:  []types.Value{types.I64(1 << 50), types.I64(5)},
-		exits:   []string{"bridge", "call"},
+		exits:   []string{"bridge", "resume"},
 	},
 }, boxedAddRows(), castRows(), castMissRows(), checkedRows(), comparedRows(), primitiveRows(), loaderRows(), borrowedRows(), producerRows(), rehashRows(), switchedRows(), continuationRows(), keyOrderRows(), fallbackRows(), machineRows(), hostReadRows(), restoredRows(), yieldedRows(), rewoundRows(), floatDivisorRows(), suspendedParamRows(), castSequenceRows(), nanRows(), sharedKindRows(), slicedRanges(), sharedConstants(), containerOps(), keptArguments(), loopTraps(), stringRelations(), formRows(), trappedForms(), transportRows(), cyclicRows(), aliasRows())
 
@@ -4445,8 +4455,9 @@ var tierOptions = map[string][]interp.Option{
 	"native":   {interp.WithThreshold(1), interp.WithQueue(0)},
 }
 
-// unverified reaches past an array.new, after which Verify follows no operand.
-var unverified = []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.DROP)}
+// unverified reaches past an array.new of a computed count, after which Verify
+// follows no operand.
+var unverified = []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.DROP)}
 
 // operandKinds are the declared types of the values constantOf pushes.
 var operandKinds = []types.Type{types.TypeAny(), types.TypeI32(), types.TypeI64(), types.TypeF64()}
@@ -5737,7 +5748,7 @@ func containerOps() []runTest {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.DUP).Emit(instr.I32_CONST, 0)
 			str(b).Emit(instr.ARRAY_SET)
 		}},
-		{name: "array.set out of range", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
+		{name: "array.set out of range", exits: []string{"bridge", "deopt"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) {
 			two(b).Emit(instr.I32_CONST, 2)
 			str(b).Emit(instr.ARRAY_SET)
 		}},
@@ -8204,11 +8215,11 @@ func keyOrderRows() []runTest {
 	}
 	anys := []func(b *program.Builder){i32s[0], strs[1], func(b *program.Builder) { b.Emit(instr.I64_CONST, 1<<50) }}
 	return []runTest{
-		{name: "keeps i32 keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeI32(), i32s), values: []types.Value{types.I32(3), types.I32(2), types.I32(1)}},
-		{name: "keeps i8 keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeI8(), i32s), values: []types.Value{types.I8(3), types.I8(2), types.I8(1)}},
-		{name: "keeps f64 keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeF64(), f64s), values: []types.Value{types.F64(3), types.F64(2), types.F64(1)}},
-		{name: "keeps string keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeString(), strs), values: []types.Value{types.String("three"), types.String("two"), types.String("one")}},
-		{name: "keeps any keys in insertion order", exits: []string{"bridge", "call"}, program: orderedKeys(types.TypeAny(), anys), values: []types.Value{types.I64(1 << 50), types.String("two"), types.I32(1)}},
+		{name: "keeps i32 keys in insertion order", exits: []string{"bridge", "resume"}, program: orderedKeys(types.TypeI32(), i32s), values: []types.Value{types.I32(3), types.I32(2), types.I32(1)}},
+		{name: "keeps i8 keys in insertion order", exits: []string{"bridge", "resume"}, program: orderedKeys(types.TypeI8(), i32s), values: []types.Value{types.I8(3), types.I8(2), types.I8(1)}},
+		{name: "keeps f64 keys in insertion order", exits: []string{"bridge", "resume"}, program: orderedKeys(types.TypeF64(), f64s), values: []types.Value{types.F64(3), types.F64(2), types.F64(1)}},
+		{name: "keeps string keys in insertion order", exits: []string{"bridge", "resume"}, program: orderedKeys(types.TypeString(), strs), values: []types.Value{types.String("three"), types.String("two"), types.String("one")}},
+		{name: "keeps any keys in insertion order", exits: []string{"bridge", "resume"}, program: orderedKeys(types.TypeAny(), anys), values: []types.Value{types.I64(1 << 50), types.String("two"), types.I32(1)}},
 	}
 }
 
@@ -10010,7 +10021,7 @@ func keysOf(typ *types.MapType) *types.Function {
 	b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 1).Emit(instr.LOCAL_SET, 2)
 	b.Bind(loop).Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, yield).Br(done)
 	b.Bind(yield).Emit(instr.LOCAL_SET, 1)
-	b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Br(loop)
+	b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
 	code, err := b.Assemble()
 	if err != nil {
@@ -28197,7 +28208,7 @@ func concatDrop(t *testing.T) *program.Program {
 	return program.New(code, program.WithLocals(types.TypeI32()), program.WithConstants(types.String("a")))
 }
 
-// paidDecline spins 6 back edges each run, then reaches an ARRAY_NEW the
+// paidDecline spins 6 back edges each run, then fills a host array, which the
 // interpreter never serves: a fallback its work pays for, where a deopt
 // would refute the site instead. The module never compiles, so f is
 // entered from stack code every run. With the run's call credits,
@@ -28211,7 +28222,7 @@ func paidDecline(t *testing.T) *program.Program {
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 6).Emit(instr.I32_GE_S).BrIf(done)
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
 	fb.Br(loop)
-	fb.Bind(done).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+	fb.Bind(done).Emit(instr.CONST_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_FILL)
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	fcode, err := fb.Assemble()
 	require.NoError(t, err)
@@ -28225,11 +28236,11 @@ func paidDecline(t *testing.T) *program.Program {
 	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
 	require.NoError(t, err)
-	return program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+	return program.New(code, program.WithConstants(f, hostArray(t)))
 }
 
-// callerPays has f make 16 native calls, then reach an ARRAY_NEW the interpreter
-// never serves; g calls f natively, so f's work and its fallback are
+// callerPays has f make 16 native calls, then fill a host array, which the
+// interpreter never serves; g calls f natively, so f's work and its fallback are
 // both g's run's. The module never compiles: g is entered from stack
 // code, every run.
 func callerPays(t *testing.T) *program.Program {
@@ -28241,7 +28252,7 @@ func callerPays(t *testing.T) *program.Program {
 	for range 16 {
 		fb.Emit(instr.CONST_GET, 2).Emit(instr.CALL).Emit(instr.DROP)
 	}
-	fb.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+	fb.Emit(instr.CONST_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_FILL)
 	fb.Emit(instr.I32_CONST, 7).Emit(instr.RETURN)
 	g := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
 	b := instr.NewBuilder()
@@ -28249,17 +28260,17 @@ func callerPays(t *testing.T) *program.Program {
 	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
 	require.NoError(t, err)
-	return program.New(code, program.WithTypes(types.TypeI32Array()), program.WithConstants(g, fb.MustBuild(), one))
+	return program.New(code, program.WithConstants(g, fb.MustBuild(), one, hostArray(t)))
 }
 
-// unserved runs an ARRAY_NEW, which is never served natively: each run exits at its first one.
+// unserved fills a host array, which is never served natively: each run exits at its first fill.
 func unserved(t *testing.T) *program.Program {
 	t.Helper()
 	fb := instr.NewBuilder()
 	loop, done := fb.Label(), fb.Label()
 	fb.Bind(loop)
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
-	fb.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP)
+	fb.Emit(instr.CONST_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_FILL)
 	fb.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0)
 	fb.Br(loop)
 	fb.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
@@ -28272,7 +28283,18 @@ func unserved(t *testing.T) *program.Program {
 	}
 	return program.New([]instr.Instruction{
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL),
-	}, program.WithTypes(types.TypeI32Array()), program.WithConstants(f))
+	}, program.WithConstants(f, hostArray(t)))
+}
+
+// hostArray is a view of a Go array, whose operations no bridge serves.
+func hostArray(t *testing.T) types.Value {
+	t.Helper()
+	vm := interp.MustNew(program.New(nil))
+	defer vm.Close()
+	view, err := interp.NewRegistry().Marshal(vm, &[1]int32{})
+	require.NoError(t, err)
+	require.IsType(t, &interp.HostArray{}, view)
+	return view
 }
 
 // typeTest serves one ref.test each iteration, a struct of a structurally equal

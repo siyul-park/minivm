@@ -156,22 +156,6 @@ const (
 	outcomeUnsupported = "unsupported"
 )
 
-// bridgeable reports, by opcode, whether an ExitBridge for it runs its
-// stack handler in Go and resumes native code; otherwise the exit
-// deoptimizes and stack code runs the op once. It denies:
-//   - a control transfer (the op writes Branch): no next instruction to resume;
-//   - ARRAY_NEW: instr.Type declares two operands, not the 1+count it pops,
-//     so its SSA arguments do not cover its operands.
-//
-// It is a table because every bridge exit reads it.
-var bridgeable = func() (out [256]bool) {
-	for code := range out {
-		op := instr.Opcode(code)
-		out[code] = !op.Writes(instr.Branch) && op != instr.ARRAY_NEW
-	}
-	return out
-}()
-
 // callouts serve the bridges of allocating operations, type tests, casts, and
 // reference comparisons and changes of form without a scratch frame, operand
 // retains, or a handler run.
@@ -886,10 +870,9 @@ func (e *engine) free(i *Interpreter, addr, start int, loop bool) {
 }
 
 // classify reports the class of a bridge exit: jit.ClassTrap for a control
-// transfer and jit.ClassFallback for an op the interpreter does not run, and
-// jit.ClassRuntime when bridge can run it: its handler admits the operands
-// (bridgeable), a frame is free, and no operand is a host view, whose
-// conversions are host code. It changes nothing.
+// transfer, jit.ClassRuntime for an op bridge can run, and jit.ClassFallback
+// when no frame is free or an operand is a host view, whose conversions are
+// host code. It changes nothing.
 func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 	switch {
 	case exit.Code == instr.RESUME:
@@ -897,9 +880,10 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 			return jit.ClassDeopt
 		}
 		return jit.ClassRuntime
-	case !bridgeable[exit.Code] && exit.Code.Writes(instr.Branch):
+	case exit.Code.Writes(instr.Branch):
+		// It leaves no next instruction to resume.
 		return jit.ClassTrap
-	case !bridgeable[exit.Code], i.fp >= len(i.frames):
+	case i.fp >= len(i.frames):
 		return jit.ClassFallback
 	}
 	k := e.ctx.Level() - 1
@@ -929,7 +913,7 @@ func (e *engine) classify(i *Interpreter, exit *jit.Exit) jit.Class {
 // operand for the handler; on a panic it releases the operand slots, which own
 // what they still hold (docs/memory-model.md). A trapped attempt can leave
 // changed only heap and count storage growth, stack slots above the frame, and
-// i.frames[i.fp]: bridgeable admits no handler that writes heap contents,
+// i.frames[i.fp]: no handler it runs writes heap contents,
 // allocates, or retains anything but its operands before its last panic point.
 func (e *engine) bridge(i *Interpreter, exit *jit.Exit) (refuted []types.Boxed, ok bool, fault any) {
 	ctx := e.ctx
