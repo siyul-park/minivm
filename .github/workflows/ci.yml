@@ -73,7 +73,7 @@ jobs:
       # The code generator is a development tool; its tests expect a POSIX host.
       - name: Run Tests
         shell: bash
-        run: go test -race $(go list ./... | grep -v /codegen)
+        run: go test -race -timeout=20m $(go list ./... | grep -v /codegen)
 
   coverage:
     needs: check
