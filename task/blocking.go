@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/types"
@@ -16,6 +17,10 @@ type completion struct {
 	vm    *interp.Interpreter
 	value types.Boxed
 }
+
+// errExited is the error of a function that ended its goroutine
+// (runtime.Goexit) instead of returning.
+var errExited = errors.New("task: function ended its goroutine")
 
 // Blocking returns a host function that runs fn on its own goroutine and does
 // not block the scheduler. Its guest type is func(typ.Params) ->
@@ -73,9 +78,8 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 				return 0, nil, err
 			}
 			f = pending
-			f.stop = launch(s, func(ctx context.Context) completion {
-				out, err := fn(ctx, vals)
-				return completion{future: f, out: out, err: err}
+			f.stop = launch(s, completion{future: f}, func(ctx context.Context, c *completion) {
+				c.out, c.err = fn(ctx, vals)
 			})
 			results[0] = types.BoxRef(f.addr)
 			return 1, Await, nil
@@ -88,21 +92,23 @@ func Blocking(typ *types.FunctionType, fn func(ctx context.Context, params []typ
 	}), nil
 }
 
-// launch runs work on a new goroutine, whose completion reaches the scheduler
-// through its inbox, and returns the cancel of the context work receives. The
-// Run waits for work to return.
-func launch(s *sched, work func(ctx context.Context) completion) context.CancelFunc {
+// launch runs work on a new goroutine, which fills in c, and returns the cancel
+// of the context work receives. The completion always reaches the scheduler
+// through its inbox, also when work ends its goroutine, so the Run waits for
+// work.
+func launch(s *sched, c completion, work func(ctx context.Context, c *completion)) context.CancelFunc {
 	ctx, stop := context.WithCancel(s.base)
 	s.outstanding++
-	s.wg.Add(1)
 	go func() {
-		defer s.wg.Done()
 		defer stop()
-		c := work(ctx)
-		select {
-		case s.inbox <- c:
-		case <-s.base.Done():
-		}
+		defer func() {
+			if failure := recover(); failure != nil {
+				panic(failure)
+			}
+			s.inbox <- c
+		}()
+		c.err = errExited
+		work(ctx, &c)
 	}()
 	return stop
 }

@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,13 @@ import (
 	"github.com/siyul-park/minivm/task"
 	"github.com/siyul-park/minivm/types"
 )
+
+// closer is a host value whose Close calls before, if set, and panics with
+// errClose.
+type closer struct {
+	types.Value
+	before func()
+}
 
 // Constant and tag slots of the programs play builds.
 const (
@@ -34,6 +42,23 @@ const (
 	tSend
 	tRecv
 )
+
+var errClose = errors.New("close")
+
+// closing makes a closer.
+var closing = interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+	func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+		addr, err := i.Alloc(&closer{Value: types.Null})
+		results[0] = types.BoxRef(addr)
+		return 1, nil, err
+	})
+
+func (c *closer) Close() error {
+	if c.before != nil {
+		c.before()
+	}
+	panic(errClose)
+}
 
 // mark emits a call that records id.
 func mark(b *instr.Builder, id int32) {
@@ -161,6 +186,26 @@ func TestNew(t *testing.T) {
 		got, err := vm.Pop()
 		require.NoError(t, err)
 		require.Equal(t, types.I32(7), got)
+	})
+
+	t.Run("ends with the panic of a Close in a task, whatever awaits it", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			swallow(b, 1, func() {
+				spawn(b, cChild)
+				b.Emit(instr.SUSPEND, tAwait).Emit(instr.DROP)
+			})
+			mark(b, 2)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		child := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.DROP)
+			mark(b, 3)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := play(t, context.Background(), nil, root, child, closing)
+		require.ErrorIs(t, err, errClose)
+		require.Empty(t, marks)
 	})
 
 	t.Run("leaves as many values as the top level does, in order", func(t *testing.T) {

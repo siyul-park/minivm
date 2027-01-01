@@ -26,6 +26,11 @@ type Heap struct {
 	trial   []int
 	work    []int
 	refbuf  []Ref
+	// edges are the refs scan read of each value of another package, whose
+	// place in them spans holds by address: trace MUST follow the ones scan
+	// counted, and a second Refs could answer otherwise.
+	edges   []Ref
+	spans   map[int]span
 	arrays  freelist[*Array]
 	structs freelist[*Struct]
 	hooks   Hooks
@@ -37,23 +42,34 @@ type Heap struct {
 	// detached is the value Detach hands to its caller, which recycle must not
 	// keep.
 	detached Value
+	// rejected are the slots whose value Reject was called for.
+	rejected map[int]struct{}
 }
 
 // Hooks are the runtime a heap serves, fixed at NewHeap. A nil Exhaust or
-// Fault panics where it would be called; a nil Finalize or Collect does
-// nothing.
+// Fault panics where it would be called; a nil Reject, Finalize, or Collect
+// does nothing.
 type Hooks struct {
 	// Exhaust is called when the limit is reached after a collection. It
 	// returns only after freeing space, which the heap then retries, or panics.
 	Exhaust func()
 	// Fault is called when a collection finds corruption. It panics.
 	Fault func()
+	// Reject is called when v, a value of another package, panics in Refs with
+	// failure, or, with nil, names no slot there. Each collection reads a live
+	// value again, so only the first time counts while v has its slot. The heap
+	// goes on without the references it could not take, so a release always
+	// completes.
+	Reject func(v Value, failure any)
 	// Finalize is called when a *Function or an io.Closer leaves its slot.
 	Finalize func(addr int, v Value)
 	// Collect is called after each collection with the slots it walked and the
 	// slots it freed.
 	Collect func(slots, freed int)
 }
+
+// span is a range of Heap.edges.
+type span struct{ from, to int }
 
 const (
 	heapRunway = 64
@@ -186,7 +202,7 @@ func (h *Heap) Dec(addr int) {
 		h.rc[next]--
 		if h.rc[next] == 0 {
 			v := h.objects[next]
-			for _, r := range h.refs(v) {
+			for _, r := range h.refs(next, v) {
 				if r != 0 {
 					h.work = append(h.work, int(r))
 				}
@@ -252,7 +268,7 @@ func (h *Heap) Live() int {
 // Dispose releases what old references except null and finalizes it, leaving
 // the slot at addr allocated, so a replaced value keeps its address and count.
 func (h *Heap) Dispose(addr int, old Value) {
-	h.drop(old)
+	h.drop(addr, old)
 	h.finalize(addr, old)
 }
 
@@ -277,7 +293,7 @@ func (h *Heap) Recount(roots []Boxed) {
 		}
 	}
 	for addr := 1; addr < len(h.objects); addr++ {
-		for _, ref := range h.refs(h.objects[addr]) {
+		for _, ref := range h.refs(addr, h.objects[addr]) {
 			child := int(ref)
 			if child > 0 && child < len(h.rc) {
 				h.rc[child]++
@@ -314,6 +330,7 @@ func (h *Heap) Reset() {
 	h.structs.reset()
 	h.arrays.reset()
 
+	clear(h.rejected)
 	clear(h.objects[:cap(h.objects)])
 	h.objects = h.objects[:0]
 	clear(h.rc[:cap(h.rc)])
@@ -431,7 +448,7 @@ func (h *Heap) exhaust(v Value) {
 	freed := false
 	defer func() {
 		if !freed {
-			h.drop(v)
+			h.drop(0, v)
 		}
 	}()
 	if h.hooks.Exhaust == nil {
@@ -441,15 +458,17 @@ func (h *Heap) exhaust(v Value) {
 	freed = true
 }
 
-// drop releases what v references.
-func (h *Heap) drop(v Value) {
+// drop releases what v references, which leaves the slot at addr, 0 if it got
+// none.
+func (h *Heap) drop(addr int, v Value) {
 	var local [8]int
 	children := local[:0]
-	for _, ref := range h.refs(v) {
+	for _, ref := range h.refs(addr, v) {
 		if ref != 0 {
 			children = append(children, int(ref))
 		}
 	}
+	delete(h.rejected, addr)
 	for _, child := range children {
 		h.Dec(child)
 	}
@@ -512,12 +531,23 @@ func (h *Heap) scan() {
 		h.trial = h.trial[:n]
 	}
 	copy(h.trial, h.rc)
+	h.edges = h.edges[:0]
+	clear(h.spans)
 
 	for addr := 1; addr < n; addr++ {
 		if h.rc[addr] <= 0 {
 			continue
 		}
-		for _, ref := range h.refs(h.objects[addr]) {
+		refs := h.refs(addr, h.objects[addr])
+		if len(refs) > 0 && !builtin(h.objects[addr]) {
+			if h.spans == nil {
+				h.spans = map[int]span{}
+			}
+			from := len(h.edges)
+			h.edges = append(h.edges, refs...)
+			h.spans[addr] = span{from, len(h.edges)}
+		}
+		for _, ref := range refs {
 			child := int(ref)
 			if child == 0 {
 				continue
@@ -555,13 +585,15 @@ func (h *Heap) trace() {
 	for len(work) > 0 {
 		addr := work[len(work)-1]
 		work = work[:len(work)-1]
-		for _, ref := range h.refs(h.objects[addr]) {
+		for _, ref := range h.scanned(addr) {
 			push(int(ref))
 		}
 	}
 }
 
-// sweep reclaims every allocated unmarked slot and returns how many. Edges
+// sweep reclaims every allocated unmarked slot and returns how many. It reads the
+// refs anew, since a Close it ran may have taken one from a value not reached yet.
+// Edges
 // from dead objects to survivors are removed from exact rc; dead-to-dead edges
 // need no adjustment because both slots are discarded by this pass.
 func (h *Heap) sweep() int {
@@ -571,7 +603,7 @@ func (h *Heap) sweep() int {
 			continue
 		}
 		v := h.objects[addr]
-		for _, ref := range h.refs(v) {
+		for _, ref := range h.refs(addr, v) {
 			child := int(ref)
 			if child > 0 && child < len(h.rc) && h.rc[child] > 0 && h.trial[child] < 0 {
 				h.rc[child]--
@@ -582,6 +614,15 @@ func (h *Heap) sweep() int {
 		freed++
 	}
 	return freed
+}
+
+// scanned returns the refs scan read of the object at addr.
+func (h *Heap) scanned(addr int) []Ref {
+	if v := h.objects[addr]; builtin(v) {
+		return h.refs(addr, v)
+	}
+	at := h.spans[addr]
+	return h.edges[at.from:at.to]
 }
 
 func (h *Heap) pace() {
@@ -603,6 +644,9 @@ func (h *Heap) fault() {
 // reclaim finalizes slot addr holding v, clears it, and returns the stable
 // address to the free list. The caller has already settled its referents.
 func (h *Heap) reclaim(addr int, v Value) {
+	if len(h.rejected) > 0 {
+		delete(h.rejected, addr)
+	}
 	h.finalize(addr, v)
 	h.recycle(v, true)
 	h.objects[addr] = nil
@@ -650,15 +694,59 @@ func (h *Heap) finalize(addr int, v Value) {
 	}
 }
 
-// refs returns v's nested refs using the heap's reused scratch buffer, or nil
-// if v is not Traceable. The result is only valid until the next call.
-func (h *Heap) refs(v Value) []Ref {
-	t, ok := v.(Traceable)
-	if !ok {
+// refs returns the nested refs of v, the value of the slot at addr, using the
+// heap's reused scratch buffer, or nil if v is not Traceable. The result is
+// only valid until the next call.
+func (h *Heap) refs(addr int, v Value) []Ref {
+	// Each release comes here: naming the containers spares them the lookup of
+	// an interface.
+	switch v := v.(type) {
+	case *Struct:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Array:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Map:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Closure:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case *Error:
+		h.refbuf = v.Refs(h.refbuf[:0])
+	case Traceable:
+		h.refbuf = h.foreign(addr, v, h.refbuf[:0])
+	default:
 		return nil
 	}
-	h.refbuf = t.Refs(h.refbuf[:0])
 	return h.refbuf
+}
+
+// foreign appends to dst the nested refs of a value of another package that
+// name a slot, and rejects it when one does not or its Refs panics.
+func (h *Heap) foreign(addr int, v Traceable, dst []Ref) (refs []Ref) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			refs = dst
+			h.reject(addr, v, failure)
+		}
+	}()
+	refs = v.Refs(dst)
+	if kept := slices.DeleteFunc(refs, func(r Ref) bool { return r < 0 || int(r) >= len(h.rc) }); len(kept) < len(refs) {
+		refs = kept
+		h.reject(addr, v, nil)
+	}
+	return refs
+}
+
+// reject reports that the refs of v, the value of the slot at addr, failed,
+// unless it did since v took the slot.
+func (h *Heap) reject(addr int, v Value, failure any) {
+	if _, ok := h.rejected[addr]; ok || h.hooks.Reject == nil {
+		return
+	}
+	if h.rejected == nil {
+		h.rejected = map[int]struct{}{}
+	}
+	h.rejected[addr] = struct{}{}
+	h.hooks.Reject(v, failure)
 }
 
 // content returns the value the reference v names and whether it compares by
@@ -667,6 +755,17 @@ func (h *Heap) content(v Boxed) (Value, bool) {
 	x := h.At(v.Ref())
 	pointer, value := forms(x)
 	return x, value && (!pointer || v.ByValue())
+}
+
+// builtin reports that v is a container of this package, whose Refs does not
+// fail.
+func builtin(v Value) bool {
+	switch v.(type) {
+	case *Struct, *Array, *Map, *Closure, *Error:
+		return true
+	default:
+		return false
+	}
 }
 
 // forms is Forms of the object x.

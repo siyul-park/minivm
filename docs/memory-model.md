@@ -21,7 +21,7 @@ The following `MUST` hold:
 - Ref-containing heap values implement `types.Traceable`.
 - Reference cleanup (`Heap.Dec`) is iterative.
 
-`types.Heap` holds the slots, their counts, and the free lists; `interp.Interpreter` holds it by value and supplies `types.Hooks` for what the heap cannot own: `Exhaust` (flush the native tcache at the limit), `Fault` (corruption), `Finalize` (a function or closer), and `Collect` (metrics).
+`types.Heap` holds the slots, their counts, and the free lists; `interp.Interpreter` holds it by value and supplies `types.Hooks` for what the heap cannot own: `Exhaust` (flush the native tcache at the limit), `Fault` (corruption a collection finds), `Reject` (a host value whose `Refs` fails), `Finalize` (a function or closer), and `Collect` (metrics).
 
 Native execution `MUST` preserve the stack-code ownership totals.
 
@@ -139,7 +139,7 @@ A slot the unwinder can see owns what it holds, or holds nothing that counts. A 
 Refs(dst []types.Ref) []types.Ref
 ```
 
-Implementations `MUST` append child refs without mutating existing entries and `MUST` allocate nothing for no-child traversal.
+Implementations `MUST` append child refs without mutating existing entries and `MUST` allocate nothing for no-child traversal. A host value's `Refs` that panics or names no slot is dropped from the walk, so a release always completes, and is reported as a panic of `Close` is (`host-integration.md`).
 
 ## Cycle Collection
 

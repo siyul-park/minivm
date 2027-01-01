@@ -547,6 +547,24 @@ func TestPool_Put(t *testing.T) {
 		require.Equal(t, 0, i2.Len())
 	})
 
+	t.Run("leaves the panic of a Close to the pool's own Close", func(t *testing.T) {
+		p, err := interp.NewPool(program.New(nil, program.WithGlobals(types.TypeAny())), 1)
+		require.NoError(t, err)
+		i, err := p.Get(context.Background())
+		require.NoError(t, err)
+		addr, err := i.Alloc(&panicCloser{})
+		require.NoError(t, err)
+		require.NoError(t, i.SetGlobal(0, types.BoxRef(addr)))
+
+		p.Put(i)
+
+		i, err = p.Get(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, i.Run(context.Background()))
+		p.Put(i)
+		require.ErrorContains(t, p.Close(), "close")
+	})
+
 	t.Run("nil is a no-op", func(t *testing.T) {
 		p, err := interp.NewPool(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}), 1)
 		require.NoError(t, err)

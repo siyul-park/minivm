@@ -2,6 +2,8 @@ package task_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -154,6 +156,485 @@ func TestSubmit(t *testing.T) {
 		_, marks, err := work(t, context.Background(), 1, nil, root, inner, stuck(t), thrower(t))
 		require.NoError(t, err)
 		require.ElementsMatch(t, []int32{5, 7}, marks, "the opener got the code and the sibling was cancelled")
+	})
+
+	t.Run("fails with the panic of a Close the worker runs, at the end of its task too", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		drops := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		keeps := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		for _, child := range []*types.Function{drops, keeps} {
+			_, _, err := work(t, context.Background(), 1, nil, root, child, closing)
+			require.ErrorIs(t, err, errClose)
+		}
+	})
+
+	t.Run("fails with the panic of a Close in a cancelled task, though the awaiter catches the cancellation", func(t *testing.T) {
+		call := func(do func()) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				do()
+				return 0, nil, nil
+			})
+		}
+		cancels := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		// nests runs cancels in a scope of a task nothing awaits.
+		nests := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild+5)
+			b.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		opens := fn(t, func(b *instr.Builder) {
+			scoped(b, cChild+4, 0)
+			b.Emit(instr.RETURN)
+		})
+		for _, root := range []*types.Function{cancels, nests} {
+			// The worker's Reset releases a global, its unwinding a local.
+			for _, keep := range []instr.Opcode{instr.GLOBAL_SET, instr.LOCAL_SET} {
+				keeps := fn(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(keep, 0).Emit(instr.CONST_GET, cChild+3).Emit(instr.CALL)
+					sleep(b, hour)
+					b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				}, types.TypeAny())
+				kept := make(chan struct{})
+
+				_, _, err := work(t, context.Background(), 1, nil, root, keeps, closing, call(func() { <-kept }), call(func() { close(kept) }), cancels, opens)
+				require.ErrorIs(t, err, errClose)
+			}
+		}
+	})
+
+	t.Run("fails with the panic of a Close beside the error of a context that is done", func(t *testing.T) {
+		awaits := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		// yields is ready when the worker's completion arrives.
+		yields := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			loop := b.Label()
+			b.Emit(instr.DROP).Bind(loop)
+			sleep(b, 0)
+			b.Br(loop)
+		})
+		// The worker's Reset releases the global.
+		keeps := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		// The cancellation unwinds the local of a running task; only the worker's
+		// Reset releases a global, or what a parked task holds.
+		held := func(keep instr.Opcode, wait func(b *instr.Builder)) *types.Function {
+			return fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(keep, 0).Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
+				wait(b)
+			}, types.TypeAny())
+		}
+		spin := func(b *instr.Builder) {
+			loop := b.Label()
+			b.Bind(loop).Br(loop)
+		}
+		park := func(b *instr.Builder) {
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		}
+		for name, tt := range map[string]struct{ root, child *types.Function }{
+			"a Close that cancels it":                         {awaits, keeps},
+			"a Close that cancels it while a task runs":       {yields, keeps},
+			"a Close the cancellation runs":                   {awaits, held(instr.LOCAL_SET, spin)},
+			"a Close the cancellation runs while a task runs": {yields, held(instr.LOCAL_SET, spin)},
+			"a Close of a parked task":                        {awaits, held(instr.LOCAL_SET, park)},
+			"a Close of a running task's global":              {awaits, held(instr.GLOBAL_SET, spin)},
+			"a Close of a parked task's global":               {awaits, held(instr.GLOBAL_SET, park)},
+		} {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				closes := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+					func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+						addr, err := i.Alloc(&closer{types.Null, cancel})
+						results[0] = types.BoxRef(addr)
+						return 1, nil, err
+					})
+				stops := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+					cancel()
+					return 0, nil, nil
+				})
+
+				_, _, err := work(t, ctx, 1, nil, tt.root, tt.child, closes, stops)
+
+				require.ErrorIs(t, err, context.Canceled)
+				require.ErrorIs(t, err, errClose)
+			})
+		}
+	})
+
+	t.Run("fails with the panic of a Close of each worker, though one ends the Run for the others, and no handler sees it", func(t *testing.T) {
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.DROP)
+			submit(b, cChild+2)
+			b.Emit(instr.GLOBAL_SET, 0)
+			catchCode(b, func() { b.Emit(instr.GLOBAL_GET, 0).Emit(instr.SUSPEND, tAwait).Emit(instr.DROP) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		holding := make(chan struct{})
+		signal := func(do func()) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				do()
+				return 0, nil, nil
+			})
+		}
+		spins := fn(t, func(b *instr.Builder) {
+			loop := b.Label()
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0).Emit(instr.CONST_GET, cChild+3).Emit(instr.CALL)
+			b.Bind(loop).Br(loop)
+		}, types.TypeAny())
+		drops := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+4).Emit(instr.CALL).Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 2, nil, root, spins, closing, drops, signal(func() { close(holding) }), signal(func() { <-holding }))
+
+		require.EqualError(t, err, "close of *task_test.closer: close\nclose of *task_test.closer: close")
+		require.Empty(t, marks)
+	})
+
+	t.Run("returns the error of the context itself when a scope failed with it first", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		host := func(do func() error) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, do()
+			})
+		}
+		root := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild)
+			b.Emit(instr.DROP)
+			catchCode(b, func() { sleep(b, hour) })
+			b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		child := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, _, err := play(t, ctx, nil, root, child, host(func() error { return context.Canceled }), host(func() error {
+			cancel()
+			return nil
+		}))
+
+		require.Equal(t, context.Canceled, err)
+	})
+
+	t.Run("starts no queued task once a release failed", func(t *testing.T) {
+		landed := make(chan struct{}, 2)
+		signal := func(do func()) *interp.HostFunction {
+			return interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				do()
+				return 0, nil, nil
+			})
+		}
+		root := fn(t, func(b *instr.Builder) {
+			for _, child := range []int{cChild, cChild, cChild + 2} {
+				submit(b, child)
+				b.Emit(instr.DROP)
+			}
+			// Both workers are ending when the root parks.
+			b.Emit(instr.CONST_GET, cChild+3).Emit(instr.CALL)
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		drops := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		queued := fn(t, func(b *instr.Builder) {
+			mark(b, 1)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		closes := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := i.Alloc(&closer{types.Null, func() { landed <- struct{}{} }})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		busy := signal(func() {
+			<-landed
+			<-landed
+		})
+
+		_, marks, err := work(t, context.Background(), 2, nil, root, drops, closes, queued, busy)
+
+		require.ErrorIs(t, err, errClose)
+		require.Empty(t, marks)
+	})
+
+	t.Run("raises a release failure of another interpreter as the task's error", func(t *testing.T) {
+		foreign := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			vm, err := interp.New(program.New(nil))
+			require.NoError(t, err)
+			addr, err := vm.Alloc(&closer{Value: types.Null})
+			require.NoError(t, err)
+			return 0, nil, errors.Join(vm.Release(addr), vm.Close())
+		})
+		child := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		opens := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() {
+				scoped(b, cChild, 0)
+				b.Emit(instr.DROP)
+			})
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := work(t, context.Background(), 1, nil, opens, child, foreign)
+
+		require.NoError(t, err)
+		require.Equal(t, []int32{int32(interp.TrapCodeHostError)}, marks)
+	})
+
+	t.Run("keeps a task's own error beside a Close that panics with a cancellation", func(t *testing.T) {
+		boom := errors.New("boom")
+		root := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		child := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		closes := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+			func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+				addr, err := i.Alloc(&closer{types.Null, func() { panic(types.WrapError(task.Cancelled, errClose)) }})
+				results[0] = types.BoxRef(addr)
+				return 1, nil, err
+			})
+		fails := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+			return 0, nil, boom
+		})
+
+		_, _, err := work(t, context.Background(), 1, nil, root, child, closes, fails)
+
+		require.ErrorIs(t, err, boom)
+		require.ErrorIs(t, err, errClose)
+	})
+
+	t.Run("keeps what else went wrong beside a release failure", func(t *testing.T) {
+		boom := errors.New("boom")
+		t.Run("the end of the context a last Close cancels", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			holding := make(chan struct{})
+			closes := func(before func()) *interp.HostFunction {
+				return interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+					func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+						addr, err := i.Alloc(&closer{types.Null, before})
+						results[0] = types.BoxRef(addr)
+						return 1, nil, err
+					})
+			}
+			host := func(do func(ctx context.Context)) *interp.HostFunction {
+				return interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+					do(i.Context())
+					return 0, nil, nil
+				})
+			}
+			child := func(closes, then uint64) *types.Function {
+				return fn(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, closes).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, then).Emit(instr.CALL)
+					b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				})
+			}
+			root := fn(t, func(b *instr.Builder) {
+				submit(b, cChild)
+				b.Emit(instr.DROP)
+				submit(b, cChild+1)
+				b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+			})
+
+			_, _, err := work(t, ctx, 2, nil, root, child(cChild+2, cChild+3), child(cChild+4, cChild+5),
+				closes(cancel), host(func(ctx context.Context) {
+					close(holding)
+					<-ctx.Done()
+				}), closes(nil), host(func(context.Context) { <-holding }))
+
+			require.EqualError(t, err, "context canceled\nclose of *task_test.closer: close\nclose of *task_test.closer: close")
+		})
+
+		t.Run("the error of a scope the Run ended", func(t *testing.T) {
+			holding := make(chan struct{})
+			host := func(do func(ctx context.Context) error) *interp.HostFunction {
+				return interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+					return 0, nil, do(i.Context())
+				})
+			}
+			root := fn(t, func(b *instr.Builder) {
+				submit(b, cChild)
+				b.Emit(instr.DROP)
+				submit(b, cChild+1)
+				b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+			})
+			// fails has a scope whose first error cancels its root, which then
+			// runs on until the other worker has ended the Run.
+			fails := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0)
+				spawn(b, cChild+3)
+				b.Emit(instr.DROP)
+				catchCode(b, func() { sleep(b, hour) })
+				b.Emit(instr.CONST_GET, cChild+4).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			ends := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.GLOBAL_SET, 0).Emit(instr.CONST_GET, cChild+6).Emit(instr.CALL)
+				b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			raises := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+5).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+
+			_, _, err := work(t, context.Background(), 2, nil, root, fails, ends, closing, raises,
+				host(func(ctx context.Context) error {
+					close(holding)
+					<-ctx.Done()
+					return nil
+				}),
+				host(func(context.Context) error { return boom }),
+				host(func(context.Context) error {
+					<-holding
+					return nil
+				}))
+
+			require.ErrorIs(t, err, boom)
+			require.NotErrorIs(t, err, context.Canceled)
+			var failure *interp.ReleaseError
+			require.ErrorAs(t, err, &failure)
+		})
+
+		t.Run("the end of the context the release of the last task cancels", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			root := fn(t, func(b *instr.Builder) {
+				spawn(b, cChild)
+				b.Emit(instr.DROP).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			returns := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.RETURN)
+			})
+			closes := interp.NewHostFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}},
+				func(i *interp.Interpreter, _, results []types.Boxed) (int, *types.Tag, error) {
+					addr, err := i.Alloc(&closer{types.Null, cancel})
+					results[0] = types.BoxRef(addr)
+					return 1, nil, err
+				})
+
+			_, _, err := play(t, ctx, nil, root, returns, closes)
+
+			require.EqualError(t, err, "context canceled\nclose of *task_test.closer: close")
+		})
+
+		t.Run("the whole error of a host function", func(t *testing.T) {
+			failed := fmt.Errorf("host: %w", errors.Join(boom, errors.New("bang")))
+			cancelled := fmt.Errorf("host: %w", errors.Join(types.WrapError(task.Cancelled, errors.New("stop")), boom))
+			for _, tt := range []struct {
+				err   error
+				whole bool
+			}{{failed, true}, {cancelled, false}} {
+				root := fn(t, func(b *instr.Builder) {
+					b.Emit(instr.CONST_GET, cChild).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+				})
+				fails := interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+					addr, err := i.Alloc(&closer{Value: types.Null})
+					require.NoError(t, err)
+					i.Heap().Release(types.BoxRef(addr))
+					return 0, nil, tt.err
+				})
+
+				_, _, err := play(t, context.Background(), nil, root, fails)
+
+				require.ErrorIs(t, err, errClose)
+				require.ErrorIs(t, err, boom)
+				require.Equal(t, tt.whole, errors.Is(err, tt.err))
+			}
+		})
+
+		t.Run("the first error of the scope", func(t *testing.T) {
+			child := fn(t, func(b *instr.Builder) {
+				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
+				sleep(b, hour)
+				b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			}, types.TypeAny())
+			root := fn(t, func(b *instr.Builder) {
+				spawn(b, cChild)
+				b.Emit(instr.DROP)
+				sleep(b, 0)
+				b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+			})
+			fails := interp.NewHostFunction(&types.FunctionType{}, func(*interp.Interpreter, []types.Boxed, []types.Boxed) (int, *types.Tag, error) {
+				return 0, nil, boom
+			})
+
+			_, _, err := play(t, context.Background(), nil, root, child, closing, fails)
+
+			require.ErrorIs(t, err, boom)
+			require.ErrorIs(t, err, errClose)
+		})
+	})
+
+	t.Run("ends the Run with a release between two steps of its tasks", func(t *testing.T) {
+		submits := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		// drops lets go of the future of a task that returns a closer, and parks.
+		drops := fn(t, func(b *instr.Builder) {
+			spawn(b, cChild+1)
+			b.Emit(instr.DROP)
+			sleep(b, hour)
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		returns := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+2).Emit(instr.CALL).Emit(instr.RETURN)
+		})
+		for _, root := range []*types.Function{drops, submits} {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			_, _, err := work(t, ctx, 1, nil, root, drops, returns, closing)
+
+			require.EqualError(t, err, "close of *task_test.closer: close")
+		}
+	})
+
+	t.Run("returns the error of the context itself when a host function returned it", func(t *testing.T) {
+		awaits := fn(t, func(b *instr.Builder) {
+			submit(b, cChild)
+			b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
+		})
+		child := fn(t, func(b *instr.Builder) {
+			b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CALL).Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+		for _, root := range []*types.Function{awaits, child} {
+			ctx, cancel := context.WithCancel(context.Background())
+			waits := interp.NewHostFunction(&types.FunctionType{}, func(i *interp.Interpreter, _, _ []types.Boxed) (int, *types.Tag, error) {
+				cancel()
+				<-i.Context().Done()
+				return 0, nil, i.Context().Err()
+			})
+
+			_, _, err := work(t, ctx, 1, nil, root, child, waits)
+
+			require.Equal(t, context.Canceled, err)
+		}
 	})
 
 	t.Run("refuses a channel or future in a capture or a result", func(t *testing.T) {

@@ -11,7 +11,23 @@ import (
 
 type closer struct{ types.I32 }
 
+// tracer is a host value of the refs it returns.
+type tracer struct {
+	types.I32
+	refs func() []types.Ref
+}
+
 func (c *closer) Close() error { return nil }
+
+func (v *owning) Refs(dst []types.Ref) []types.Ref { return append(dst, v.refs...) }
+
+func (v *tracer) Refs(dst []types.Ref) []types.Ref { return append(dst, v.refs()...) }
+
+// owning is a closer of refs.
+type owning struct {
+	closer
+	refs []types.Ref
+}
 
 // filledHeap returns a heap holding null and 15 different strings.
 func filledHeap() *types.Heap {
@@ -114,6 +130,166 @@ func TestHooks(t *testing.T) {
 		h.Add(types.Null)
 		h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(9)))
 		require.Panics(t, func() { h.Add(types.I32(1)) })
+	})
+
+	t.Run("reject sees a host value whose refs fail and the release goes on", func(t *testing.T) {
+		for _, tt := range []struct {
+			refs    func(child types.Ref) []types.Ref
+			failure any
+			child   int
+		}{
+			{func(child types.Ref) []types.Ref { return []types.Ref{-1, child, 1 << 20} }, nil, 1},
+			{func(types.Ref) []types.Ref { panic("refs") }, "refs", 2},
+		} {
+			type rejection struct {
+				value   types.Value
+				failure any
+			}
+			var got []rejection
+			h := types.NewHeap(4, 0, types.Hooks{Reject: func(v types.Value, failure any) { got = append(got, rejection{v, failure}) }})
+			h.Add(types.Null)
+			child := h.Add(types.String("child"))
+			h.Inc(child, 1)
+			v := &tracer{refs: func() []types.Ref { return tt.refs(types.Ref(child)) }}
+			addr := h.Add(v)
+
+			h.Dec(addr)
+
+			require.Equal(t, []rejection{{v, tt.failure}}, got)
+			require.Equal(t, []any{false, tt.child}, []any{h.Alive(addr), h.Count(child)})
+		}
+	})
+
+	t.Run("reject sees a host value once while it has its slot", func(t *testing.T) {
+		rejected := 0
+		h := types.NewHeap(4, 4, types.Hooks{Reject: func(types.Value, any) { rejected++ }})
+		load := func() int {
+			h.Add(types.Null)
+			h.Recount(nil)
+			return h.Add(&tracer{refs: func() []types.Ref { panic("refs") }})
+		}
+		cycle := func() {
+			for range 2 {
+				array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
+				array.Append(types.BoxRef(h.Add(array)))
+			}
+			h.Dec(h.Add(types.I32(1)))
+		}
+		var got []int
+		addr := load()
+		for _, do := range []func(){
+			cycle,
+			cycle,
+			func() { h.Dec(addr) },
+			func() { h.Dec(h.Add(&tracer{refs: func() []types.Ref { panic("refs") }})) },
+			func() { h.Reset(); load(); cycle() },
+		} {
+			do()
+			got = append(got, rejected)
+		}
+
+		require.Equal(t, []int{1, 1, 1, 2, 3}, got)
+	})
+
+	t.Run("reject sees a value once though it takes a slot whose old value is disposed of", func(t *testing.T) {
+		var h *types.Heap
+		bad := &tracer{refs: func() []types.Ref { panic("refs") }}
+		rejected, slot := 0, 0
+		collect := func() {
+			for range 8 {
+				array := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
+				array.Append(types.BoxRef(h.Add(array)))
+			}
+		}
+		h = types.NewHeap(8, 8, types.Hooks{
+			Reject:   func(types.Value, any) { rejected++ },
+			Finalize: func(int, types.Value) { collect() },
+		})
+		h.Add(types.Null)
+		h.Recount(nil)
+		child := h.Add(types.NewFunction(&types.FunctionType{}, nil, nil))
+		old := &tracer{refs: func() []types.Ref { return []types.Ref{types.Ref(child)} }}
+		slot = h.Add(old)
+		h.Set(slot, bad)
+
+		h.Dispose(slot, old)
+		during := rejected
+		h.Dec(slot)
+
+		require.Equal(t, []int{1, 1}, []int{during, rejected})
+	})
+
+	t.Run("a collection traces the refs it counted though a later Refs fails", func(t *testing.T) {
+		rejected, calls := 0, 0
+		h := types.NewHeap(4, 4, types.Hooks{Reject: func(types.Value, any) { rejected++ }})
+		h.Add(types.Null)
+		h.Recount(nil)
+		child := h.Add(types.String("child"))
+		parent := h.Add(&tracer{refs: func() []types.Ref {
+			if calls++; calls > 1 {
+				panic("refs")
+			}
+			return []types.Ref{types.Ref(child)}
+		}})
+		cycle := types.NewArray(filledHeap(), types.NewArrayType(types.TypeAny()), 0)
+		cycle.Append(types.BoxRef(h.Add(cycle)))
+
+		h.Add(types.I32(1))
+
+		require.Equal(t, []any{true, true, 1, 0}, []any{h.Alive(parent), h.Alive(child), calls, rejected})
+	})
+
+	t.Run("a collection frees a cycle a host value let go of since the last one", func(t *testing.T) {
+		h := types.NewHeap(8, 4, types.Hooks{})
+		h.Add(types.Null)
+		h.Recount(nil)
+		typ := types.NewArrayType(types.TypeAny())
+		cycle := func() int {
+			a := types.NewArray(filledHeap(), typ, 0)
+			addr := h.Add(a)
+			a.Append(types.BoxRef(addr))
+			return addr
+		}
+		held := cycle()
+		h.Inc(held, 1)
+		refs := []types.Ref{types.Ref(held)}
+		h.Add(&tracer{refs: func() []types.Ref { return refs }})
+		cycle()
+		h.Add(types.I32(1))
+		require.True(t, h.Alive(held))
+
+		refs = nil
+		h.Dec(held)
+		last := h.Add(types.I32(2))
+
+		require.Equal(t, held, last)
+	})
+
+	t.Run("a reference a Close takes from a dying host value is released once", func(t *testing.T) {
+		var h *types.Heap
+		var shared int
+		var queue *tracer
+		held := []types.Ref{}
+		h = types.NewHeap(8, 5, types.Hooks{Finalize: func(_ int, v types.Value) {
+			if len(held) == 2 {
+				held = held[:1]
+				h.Dec(shared)
+			}
+		}})
+		h.Add(types.Null)
+		h.Recount(nil)
+		shared = h.Add(types.String("shared"))
+		owner := h.Add(&owning{})
+		queue = &tracer{refs: func() []types.Ref { return held }}
+		at := h.Add(queue)
+		h.At(owner).(*owning).refs = []types.Ref{types.Ref(at)}
+		h.Inc(shared, 1)
+		held = append(held, types.Ref(owner), types.Ref(shared))
+		h.Add(types.I32(1))
+
+		h.Add(types.I32(2))
+
+		require.Equal(t, []any{false, true, 1}, []any{h.Alive(owner), h.Alive(shared), h.Count(shared)})
 	})
 
 	t.Run("finalize sees only functions and closers leaving their slot", func(t *testing.T) {

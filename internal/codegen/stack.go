@@ -11,8 +11,8 @@ import (
 // The stack handler of a declared opcode reads its operands from the stack,
 // calls the operation, and only then changes the machine: it takes the operands
 // off the stack, writes the results, releases the operands it still owns, and
-// moves past the instruction. So a trap leaves every operand, and a Close that
-// panics finds the results in place and no released word on the stack.
+// moves past the instruction. So a trap leaves every operand, and a Close finds
+// the results in place and no released word on the stack.
 
 // stackFile renders the table of stack handlers: of an opcode declared over
 // values the handler written here, of any other the declaration itself.
@@ -117,31 +117,13 @@ func handle(op instr.Opcode, operations []operation) []jen.Code {
 	return append(body, epilogue(op, results, releases[0])...)
 }
 
-// releases releases the operands the handler owns. An i64 cell has no Close;
-// where two others may run one, one call releases them all, also past a Close
-// that panics.
+// releases releases the operands the handler owns.
 func (o operation) releases(pop []instr.Kind) []jen.Code {
-	var names []jen.Code
-	closable := 0
-	for _, n := range o.owned(pop) {
-		names = append(names, jen.Id(o.operands[n].name))
-		if pop[len(pop)-1-n].Repr() != instr.KindI64 {
-			closable++
-		}
-	}
-	if closable > 1 {
-		return []jen.Code{jen.Id("i").Dot(releaser(len(names))).Call(names...)}
-	}
 	var body []jen.Code
-	for _, name := range names {
-		body = append(body, jen.Id("i").Dot("heap").Dot("Release").Call(name))
+	for _, n := range o.owned(pop) {
+		body = append(body, jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id(o.operands[n].name)))
 	}
 	return body
-}
-
-// releaser is the method of Interpreter that releases n words together.
-func releaser(n int) string {
-	return map[int]string{2: "releaseTwo", 3: "releaseThree"}[n]
 }
 
 // owned are the positions of the operands the handler releases, the top one

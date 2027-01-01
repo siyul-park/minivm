@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"weak"
 
 	"github.com/siyul-park/minivm/types"
 )
@@ -13,6 +14,17 @@ import (
 type RuntimeError struct {
 	Err    error
 	Frames []types.Frame
+}
+
+// ReleaseError is a failure of host code that the release of a host value ran:
+// a Close that panicked, or a Refs that did or that named no slot. It ends the
+// Run, and no guest handler sees it.
+type ReleaseError struct {
+	// Op is "close" or "refs", and Type the Go type of the value.
+	Op, Type string
+	Err      error
+	// vm does not keep the interpreter alive for as long as the error is.
+	vm weak.Pointer[Interpreter]
 }
 
 // escape carries a throw that found no handler, or a suspend that found no
@@ -122,6 +134,11 @@ func ErrorCode(err error) types.ErrorCode {
 	return TrapCodeHostError
 }
 
+// Of reports whether i released the value. A failure of another interpreter,
+// which a host function may run and return the error of, is a host error to i.
+func (e *ReleaseError) Of(i *Interpreter) bool {
+	return e.vm == weak.Make(i)
+}
 func (e *RuntimeError) Error() string {
 	if e == nil {
 		return "<nil>"
@@ -150,5 +167,13 @@ func (e *RuntimeError) Unwrap() error {
 	if e == nil {
 		return nil
 	}
+	return e.Err
+}
+
+func (e *ReleaseError) Error() string {
+	return fmt.Sprintf("%s of %s: %v", e.Op, e.Type, e.Err)
+}
+
+func (e *ReleaseError) Unwrap() error {
 	return e.Err
 }

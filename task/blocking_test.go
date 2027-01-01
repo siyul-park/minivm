@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,6 +155,22 @@ func TestBlocking(t *testing.T) {
 		})
 
 		_, marks, err := play(t, context.Background(), nil, root, boom)
+		require.NoError(t, err)
+		require.Equal(t, []int32{int32(interp.TrapCodeHostError)}, marks)
+	})
+
+	t.Run("raises an error when the function ends its goroutine", func(t *testing.T) {
+		exits, err := task.Blocking(&types.FunctionType{}, func(context.Context, []types.Value) ([]types.Value, error) {
+			runtime.Goexit()
+			return nil, nil
+		})
+		require.NoError(t, err)
+		root := fn(t, func(b *instr.Builder) {
+			catchCode(b, func() { call(b, cChild) })
+			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)
+		})
+
+		_, marks, err := play(t, context.Background(), nil, root, exits)
 		require.NoError(t, err)
 		require.Equal(t, []int32{int32(interp.TrapCodeHostError)}, marks)
 	})

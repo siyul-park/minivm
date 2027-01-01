@@ -28,7 +28,8 @@ The top-level code is the root task, so it can `spawn`, `await`, `sleep`, and ca
 | the root scope fails | its first error |
 | the root task returns | `nil`; the values it left are on the stack, read by `Pop` |
 | the root task raises | the exception as an error; `interp.ErrorCode` reports its code |
-| `ctx` ends | `ctx.Err()`, checked before each resume, so tasks that only yield stop too; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
+| a release fails, in a worker too | each `*interp.ReleaseError`, beside `ctx.Err()` when `ctx` ended and the root scope's first error; it ends the `Run` and is no error of a task, so no `await` or scope delivers it, and every task stops without running `finally` bodies (`host-integration.md` Host Functions) |
+| `ctx` ends | `ctx.Err()`, beside the root scope's first error if it had failed; checked before each resume, so tasks that only yield stop too; the guest stops without running `finally` bodies, as for `Interpreter.Run` |
 
 One goroutine owns a `Run`: every task runs on it, one at a time, and a task runs until it suspends, returns, or raises. `Run` returns when every task has ended. A suspension whose tag the scheduler does not serve raises `interp.ErrUnhandledTag` at that suspension, so `finally` bodies run and an exception no handler catches ends the task.
 
@@ -191,7 +192,7 @@ Guest code filters on `error.code`; Go code on `interp.ErrorCode(err)`. Codes `1
 | a queued task's continuation | the owner's heap, released when a worker takes it or the task is cancelled |
 | a parked sender's value | the scheduler, released when a receiver takes it, the sender is cancelled, or the channel closes |
 
-The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends or a second deadlock stops `Run`, releases none of them: `Reset`, or `Pool.Put`, which resets, reclaims them with the heap; until then a later `Run` is `ErrInterpreterBusy` (`host-integration.md` Scheduler).
+The scheduler owns every reference above, and `Refs` of a future or channel does not report them; the collector counts them as external roots (`memory-model.md`). A hard abort, when `ctx` ends, a release fails, or a second deadlock stops `Run`, releases none of them: `Reset`, or `Pool.Put`, which resets, reclaims them with the heap; until then a later `Run` is `ErrInterpreterBusy` (`host-integration.md` Scheduler).
 
 ## Related
 

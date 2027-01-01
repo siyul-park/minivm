@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 
 	"github.com/siyul-park/minivm/interp"
 	"github.com/siyul-park/minivm/types"
@@ -63,8 +64,14 @@ func (s *sched) land(c completion) {
 		value, err = s.vm.Copy(c.vm, c.value)
 		c.vm.Heap().Release(c.value)
 	}
-	c.vm.Reset()
+	if failed := c.vm.Reset(); failed != nil {
+		s.vm.Heap().Release(value)
+		err = errors.Join(err, failed)
+	}
 	s.give(c.vm)
+	if s.take(c.vm, err) {
+		return
+	}
 	if err != nil {
 		s.fail(t, err)
 	} else {
@@ -75,7 +82,7 @@ func (s *sched) land(c completion) {
 
 // dispatch starts the queued tasks, in submit order, on idle workers.
 func (s *sched) dispatch() {
-	for len(s.queue) > 0 && s.fault == nil {
+	for len(s.queue) > 0 && s.fault == nil && !s.broken() {
 		w := s.worker()
 		if w == nil {
 			return
@@ -101,16 +108,14 @@ func (s *sched) dispatch() {
 func (s *sched) start(t *task, w *interp.Interpreter, cont types.Boxed) {
 	quit, stop := context.WithCancel(context.Background())
 	t.stop = stop
-	launch(s, func(ctx context.Context) completion {
+	launch(s, completion{future: t.fut, vm: w}, func(ctx context.Context, c *completion) {
 		// A Blocking body suspends with Await from Go, which the program need
 		// not declare: one param and the handle.
 		ws := &sched{vm: w, base: ctx, inbox: make(chan completion), root: newScope(), quit: quit.Done(), results: make([]types.Boxed, max(2, w.Breadth()+1))}
-		values, err := ws.run(cont)
-		var value types.Boxed
-		if err == nil {
-			value = values[0]
+		var values []types.Boxed
+		if values, c.err = ws.run(cont); c.err == nil {
+			c.value = values[0]
 		}
-		return completion{future: t.fut, vm: w, value: value, err: err}
 	})
 }
 

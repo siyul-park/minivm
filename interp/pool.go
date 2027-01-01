@@ -111,12 +111,13 @@ func (p *Pool) Get(ctx context.Context) (*Interpreter, error) {
 }
 
 // Put returns i to the pool after resetting its runtime state. If the pool is
-// closed or already holds size idle Interpreters, i is closed instead.
+// closed or already holds size idle Interpreters, i is closed instead. Close
+// reports the first error of either.
 func (p *Pool) Put(i *Interpreter) {
 	if i == nil {
 		return
 	}
-	i.Reset()
+	p.keep(i.Reset())
 
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -191,13 +192,20 @@ func (p *Pool) grow() (*Interpreter, error) {
 }
 
 func (p *Pool) drop(i *Interpreter) {
-	err := i.Close()
+	p.keep(i.Close())
+	p.live.Add(-1)
+}
+
+// keep records err for Close to report, unless it has an earlier one.
+func (p *Pool) keep(err error) {
+	if err == nil {
+		return
+	}
 	p.sharedMu.Lock()
-	if err != nil && p.closeErr == nil {
+	defer p.sharedMu.Unlock()
+	if p.closeErr == nil {
 		p.closeErr = err
 	}
-	p.sharedMu.Unlock()
-	p.live.Add(-1)
 }
 
 // fill copies what the container at addr of src holds into its copy.

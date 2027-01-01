@@ -21,6 +21,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"weak"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/prof"
@@ -42,7 +43,14 @@ type Interpreter struct {
 	// closing counts the finalizers running. A Close is host code that may
 	// write neither a local nor a global, but a host call may write globals,
 	// so SetGlobal and calls into VM code need their own marker.
-	closing  int
+	closing int
+	// failed are the failures of host code that a release ran, a Close that
+	// panicked or Refs the heap rejected, since settle last took them. They end
+	// the run as a cancellation does.
+	failed []error
+	// driven is set while the Scheduler of a Run resumes its tasks, whose calls
+	// leave failed to that Run.
+	driven   bool
 	hook     func(*Interpreter) error
 	codec    Codec
 	profiler *prof.Profiler
@@ -344,35 +352,16 @@ func New(prog *program.Program, opts ...Option) (*Interpreter, error) {
 // later Run after a success runs nothing until Reset, and one after a failure
 // is refused with ErrInterpreterBusy.
 func (i *Interpreter) Run(ctx context.Context) error {
-	switch {
-	case i.spent:
-		return ErrInterpreterBusy
-	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.functions[0].Code) == 0:
-		return i.run(ctx)
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	i.fr.ip = len(i.functions[0].Code)
-	addr, err := i.Alloc(&Continuation{Typ: i.functions[0].Typ})
-	if err != nil {
-		i.spent = true
-		return err
+	switch {
+	case i.spent && !i.driven:
+		return i.settle(ErrInterpreterBusy)
+	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.functions[0].Code) == 0:
+		return i.settle(i.run(ctx))
 	}
-	values, err := i.scheduler.Run(ctx, i, types.BoxRef(addr))
-	if err == nil && i.sp+len(values) > len(i.stack) {
-		for _, value := range values {
-			i.heap.Release(value)
-		}
-		err = ErrStackOverflow
-	}
-	if err != nil {
-		i.spent = true
-		return err
-	}
-	copy(i.stack[i.sp:], values)
-	i.sp += len(values)
-	return nil
+	return i.settle(i.drive(ctx))
 }
 
 // Invoke calls fn with params as the root prompt, as Resume does a fresh
@@ -409,16 +398,17 @@ func (i *Interpreter) Invoke(ctx context.Context, fn types.Boxed, params, result
 		for _, param := range params {
 			i.heap.Release(param)
 		}
-		return 0, nil, ErrTypeMismatch
+		return 0, nil, i.settle(ErrTypeMismatch)
 	}
 	if len(typ.Returns) > len(results) {
 		for _, param := range params {
 			i.heap.Release(param)
 		}
-		return 0, nil, ErrStackOverflow
+		return 0, nil, i.settle(ErrStackOverflow)
 	}
 	i.heap.Inc(fn.Ref(), 1)
-	return i.launch(ctx, calls, params, fn, results)
+	n, tag, err = i.launch(ctx, calls, params, fn, results)
+	return n, tag, i.settle(err)
 }
 
 // Resume continues cont with params as its parameters, or as the values its
@@ -517,28 +507,27 @@ func (i *Interpreter) Global(idx int) (types.Boxed, error) {
 // global: SetGlobal returns ErrHostCall until it returns.
 func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 	if i.closing > 0 {
-		return ErrHostCall
+		return i.settle(ErrHostCall)
 	}
 	if idx < 0 || idx >= len(i.globals) {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	actual := val.Type()
 	if val.Kind() == types.KindRef {
 		if !i.heap.Alive(val.Ref()) {
-			return ErrSegmentationFault
+			return i.settle(ErrSegmentationFault)
 		}
 		actual = i.heap.At(val.Ref()).Type()
 	}
 	if !i.snap.Globals[idx].Cast(actual) {
-		return ErrTypeMismatch
+		return i.settle(ErrTypeMismatch)
 	}
 	old := i.globals[idx]
 	i.globals[idx] = val
-	if old.ToPointer() == val.ToPointer() {
-		return nil
+	if old.ToPointer() != val.ToPointer() {
+		i.heap.Release(old)
 	}
-	i.heap.Release(old)
-	return nil
+	return i.settle(nil)
 }
 
 // Local borrows the local at idx; the slot keeps its reference.
@@ -569,23 +558,22 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 // returns.
 func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 	if i.hosts > 0 {
-		return ErrHostCall
+		return i.settle(ErrHostCall)
 	}
 	f := i.fr
 	addr := f.bp + idx
 	if addr < 0 || addr >= i.sp {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	if val.Kind() == types.KindRef && !i.heap.Alive(val.Ref()) {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	old := i.stack[addr]
 	i.stack[addr] = val
-	if old.ToPointer() == val.ToPointer() {
-		return nil
+	if old.ToPointer() != val.ToPointer() {
+		i.heap.Release(old)
 	}
-	i.heap.Release(old)
-	return nil
+	return i.settle(nil)
 }
 
 // Load borrows the heap value at addr: the reference count is unchanged, so the
@@ -607,6 +595,7 @@ func (i *Interpreter) Load(addr int) (types.Value, error) {
 // refuses to replace one: native code reads a cell's scalar once, and a map
 // keys a string by its cell.
 func (i *Interpreter) Store(addr int, val types.Value) (err error) {
+	defer func() { err = i.settle(err) }()
 	defer guard(&err)
 	if !i.heap.Alive(addr) {
 		return ErrSegmentationFault
@@ -696,6 +685,13 @@ func (i *Interpreter) Alloc(val types.Value) (addr int, err error) {
 	return addr, nil
 }
 
+// Pending returns the release failures that wait for a call to report them, each
+// a ReleaseError, or nil. They keep waiting: a Scheduler asks between two calls
+// of a Run, which they end.
+func (i *Interpreter) Pending() error {
+	return errors.Join(i.failed...)
+}
+
 // Retain retains addr for the caller, who owns the added reference and MUST
 // release it or hand it to the VM.
 func (i *Interpreter) Retain(addr int) (types.Value, error) {
@@ -709,13 +705,14 @@ func (i *Interpreter) Retain(addr int) (types.Value, error) {
 }
 
 // Release releases one reference the caller owns; the value is reclaimed with
-// its last reference.
+// its last reference. Its error also names the panic of a Close that ran, as
+// that of every call that releases does; the reference is released all the same.
 func (i *Interpreter) Release(addr int) error {
 	if !i.heap.Alive(addr) {
-		return ErrSegmentationFault
+		return i.settle(ErrSegmentationFault)
 	}
 	i.heap.Release(types.BoxRef(addr))
-	return nil
+	return i.settle(nil)
 }
 
 // RefCount returns the live reference count for the heap value at addr, or
@@ -809,19 +806,20 @@ func (i *Interpreter) Push(val types.Value) (err error) {
 
 // Pop releases the stack's reference to the top value and returns the detached
 // value. The heap refs a value holds are released with its last reference, so
-// read them before Pop or keep them alive with Retain.
+// read them before Pop or keep them alive with Retain. The value stands beside
+// the error of a Close that panicked.
 func (i *Interpreter) Pop() (types.Value, error) {
 	if i.sp == 0 {
-		return nil, ErrStackUnderflow
+		return nil, i.settle(ErrStackUnderflow)
 	}
 	i.sp--
 	boxed := i.stack[i.sp]
 	if boxed.Kind() != types.KindRef || boxed.Ref() == 0 {
-		return types.Unbox(boxed), nil
+		return types.Unbox(boxed), i.settle(nil)
 	}
 	val := i.heap.Detach(boxed.Ref())
 	i.own(boxed.Ref(), val)
-	return detach(val), nil
+	return detach(val), i.settle(nil)
 }
 
 // PopBoxed transfers the stack word's reference to the caller without
@@ -857,8 +855,17 @@ func (i *Interpreter) Flush() {
 	}
 }
 
-// Reset restores the initial interpreter state.
-func (i *Interpreter) Reset() {
+// Reset restores the initial interpreter state. Its error is the panic of each
+// Close it ran, and the state is restored all the same.
+func (i *Interpreter) Reset() error {
+	if i.ctx != nil {
+		// A host function ended its goroutine in the middle of the run.
+		i.end()
+		i.floor, i.suspended = 0, nil
+		if i.jit != nil {
+			i.jit.depth, i.jit.spans, i.jit.kept = 0, i.jit.spans[:0], i.jit.kept[:0]
+		}
+	}
 	i.heap.Reset()
 	if i.registers != nil {
 		i.registers.lent, i.registers.base = i.registers.lent[:0], 0
@@ -883,6 +890,7 @@ func (i *Interpreter) Reset() {
 		panic(err) // They fitted the same empty heap before.
 	}
 	i.rewind()
+	return i.settle(nil)
 }
 
 // Marshal transfers the heap refs of the returned value to the caller, which
@@ -905,13 +913,13 @@ func (i *Interpreter) Close() error {
 		return nil
 	}
 	i.Flush()
-	i.Reset()
+	err := i.Reset()
 	i.heap.Drain()
 	i.closed = true
-	if i.jit == nil {
-		return nil
+	if i.jit != nil {
+		err = errors.Join(err, i.jit.close())
 	}
-	return i.jit.close()
+	return err
 }
 
 // build constructs an interpreter that owns prog, which the caller has
@@ -976,6 +984,7 @@ func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, err
 			panic(ErrHeapExhausted)
 		},
 		Fault:    func() { panic(ErrSegmentationFault) },
+		Reject:   i.reject,
 		Finalize: i.finalize,
 		Collect: func(slots, _ int) {
 			metric(i, "vm_gc_cycles_total", 1)
@@ -1211,13 +1220,14 @@ func (i *Interpreter) root(ctx context.Context, throw bool, cont types.Boxed, ar
 		for _, arg := range args {
 			i.heap.Release(arg)
 		}
-		return 0, nil, err
+		return 0, nil, i.settle(err)
 	}
 	code := resumes
 	if throw {
 		code = throws
 	}
-	return i.launch(ctx, code, args, cont, results)
+	n, tag, err = i.launch(ctx, code, args, cont, results)
+	return n, tag, i.settle(err)
 }
 
 // launch runs code over args and top pushed on the stack on a synthetic frame,
@@ -1271,7 +1281,7 @@ func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), arg
 	saved := *i.fr
 	defer func() {
 		if err != nil {
-			err = i.abandon(1, base, err)
+			i.unwind(1, base)
 		}
 		i.sp = base
 		i.fr = &i.frames[0]
@@ -1285,16 +1295,42 @@ func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), arg
 		return 0, nil, err
 	}
 	i.finish()
+	if len(i.failed) > 0 {
+		return 0, nil, errors.Join(i.failed...)
+	}
 	return copy(results, i.stack[base:i.sp]), tag, nil
+}
+
+// drive hands the top-level code to the Scheduler and pushes what it returns.
+func (i *Interpreter) drive(ctx context.Context) error {
+	i.fr.ip = len(i.functions[0].Code)
+	i.spent = true
+	addr, err := i.Alloc(&Continuation{Typ: i.functions[0].Typ})
+	if err != nil {
+		return err
+	}
+	i.driven = true
+	defer func() { i.driven = false }()
+	values, err := i.scheduler.Run(ctx, i, types.BoxRef(addr))
+	if err == nil && i.sp+len(values) > len(i.stack) {
+		err = ErrStackOverflow
+	}
+	if err != nil || len(i.failed) > 0 {
+		for _, value := range values {
+			i.heap.Release(value)
+		}
+		return err
+	}
+	copy(i.stack[i.sp:], values)
+	i.sp += len(values)
+	i.spent = false
+	return nil
 }
 
 // run executes the code of the current frame until it returns or exits.
 func (i *Interpreter) run(ctx context.Context) (err error) {
 	i.ctx = ctx
-	i.done = nil
-	if ctx != nil {
-		i.done = ctx.Done()
-	}
+	i.done = ctx.Done()
 	// The frame a run starts costs what a pushed one does.
 	i.left -= i.fr.fn.weight
 	for {
@@ -1302,18 +1338,23 @@ func (i *Interpreter) run(ctx context.Context) (err error) {
 		if caught {
 			continue
 		}
-		i.ctx = nil
-		i.done = nil
-		i.hosts = 0
-		if i.jit != nil {
-			// A panic out of native code skips the return that releases
-			// the tcache; dispatch recovered it, so return it here.
-			if i.jit.tcache.dirty {
-				i.jit.tcache.flush(i)
-			}
-			i.jit.quiesce()
-		}
+		i.end()
 		return err
+	}
+}
+
+// end ends the run the interpreter is in.
+func (i *Interpreter) end() {
+	i.ctx = nil
+	i.done = nil
+	i.hosts = 0
+	if i.jit != nil {
+		// A panic out of native code skips the return that releases
+		// the tcache; dispatch recovered it, so return it here.
+		if i.jit.tcache.dirty {
+			i.jit.tcache.flush(i)
+		}
+		i.jit.quiesce()
 	}
 }
 
@@ -1338,10 +1379,13 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	if fault != nil {
 		err = i.fault(fault)
 	}
-	if err != nil {
-		err = i.abandon(fp+1, base, err)
-	} else {
+	if err == nil {
 		i.finish()
+		err = errors.Join(i.failed...)
+	}
+	if err != nil {
+		i.unwind(fp+1, base)
+	} else {
 		n = copy(results, i.stack[base:i.sp])
 	}
 	i.sp = base
@@ -1454,15 +1498,18 @@ func (i *Interpreter) execute(n *node) {
 }
 
 // refill grants the next share of work once left has run out: it ends a
-// cancelled run, charges the share that was spent, and runs the safepoint of
+// halted run, charges the share that was spent, and runs the safepoint of
 // each tick due. With a tick of 1 and something to run at it, every instruction
 // has one of its own.
 func (i *Interpreter) refill() error {
 	stepping := i.tick == 1 && i.metered()
 	for due := true; due; due = i.left <= 0 && !stepping {
-		if i.cancelled() {
+		if i.halted() {
 			i.materializeFrames()
-			return i.ctx.Err()
+			if err := i.ctx.Err(); err != nil {
+				return err
+			}
+			return errors.Join(i.failed...)
 		}
 		if i.jit != nil {
 			i.fr.fn.count(i.fr.ip, i.share)
@@ -1582,10 +1629,6 @@ func (i *Interpreter) tailCall(u *function, ref int, upvals []types.Boxed) {
 	args := i.sp - u.params - 1
 	i.drop(i.stack[f.bp:args])
 	if f.release {
-		// The reference leaves the frame first, and the arguments move down
-		// only after: a Close that panics unwinds this frame, which would
-		// otherwise release the reference again and both copies of them.
-		f.release = false
 		i.heap.Dec(f.ref)
 	}
 	copy(i.stack[f.bp:], i.stack[args:i.sp-1])
@@ -1821,10 +1864,10 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	}
 }
 
-// ended reports whether host code cancelled the run before a host call, which
+// ended reports whether host code halted the run before a host call, which
 // then does not happen.
 func (i *Interpreter) ended() bool {
-	return i.left <= 0 && i.cancelled()
+	return i.left <= 0 && i.halted()
 }
 
 // step runs the built-in walker c, whose handle addr is on top of the stack,
@@ -2254,10 +2297,8 @@ func (i *Interpreter) raise(exc types.Boxed) {
 // terminal; any other Go error (a runtime trap or a host-function failure) is
 // converted to an Error value and delivered if a covering handler exists.
 //
-// It returns what is left to end the run when no handler takes r. A Close that
-// panics while the unwinding releases operands ends the run too, and is joined to
-// r: it is host code, whose panic does not leave Run. An Error that finds no room
-// leaves r alone.
+// It returns what is left to end the run when no handler takes r. An Error that
+// finds no room leaves r alone; any other failure to deliver r is joined to it.
 func (i *Interpreter) handle(r any) (left any, caught bool) {
 	defer func() {
 		switch failure := cause(recover()); {
@@ -2333,15 +2374,8 @@ func (i *Interpreter) materialize(k int) {
 	}
 	waits := f.phase == waiting || k < i.fp-1
 	stack := u.operands(n)
-	switch {
-	case waits:
+	if waits {
 		stack = stack[:n.low]
-	case f.phase == releasing:
-		// The next node also has the operands pushed without a node, which
-		// stack code has not reached: it holds as many as n leaves.
-		row := instr.TypeOf(instr.Opcode(u.Code[n.ip]))
-		after := u.operands(n.next)
-		stack = after[:min(len(after), len(stack)-len(row.Pop)+len(row.Push))]
 	}
 	r := newWindow(i.stack, f.bp)
 	base := f.bp + u.slots
@@ -2419,22 +2453,9 @@ func (i *Interpreter) spend(work int) {
 	}
 }
 
-// abandon unwinds as unwind does past every Close that panics, and returns err
-// joined with those panics.
-func (i *Interpreter) abandon(fp, base int, err error) (out error) {
-	defer func() {
-		if failure := cause(recover()); failure != nil {
-			out = i.abandon(fp, base, errors.Join(err, failure))
-		}
-	}()
-	i.unwind(fp, base)
-	return err
-}
-
 // unwind drops the frames above the first fp, releasing each one's function
 // reference, ends the continuations they ran, and releases the stack down to
-// base. What it releases is gone first, so that it goes on where a Close that
-// panics stopped it.
+// base.
 func (i *Interpreter) unwind(fp, base int) {
 	for i.fp > fp {
 		i.fp--
@@ -2487,16 +2508,9 @@ func (i *Interpreter) wrap(err error) types.Boxed {
 	return types.BoxRef(addr)
 }
 
-func (i *Interpreter) fault(r any) (err error) {
+func (i *Interpreter) fault(r any) error {
 	failed := &RuntimeError{Err: cause(r), Frames: i.trace()}
 	if e, ok := r.(escape); ok {
-		// The value may be a host object whose Close panics.
-		defer func() {
-			if failure := cause(recover()); failure != nil {
-				failed.Err = errors.Join(failed.Err, failure)
-				err = failed
-			}
-		}()
 		i.heap.Release(e.exc)
 	}
 	return failed
@@ -2653,7 +2667,7 @@ func (i *Interpreter) raw(w types.Boxed, kind types.Kind) (types.Boxed, bool) {
 }
 
 // yield replaces the n operands on top of the stack with a reference to addr,
-// then releases each: a Close that panics finds the result in place.
+// then releases each: a Close finds the result in place.
 func (i *Interpreter) yield(n, addr int) {
 	base := i.sp - n
 	rest := i.stack[base:i.sp]
@@ -2667,22 +2681,8 @@ func (i *Interpreter) yield(n, addr int) {
 	i.drop(rest)
 }
 
-// releaseTwo releases the references of a and then b, b also when a's Close
-// panics.
-func (i *Interpreter) releaseTwo(a, b types.Boxed) {
-	defer i.heap.Release(b)
-	i.heap.Release(a)
-}
-
-// releaseThree releases the references of a, b and c as releaseTwo does.
-func (i *Interpreter) releaseThree(a, b, c types.Boxed) {
-	defer i.heap.Release(c)
-	defer i.heap.Release(b)
-	i.heap.Release(a)
-}
-
 // drop releases the references of words. Each word goes before its count, so a
-// Close that panics leaves none without one.
+// Close finds none without one.
 func (i *Interpreter) drop(words []types.Boxed) {
 	for k, w := range words {
 		if w.IsRef() && w != types.BoxedNull {
@@ -2738,6 +2738,9 @@ func (i *Interpreter) holds(addr int, val types.Value) bool {
 	return i.heap.Alive(addr) && i.heap.At(addr) == val
 }
 
+// finalize ends the value v, which leaves slot addr. A Close is host code that
+// runs wherever a count ends, so its panic goes no further: the release it
+// interrupted completes, and the run ends at its next safepoint.
 func (i *Interpreter) finalize(addr int, v types.Value) {
 	if _, ok := v.(*types.Function); ok {
 		i.functions[addr] = nil
@@ -2753,24 +2756,41 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 		i.hosts++
 		i.closing++
 		defer func() {
+			if failure := cause(recover()); failure != nil {
+				i.failed = append(i.failed, &ReleaseError{vm: weak.Make(i), Op: "close", Type: fmt.Sprintf("%T", v), Err: failure})
+			}
 			i.hosts--
 			i.closing--
+			i.hosted()
 		}()
 		_ = c.Close()
-		i.hosted()
 	}
 }
 
-// hosted follows every run of host code: a cancelled run ends at the next
+// reject records that the heap rejected what v's Refs reports.
+func (i *Interpreter) reject(v types.Value, failure any) {
+	err := cause(failure)
+	if err == nil {
+		err = ErrSegmentationFault
+	}
+	i.failed = append(i.failed, &ReleaseError{vm: weak.Make(i), Op: "refs", Type: fmt.Sprintf("%T", v), Err: err})
+	i.hosted()
+}
+
+// hosted follows every run of host code: a halted run ends at the next
 // safepoint, which this makes due.
 func (i *Interpreter) hosted() {
-	if i.cancelled() {
+	if i.ctx != nil && i.halted() {
 		i.left = 0
 	}
 }
 
-// cancelled reports whether the context of the run is done, without blocking.
-func (i *Interpreter) cancelled() bool {
+// halted reports, without blocking, whether the run ends at its next safepoint:
+// host code failed in a release, or the context of the run is done.
+func (i *Interpreter) halted() bool {
+	if len(i.failed) > 0 {
+		return true
+	}
 	if i.done == nil {
 		return false
 	}
@@ -2780,6 +2800,24 @@ func (i *Interpreter) cancelled() bool {
 	default:
 		return false
 	}
+}
+
+// settle ends a call of the host API that returns err, to which it joins each
+// pending failure err does not hold. Only the outermost call takes them: one
+// that host code makes during a Run leaves them to end that Run.
+func (i *Interpreter) settle(err error) error {
+	if len(i.failed) == 0 {
+		return err
+	}
+	for _, failure := range i.failed {
+		if !errors.Is(err, failure) {
+			err = errors.Join(err, failure)
+		}
+	}
+	if i.ctx == nil && !i.driven && i.closing == 0 {
+		i.failed = nil
+	}
+	return err
 }
 
 // signature is the type of v as a function, nil when it is none.

@@ -224,9 +224,6 @@ const (
 	stacked phase = iota
 	// standing is before the node: nothing of it has happened.
 	standing
-	// releasing is after the node: its result stands, and it releases what it
-	// took.
-	releasing
 	// waiting is at the node, for stack code, which owns the stack from the
 	// node's operands up. A frame below another waits whatever its phase says.
 	waiting
@@ -277,8 +274,8 @@ func (n *node) skip(i *Interpreter, results ...types.Boxed) *node {
 }
 
 // vacate releases what the frame running n holds beyond its results: the
-// references of its slots and operands, and its function. Each word is cleared before its release, so that a Close that
-// panics leaves no count to drop twice.
+// references of its slots and operands, and its function. Each word is cleared
+// before its release, so a Close finds none without a count.
 func (n *node) vacate(i *Interpreter) {
 	f := n.record(i)
 	r := i.regs
@@ -298,29 +295,19 @@ func (n *node) vacate(i *Interpreter) {
 			drop(at)
 		}
 	}
-	if ref := f.ref; f.release {
-		// Without a ref the frame is not mistaken for one that borrows its
-		// function, which materializing it would take a count of.
-		f.release, f.ref = false, 0
-		i.heap.Dec(ref)
+	if f.release {
+		f.release = false
+		i.heap.Dec(f.ref)
 	}
 }
 
 // release drops the count of w, which n took or replaced, once its result
-// stands: a Close that panics finds the frame after n.
+// stands. A Close finds the frame at n.
 func (n *node) release(i *Interpreter, w types.Boxed) {
-	if !w.IsRef() || w == types.BoxedNull {
-		return
-	}
-	// A count that stays above zero runs no host code.
-	if i.heap.Count(w.Ref()) > 1 {
+	if w.IsRef() && w != types.BoxedNull {
+		n.record(i)
 		i.heap.Dec(w.Ref())
-		return
 	}
-	f := n.record(i)
-	f.phase = releasing
-	i.heap.Dec(w.Ref())
-	f.phase = standing
 }
 
 // put is the boxed word node n stores, counted for its new holder.
