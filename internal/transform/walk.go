@@ -398,14 +398,27 @@ func (w *walker) guardMap(operation instr.Opcode, m *types.MapType, pops int) {
 	}
 }
 
-// tee stores a copy of the top of the stack: the slot is checked before the
-// copy, which nothing then undoes.
+// tee stores the top of the stack and leaves it, borrowed from a slot that
+// holds references as a load of it is. Nothing is counted ahead of the store,
+// whose state holds the operand once.
 func (w *walker) tee(space ssa.Space, index int) bool {
-	if _, _, ok := w.slot(space, index); !ok || len(w.stack) == 0 {
+	if len(w.stack) == 0 {
 		return false
 	}
-	w.dup()
-	return w.store(space, index)
+	top := w.stack[len(w.stack)-1]
+	if !w.store(space, index) {
+		return false
+	}
+	if _, held, _ := w.slot(space, index); top.Kind == types.KindRef && top.backing != backingConst {
+		if held.Kind == types.KindRef {
+			top.backing, top.offset = held.backing, held.offset
+		} else {
+			w.retain(top.value)
+			top.backing, top.offset = backingStack, 0
+		}
+	}
+	w.stack = append(w.stack, top)
+	return true
 }
 
 // dup copies the top of the stack, which the caller has checked exists.

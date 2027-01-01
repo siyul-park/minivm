@@ -286,7 +286,7 @@ One opcode per row, in opcode-value order.
 | Strings | `STRING_LE` | `string.le` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
 | Strings | `STRING_GE` | `string.ge` | ✅ | lowered; compares bytes; a non-string deoptimizes as the operation's own trap |
 | Strings | `STRING_ENCODE_UTF32` | `string.encode_utf32` | ⬜ | served as a callout and resumes native code (`jit-internals.md`, Exits) |
-| Arrays | `ARRAY_NEW` | `array.new` | ⬜ | deoptimizes: its declared two-operand arity does not cover the `1+count` it pops |
+| Arrays | `ARRAY_NEW` | `array.new` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_NEW_DEFAULT` | `array.new_default` | ◐ | takes a prebuilt array of the requested length from the type's tcache, else calls out and resumes native code (`jit-internals.md`, Reserve) |
 | Arrays | `ARRAY_LEN` | `array.len` | ✅ | guarded, else bridges and resumes native code |
 | Arrays | `ARRAY_GET` | `array.get` | ✅ | guarded, else bridges and resumes native code |
@@ -370,7 +370,7 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
 
-`ARRAY_APPEND` stores the values in the array and releases its operands. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
+`ARRAY_NEW` takes `[v1..vn, n]`, `MAP_NEW` `[k1, v1..kn, vn, n]`, and both leave the container. `ARRAY_APPEND` takes `[array, v1..vn, n]` and leaves `[array]`: it stores the values in the array and releases them, and code that no longer needs the array `MUST` drop it. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 

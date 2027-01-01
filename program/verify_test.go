@@ -561,7 +561,100 @@ func TestVerify(t *testing.T) {
 			wantSlot: 1,
 		},
 		{
-			// array.new pops a runtime count of elements: dataflow ends on its path.
+			name: "counts/array.new takes its constant count of elements",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())))
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "counts/array.new leaves an array of its type",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32())
+				b.Emit(instr.CONST_GET, uint64(b.Const(types.I32(0)))).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "counts/map.new takes a key and a value per entry",
+			prog: assemble(func(b *program.Builder) {
+				typ := uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeI32())))
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, typ)
+			}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "counts/array.append leaves its array, which a loop must drop",
+			prog: assemble(func(b *program.Builder) {
+				loop := b.Label()
+				b.Locals(types.TypeI32Array())
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Br(loop)
+			}),
+			wantErr: program.ErrStackMismatch,
+		},
+		{
+			name: "valid/array.append in a loop that drops its array",
+			prog: assemble(func(b *program.Builder) {
+				loop := b.Label()
+				b.Locals(types.TypeI32Array())
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+			}),
+		},
+		{
+			name: "counts/paths of one count join into it",
+			prog: assemble(func(b *program.Builder) {
+				els, end := b.Label(), b.Label()
+				b.Locals(types.TypeI32()).Globals(types.TypeI32())
+				b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_GET, 0).BrIf(els)
+				b.Emit(instr.I32_CONST, 1).Br(end)
+				b.Bind(els).Emit(instr.I32_CONST, 1)
+				b.Bind(end).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "valid/array.new of another type traps before what follows",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32Array())
+				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/map.new of another type traps before what follows",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32Array())
+				b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
+			name: "valid/array.new of another type traps before it takes its operands",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType())))
+			}),
+		},
+		{
+			name: "valid/map.new of another type traps before it takes its operands",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType())))
+			}),
+		},
+		{
+			name: "counts/closure.new leaves a closure of its function's type",
+			prog: assemble(func(b *program.Builder) {
+				b.Globals(types.TypeI32())
+				fn := types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.RETURN).MustBuild()
+				b.Emit(instr.CONST_GET, uint64(b.Const(fn))).Emit(instr.CLOSURE_NEW).Emit(instr.GLOBAL_SET, 0)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "valid/a computed count stops the dataflow",
+			prog: assemble(func(b *program.Builder) {
+				b.Locals(types.TypeI32()).Globals(types.TypeI32())
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+			}),
+		},
+		{
 			name: "valid/array.new with several elements before a merge",
 			prog: assemble(func(b *program.Builder) {
 				els, end := b.Label(), b.Label()
