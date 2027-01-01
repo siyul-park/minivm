@@ -29,9 +29,11 @@ Bytecode is what the VM executes, SSA is the meaning to optimize, and the machin
 | `internal/abi` | calls a Go func of scalar params and results through Go's register ABI without reflection (`Assign`, `Call`) |
 | `internal/asm` | machine IR, register allocation, encoding, linking, executable memory |
 | `internal/asm/arm64` | ARM64 encoding |
+| `internal/asm/amd64` | x86-64 encoding |
 | `internal/jit` | native runtime contract shared by the interpreter and the compiler (`Context`): native stack and entry/exit trampoline (`State`, `Enter`, `Resume`); publishes and invalidates native code (`Code`, `Cache`) |
 | `internal/jit/compile` | SSA to machine rows: block layout, value registers, edge moves, loop budget; compiles a unit and queues compiles (`Compile`, `Queue`) |
 | `internal/jit/arm64` | ARM64 lowering of SSA operations; the runtime's register roles (`Ctx`, `Machine.Reserve`) |
+| `internal/jit/amd64` | x86-64 lowering of SSA operations; the runtime's register roles (`Ctx`, `Machine.Reserve`) |
 | `internal/jit/host` | the `compile.Machine` of the host architecture |
 | `pass` | pass API, lifecycle, pipelines, analysis cache |
 | `optimize` | optimization composition |
@@ -49,8 +51,8 @@ Behavior `MUST` follow dominant ownership, not import convenience; an owner `MUS
 - A compiler whose result is Go handlers `MUST` be in `interp` (`stackCompiler`, `registerCompiler`); one whose result is machine code has packages of its own.
 - `internal/asm` `MUST` remain below the runtime and compiler layers and `MUST NOT` own any runtime convention: native stack, entry, exit, suspension, or pinned registers.
 - `internal/jit` `MUST NOT` import `interp`.
-- ARM64 encoding `MUST` stay under `internal/asm/arm64`.
-- `internal/jit/compile` `MUST NOT` name a physical register or target instruction; `internal/jit/arm64` `MUST NOT` walk SSA control flow.
+- The encoding of an architecture `MUST` stay under its `internal/asm/<arch>`.
+- `internal/jit/compile` `MUST NOT` name a physical register or target instruction; `internal/jit/<arch>` `MUST NOT` walk SSA control flow.
 - The native compiler `MUST NOT` become a dependency of `internal/ssa*` or `internal/transform`.
 - `program.Verify` `MUST` stay independent of runtime and optimization policy.
 

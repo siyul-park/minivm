@@ -9,10 +9,10 @@ Adds a native target architecture: encoding, executable memory, the entry trampo
 | Concern | Owner |
 |---|---|
 | machine encoding | `internal/asm/` |
-| reference encoder | `internal/asm/arm64/` |
+| reference encoders | `internal/asm/arm64/`, `internal/asm/amd64/` |
 | executable memory | `internal/asm/` |
 | platform selection | `internal/asm/` build-tagged files |
-| entry/exit trampoline | `internal/jit/enter_<arch>.{go,s}`; narrow the `!arm64` tag of `internal/jit/enter_noasm.go` |
+| entry/exit trampoline | `internal/jit/enter_<arch>.{go,s}`; exclude the architecture in the build tag of `internal/jit/enter_noasm.go` |
 | SSA lowering and register pins for a target | `internal/jit/<arch>/` implementing `compile.Machine` |
 | host backend selection | `internal/jit/host/host_<arch>.go`; narrow the `!arm64` tag of `host_unsupported.go` |
 | platform support | `compatibility.md` |
