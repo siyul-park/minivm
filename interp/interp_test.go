@@ -23337,29 +23337,38 @@ func TestInterpreter_Invoke(t *testing.T) {
 
 	t.Run("ends with the panic of a Close before a suspension and releases what it carries", func(t *testing.T) {
 		tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeAny()}}}
-		fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}).
-			Emit(instr.LOCAL_GET, 1).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN).MustBuild()
-		for tier, opts := range tierOptions {
-			t.Run(tier, func(t *testing.T) {
-				vm := interp.MustNew(program.New(nil, program.WithConstants(fn), program.WithTags(tag)), opts...)
-				defer vm.Close()
-				callee, err := vm.Const(0)
-				require.NoError(t, err)
-				base := objectsOf(vm)
-				for range 64 {
-					closer, err := vm.Alloc(&panicCloser{})
+		typ := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}
+		suspends := interp.NewHostFunction(&types.FunctionType{Params: []types.Type{types.TypeAny()}}, func(vm *interp.Interpreter, params, results []types.Boxed) (int, *types.Tag, error) {
+			_, err := vm.Retain(params[0].Ref())
+			results[0] = params[0]
+			return 1, tag, err
+		})
+		for name, fn := range map[string]*types.Function{
+			"a suspend":      types.NewFunctionBuilder(typ).Emit(instr.LOCAL_GET, 1).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN).MustBuild(),
+			"a tail suspend": types.NewFunctionBuilder(typ).Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 1).Emit(instr.RETURN_CALL).MustBuild(),
+		} {
+			for tier, opts := range tierOptions {
+				t.Run(name+" in "+tier, func(t *testing.T) {
+					vm := interp.MustNew(program.New(nil, program.WithConstants(fn, suspends), program.WithTags(tag)), opts...)
+					defer vm.Close()
+					callee, err := vm.Const(0)
 					require.NoError(t, err)
-					carried, err := vm.Alloc(&trackedValue{})
-					require.NoError(t, err)
+					base := objectsOf(vm)
+					for range 64 {
+						closer, err := vm.Alloc(&panicCloser{})
+						require.NoError(t, err)
+						carried, err := vm.Alloc(&trackedValue{})
+						require.NoError(t, err)
 
-					n, got, err := vm.Invoke(context.Background(), callee, []types.Boxed{types.BoxRef(closer), types.BoxRef(carried)}, make([]types.Boxed, 2))
+						n, got, err := vm.Invoke(context.Background(), callee, []types.Boxed{types.BoxRef(closer), types.BoxRef(carried)}, make([]types.Boxed, 2))
 
-					require.ErrorContains(t, err, "close")
-					require.Zero(t, n)
-					require.Nil(t, got)
-					require.Equal(t, base, objectsOf(vm))
-				}
-			})
+						require.ErrorContains(t, err, "close")
+						require.Zero(t, n)
+						require.Nil(t, got)
+						require.Equal(t, base, objectsOf(vm))
+					}
+				})
+			}
 		}
 	})
 
