@@ -13380,8 +13380,9 @@ func TestWithThreshold(t *testing.T) {
 			for start := time.Now(); time.Since(start) < 50*time.Millisecond; {
 				require.NoError(t, vm.Run(context.Background()))
 				vm.Reset()
+				// An entry from a caller whose code is still compiling is free.
+				vm.Flush()
 			}
-			vm.Flush()
 			require.NoError(t, vm.Close())
 
 			// Code that does not pay rests twice as long after each try.
