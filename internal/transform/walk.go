@@ -1078,8 +1078,9 @@ func (w *walker) store(space ssa.Space, index int) bool {
 		return false
 	}
 	top := len(w.stack) - 1
-	if w.stack[top].Kind == types.KindRef {
-		w.own(top)
+	w.own(top)
+	// A reference slot releases the word it held, whatever kind replaces it.
+	if out.Kind == types.KindRef {
 		w.detach(out.backing, out.offset)
 	}
 	if space == ssa.SpaceLocal {
