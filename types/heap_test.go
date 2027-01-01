@@ -11,7 +11,15 @@ import (
 
 type closer struct{ types.I32 }
 
+// tracer is a host value of the refs it returns.
+type tracer struct {
+	types.I32
+	refs func() []types.Ref
+}
+
 func (c *closer) Close() error { return nil }
+
+func (v *tracer) Refs(dst []types.Ref) []types.Ref { return append(dst, v.refs()...) }
 
 // filledHeap returns a heap holding null and 15 different strings.
 func filledHeap() *types.Heap {
@@ -114,6 +122,34 @@ func TestHooks(t *testing.T) {
 		h.Add(types.Null)
 		h.Add(newArray(filledHeap(), types.NewArrayType(types.TypeAny()), types.BoxRef(9)))
 		require.Panics(t, func() { h.Add(types.I32(1)) })
+	})
+
+	t.Run("reject sees a host value whose refs fail and the release goes on", func(t *testing.T) {
+		for _, tt := range []struct {
+			refs    func(child types.Ref) []types.Ref
+			failure any
+			child   int
+		}{
+			{func(child types.Ref) []types.Ref { return []types.Ref{-1, child, 1 << 20} }, nil, 1},
+			{func(types.Ref) []types.Ref { panic("refs") }, "refs", 2},
+		} {
+			type rejection struct {
+				value   types.Value
+				failure any
+			}
+			var got []rejection
+			h := types.NewHeap(4, 0, types.Hooks{Reject: func(v types.Value, failure any) { got = append(got, rejection{v, failure}) }})
+			h.Add(types.Null)
+			child := h.Add(types.String("child"))
+			h.Inc(child, 1)
+			v := &tracer{refs: func() []types.Ref { return tt.refs(types.Ref(child)) }}
+			addr := h.Add(v)
+
+			h.Dec(addr)
+
+			require.Equal(t, []rejection{{v, tt.failure}}, got)
+			require.Equal(t, []any{false, tt.child}, []any{h.Alive(addr), h.Count(child)})
+		}
 	})
 
 	t.Run("finalize sees only functions and closers leaving their slot", func(t *testing.T) {

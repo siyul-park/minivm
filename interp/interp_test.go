@@ -66,6 +66,9 @@ type meetScheduler struct {
 	both    chan struct{}
 }
 
+// panicScheduler is a Scheduler whose Run panics.
+type panicScheduler struct{}
+
 // countScheduler is a Scheduler that counts its Runs, keeps the context of the
 // last, and resumes the root once.
 type countScheduler struct {
@@ -91,6 +94,9 @@ type traceOnly struct{ n int }
 
 // blob is an opaque host value that is not comparable.
 type blob []byte
+
+// panicRefs is a host value whose Refs panics.
+type panicRefs struct{ trackedValue }
 
 // panicCloser is a host value whose Close panics.
 type panicCloser struct{ trackedValue }
@@ -4366,6 +4372,14 @@ func (upperCodec) Unmarshal(_ *interp.Interpreter, v types.Value, dst any) error
 	}
 	*p = strings.ToLower(string(s))
 	return nil
+}
+
+func (panicScheduler) Run(context.Context, *interp.Interpreter, types.Boxed) ([]types.Boxed, error) {
+	panic("scheduler")
+}
+
+func (v *panicRefs) Refs([]types.Ref) []types.Ref {
+	panic("refs")
 }
 
 func (v *trackedValue) Close() error {
@@ -23039,6 +23053,121 @@ func TestInterpreter_Invoke(t *testing.T) {
 		defer vm.Close()
 		invoke(t, vm)
 		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrDivideByZero)
+	})
+
+	t.Run("keeps every count when the release of a host value with bad Refs fails", func(t *testing.T) {
+		pair := &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}
+		callee := types.NewFunctionBuilder(pair).Emit(instr.RETURN).MustBuild()
+		for _, body := range []struct {
+			name string
+			emit func(b *types.FunctionBuilder)
+		}{
+			{"ref.eq over it", func(b *types.FunctionBuilder) {
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.GLOBAL_GET, 0).Emit(instr.REF_EQ).Emit(instr.DROP)
+			}},
+			{"ref.eq under it", func(b *types.FunctionBuilder) {
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.REF_EQ).Emit(instr.DROP)
+			}},
+			{"a call", func(b *types.FunctionBuilder) {
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+			}},
+			{"a tail call", func(b *types.FunctionBuilder) {
+				b.Emit(instr.GLOBAL_GET, 0).Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.RETURN_CALL)
+			}},
+		} {
+			fn := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeAny()}})
+			body.emit(fn)
+			prog := program.New(nil, program.WithConstants(callee, fn.Emit(instr.RETURN).MustBuild()), program.WithGlobals(types.TypeAny()))
+			for tier, opts := range tierOptions {
+				for _, bad := range []types.Value{&trackedValue{refs: []types.Ref{1 << 20}}, &panicRefs{}} {
+					t.Run(fmt.Sprintf("%s in %s with %T", body.name, tier, bad), func(t *testing.T) {
+						vm := interp.MustNew(prog, opts...)
+						defer vm.Close()
+						witness, err := vm.Alloc(types.String("witness"))
+						require.NoError(t, err)
+						require.NoError(t, vm.SetGlobal(0, types.BoxRef(witness)))
+						target, err := vm.Const(1)
+						require.NoError(t, err)
+						live := len(objectsOf(vm))
+
+						counts := map[int]int{}
+						for range 40 {
+							addr, err := vm.Alloc(bad)
+							require.NoError(t, err)
+							_, _, err = vm.Invoke(context.Background(), target, []types.Boxed{types.BoxRef(addr)}, nil)
+							require.ErrorContains(t, err, fmt.Sprintf("refs of %T", bad))
+							held, err := vm.RefCount(witness)
+							require.NoError(t, err)
+							counts[held]++
+							require.Len(t, objectsOf(vm), live)
+						}
+						require.Equal(t, map[int]int{1: 40}, counts)
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("spends no fuel on a Close that panics between calls", func(t *testing.T) {
+		fn := types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.RETURN).MustBuild()
+		calls := func(closes bool) (n int) {
+			vm := interp.MustNew(program.New(nil, program.WithConstants(fn)), interp.WithFuel(3), interp.WithTick(1000))
+			defer vm.Close()
+			target, err := vm.Const(0)
+			require.NoError(t, err)
+			for {
+				if _, _, err := vm.Invoke(context.Background(), target, nil, nil); err != nil {
+					require.ErrorIs(t, err, interp.ErrFuelExhausted)
+					return n
+				}
+				n++
+				if closes {
+					addr, err := vm.Alloc(&panicCloser{})
+					require.NoError(t, err)
+					require.Error(t, vm.Release(addr))
+				}
+			}
+		}
+		require.Equal(t, calls(false), calls(true))
+	})
+
+	t.Run("takes the failure of a Close after a Scheduler panicked", func(t *testing.T) {
+		vm := interp.MustNew(program.New([]instr.Instruction{instr.MustNew(instr.NOP)}, program.WithGlobals(types.TypeI32())), interp.WithScheduler(panicScheduler{}))
+		defer vm.Close()
+		require.Panics(t, func() { _ = vm.Run(context.Background()) })
+		addr, err := vm.Alloc(&panicCloser{})
+		require.NoError(t, err)
+
+		require.EqualError(t, vm.Release(addr), "close of *interp_test.panicCloser: close")
+		require.NoError(t, vm.SetGlobal(0, types.BoxI32(0)))
+	})
+
+	t.Run("reports each panic of a Close once, with a cancellation it made", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		b := instr.NewBuilder()
+		loop := b.Label()
+		b.Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 1).Bind(loop).Br(loop)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		spin := types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeAny()}}, nil, code)
+		vm := interp.MustNew(program.New(nil, program.WithConstants(spin)))
+		defer vm.Close()
+		args := make([]types.Boxed, 2)
+		for k, v := range []types.Value{
+			&observerCloser{observe: func() { panic("first") }},
+			&observerCloser{observe: func() { cancel(); panic("second") }},
+		} {
+			addr, err := vm.Alloc(v)
+			require.NoError(t, err)
+			args[k] = types.BoxRef(addr)
+		}
+		target, err := vm.Const(0)
+		require.NoError(t, err)
+
+		_, _, err = vm.Invoke(ctx, target, args, nil)
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, []int{1, 1}, []int{strings.Count(err.Error(), "first"), strings.Count(err.Error(), "second")})
 	})
 
 	t.Run("ends with the panic of a Close before a suspension and releases what it carries", func(t *testing.T) {

@@ -40,14 +40,18 @@ type Heap struct {
 }
 
 // Hooks are the runtime a heap serves, fixed at NewHeap. A nil Exhaust or
-// Fault panics where it would be called; a nil Finalize or Collect does
-// nothing.
+// Fault panics where it would be called; a nil Reject, Finalize, or Collect
+// does nothing.
 type Hooks struct {
 	// Exhaust is called when the limit is reached after a collection. It
 	// returns only after freeing space, which the heap then retries, or panics.
 	Exhaust func()
 	// Fault is called when a collection finds corruption. It panics.
 	Fault func()
+	// Reject is called when v, a value of another package, panics in Refs with
+	// failure, or, with nil, names no slot there. The heap goes on without the
+	// references it could not take, so a release always completes.
+	Reject func(v Value, failure any)
 	// Finalize is called when a *Function or an io.Closer leaves its slot.
 	Finalize func(addr int, v Value)
 	// Collect is called after each collection with the slots it walked and the
@@ -657,8 +661,36 @@ func (h *Heap) refs(v Value) []Ref {
 	if !ok {
 		return nil
 	}
-	h.refbuf = t.Refs(h.refbuf[:0])
+	switch t.(type) {
+	case *Struct, *Array, *Map, *Closure, *Error:
+		h.refbuf = t.Refs(h.refbuf[:0])
+	default:
+		h.refbuf = h.foreign(t, h.refbuf[:0])
+	}
 	return h.refbuf
+}
+
+// foreign appends to dst the nested refs of a value of another package that
+// name a slot, and rejects it when one does not or its Refs panics.
+func (h *Heap) foreign(v Traceable, dst []Ref) (refs []Ref) {
+	defer func() {
+		if failure := recover(); failure != nil {
+			refs = dst
+			h.reject(v, failure)
+		}
+	}()
+	refs = v.Refs(dst)
+	if kept := slices.DeleteFunc(refs, func(r Ref) bool { return r < 0 || int(r) >= len(h.rc) }); len(kept) < len(refs) {
+		refs = kept
+		h.reject(v, nil)
+	}
+	return refs
+}
+
+func (h *Heap) reject(v Value, failure any) {
+	if h.hooks.Reject != nil {
+		h.hooks.Reject(v, failure)
+	}
 }
 
 // content returns the value the reference v names and whether it compares by

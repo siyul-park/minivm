@@ -43,9 +43,10 @@ type Interpreter struct {
 	// write neither a local nor a global, but a host call may write globals,
 	// so SetGlobal and calls into VM code need their own marker.
 	closing int
-	// failed joins the panics of the Closes that panicked since settle last
-	// took them. It ends the run as a cancellation does.
-	failed error
+	// failed are the failures of host code that a release ran, a Close that
+	// panicked or Refs the heap rejected, since settle last took them. They end
+	// the run as a cancellation does.
+	failed []error
 	// driven is set while the Scheduler of a Run resumes its tasks, whose calls
 	// leave failed to that Run.
 	driven   bool
@@ -359,28 +360,7 @@ func (i *Interpreter) Run(ctx context.Context) error {
 	case i.scheduler == nil || i.ctx != nil || i.fp != 1 || i.fr.ip != 0 || len(i.functions[0].Code) == 0:
 		return i.settle(i.run(ctx))
 	}
-	i.fr.ip = len(i.functions[0].Code)
-	addr, err := i.Alloc(&Continuation{Typ: i.functions[0].Typ})
-	if err != nil {
-		i.spent = true
-		return err
-	}
-	i.driven = true
-	values, err := i.scheduler.Run(ctx, i, types.BoxRef(addr))
-	i.driven = false
-	if err == nil && i.sp+len(values) > len(i.stack) {
-		err = ErrStackOverflow
-	}
-	if err != nil || i.failed != nil {
-		for _, value := range values {
-			i.heap.Release(value)
-		}
-		i.spent = true
-		return i.settle(err)
-	}
-	copy(i.stack[i.sp:], values)
-	i.sp += len(values)
-	return nil
+	return i.settle(i.drive(ctx))
 }
 
 // Invoke calls fn with params as the root prompt, as Resume does a fresh
@@ -543,10 +523,9 @@ func (i *Interpreter) SetGlobal(idx int, val types.Boxed) error {
 	}
 	old := i.globals[idx]
 	i.globals[idx] = val
-	if old.ToPointer() == val.ToPointer() {
-		return nil
+	if old.ToPointer() != val.ToPointer() {
+		i.heap.Release(old)
 	}
-	i.heap.Release(old)
 	return i.settle(nil)
 }
 
@@ -590,10 +569,9 @@ func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 	}
 	old := i.stack[addr]
 	i.stack[addr] = val
-	if old.ToPointer() == val.ToPointer() {
-		return nil
+	if old.ToPointer() != val.ToPointer() {
+		i.heap.Release(old)
 	}
-	i.heap.Release(old)
 	return i.settle(nil)
 }
 
@@ -988,6 +966,7 @@ func build(prog *program.Program, pool *Pool, opts ...Option) (*Interpreter, err
 			panic(ErrHeapExhausted)
 		},
 		Fault:    func() { panic(ErrSegmentationFault) },
+		Reject:   i.reject,
 		Finalize: i.finalize,
 		Collect: func(slots, _ int) {
 			metric(i, "vm_gc_cycles_total", 1)
@@ -1284,7 +1263,7 @@ func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), arg
 	saved := *i.fr
 	defer func() {
 		if err != nil {
-			err = i.abandon(1, base, err)
+			i.unwind(1, base)
 		}
 		i.sp = base
 		i.fr = &i.frames[0]
@@ -1298,10 +1277,36 @@ func (i *Interpreter) launch(ctx context.Context, code []func(*Interpreter), arg
 		return 0, nil, err
 	}
 	i.finish()
-	if i.failed != nil {
-		return 0, nil, i.failed
+	if len(i.failed) > 0 {
+		return 0, nil, errors.Join(i.failed...)
 	}
 	return copy(results, i.stack[base:i.sp]), tag, nil
+}
+
+// drive hands the top-level code to the Scheduler and pushes what it returns.
+func (i *Interpreter) drive(ctx context.Context) error {
+	i.fr.ip = len(i.functions[0].Code)
+	i.spent = true
+	addr, err := i.Alloc(&Continuation{Typ: i.functions[0].Typ})
+	if err != nil {
+		return err
+	}
+	i.driven = true
+	defer func() { i.driven = false }()
+	values, err := i.scheduler.Run(ctx, i, types.BoxRef(addr))
+	if err == nil && i.sp+len(values) > len(i.stack) {
+		err = ErrStackOverflow
+	}
+	if err != nil || len(i.failed) > 0 {
+		for _, value := range values {
+			i.heap.Release(value)
+		}
+		return err
+	}
+	copy(i.stack[i.sp:], values)
+	i.sp += len(values)
+	i.spent = false
+	return nil
 }
 
 // run executes the code of the current frame until it returns or exits.
@@ -1353,10 +1358,10 @@ func (i *Interpreter) nest(ctx context.Context, base int, code []func(*Interpret
 	}
 	if err == nil {
 		i.finish()
-		err = i.failed
+		err = errors.Join(i.failed...)
 	}
 	if err != nil {
-		err = i.abandon(fp+1, base, err)
+		i.unwind(fp+1, base)
 	} else {
 		n = copy(results, i.stack[base:i.sp])
 	}
@@ -1478,10 +1483,10 @@ func (i *Interpreter) refill() error {
 	for due := true; due; due = i.left <= 0 && !stepping {
 		if i.halted() {
 			i.materializeFrames()
-			if i.failed != nil {
-				return i.failed
+			if err := i.ctx.Err(); err != nil {
+				return err
 			}
-			return i.ctx.Err()
+			return errors.Join(i.failed...)
 		}
 		if i.jit != nil {
 			i.fr.fn.count(i.fr.ip, i.share)
@@ -2425,23 +2430,9 @@ func (i *Interpreter) spend(work int) {
 	}
 }
 
-// abandon unwinds as unwind does past every release that panics, as that of a
-// host value whose Refs name no object does, and returns err joined with those
-// panics.
-func (i *Interpreter) abandon(fp, base int, err error) (out error) {
-	defer func() {
-		if failure := cause(recover()); failure != nil {
-			out = i.abandon(fp, base, errors.Join(err, failure))
-		}
-	}()
-	i.unwind(fp, base)
-	return err
-}
-
 // unwind drops the frames above the first fp, releasing each one's function
 // reference, ends the continuations they ran, and releases the stack down to
-// base. What it releases is gone first, so that it goes on where a release that
-// panics stopped it.
+// base.
 func (i *Interpreter) unwind(fp, base int) {
 	for i.fp > fp {
 		i.fp--
@@ -2494,16 +2485,9 @@ func (i *Interpreter) wrap(err error) types.Boxed {
 	return types.BoxRef(addr)
 }
 
-func (i *Interpreter) fault(r any) (err error) {
+func (i *Interpreter) fault(r any) error {
 	failed := &RuntimeError{Err: cause(r), Frames: i.trace()}
 	if e, ok := r.(escape); ok {
-		// The release panics for a host value whose Refs name no object.
-		defer func() {
-			if failure := cause(recover()); failure != nil {
-				failed.Err = errors.Join(failed.Err, failure)
-				err = failed
-			}
-		}()
 		i.heap.Release(e.exc)
 	}
 	return failed
@@ -2750,7 +2734,7 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 		i.closing++
 		defer func() {
 			if failure := cause(recover()); failure != nil {
-				i.failed = errors.Join(i.failed, fmt.Errorf("close of %T: %w", v, failure))
+				i.failed = append(i.failed, fmt.Errorf("close of %T: %w", v, failure))
 			}
 			i.hosts--
 			i.closing--
@@ -2760,18 +2744,31 @@ func (i *Interpreter) finalize(addr int, v types.Value) {
 	}
 }
 
+// reject records that the heap rejected what v's Refs reports. One failure ends
+// the run, so a pending one is enough: a collection walks v several times.
+func (i *Interpreter) reject(v types.Value, failure any) {
+	if len(i.failed) == 0 {
+		err := cause(failure)
+		if err == nil {
+			err = ErrSegmentationFault
+		}
+		i.failed = append(i.failed, fmt.Errorf("refs of %T: %w", v, err))
+	}
+	i.hosted()
+}
+
 // hosted follows every run of host code: a halted run ends at the next
 // safepoint, which this makes due.
 func (i *Interpreter) hosted() {
-	if i.halted() {
+	if i.ctx != nil && i.halted() {
 		i.left = 0
 	}
 }
 
 // halted reports, without blocking, whether the run ends at its next safepoint:
-// a Close panicked, or the context of the run is done.
+// host code failed in a release, or the context of the run is done.
 func (i *Interpreter) halted() bool {
-	if i.failed != nil {
+	if len(i.failed) > 0 {
 		return true
 	}
 	if i.done == nil {
@@ -2785,15 +2782,17 @@ func (i *Interpreter) halted() bool {
 	}
 }
 
-// settle ends a call of the host API that returns err, to which it joins the
-// panics of Closes that ran. Only the outermost call takes them: one that host
-// code makes during a Run leaves them to end that Run.
+// settle ends a call of the host API that returns err, to which it joins each
+// pending failure err does not hold. Only the outermost call takes them: one
+// that host code makes during a Run leaves them to end that Run.
 func (i *Interpreter) settle(err error) error {
-	if i.failed == nil {
+	if len(i.failed) == 0 {
 		return err
 	}
-	if !errors.Is(err, i.failed) {
-		err = errors.Join(err, i.failed)
+	for _, failure := range i.failed {
+		if !errors.Is(err, failure) {
+			err = errors.Join(err, failure)
+		}
 	}
 	if i.ctx == nil && !i.driven && i.closing == 0 {
 		i.failed = nil
