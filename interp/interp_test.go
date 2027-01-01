@@ -8016,6 +8016,15 @@ func borrowedRows() []runTest {
 
 	return []runTest{
 		{
+			name: "a struct that a local.tee gives a slot a scalar then takes is counted once by each holder",
+			program: program.New([]instr.Instruction{
+				instr.MustNew(instr.STRUCT_NEW_DEFAULT, 0), instr.MustNew(instr.LOCAL_TEE, 0), instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.LOCAL_SET, 0),
+				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.STRUCT_GET), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.DROP),
+			}, program.WithTypes(record), program.WithLocals(types.TypeAny())),
+			values: []types.Value{types.I32(0)},
+			exits:  []string{"bridge", "deopt"},
+		},
+		{
 			name:    "a word read from a local outlives the scalar that replaces it",
 			exits:   []string{"bridge"},
 			program: program.New(replaced, program.WithTypes(record), program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32())),
