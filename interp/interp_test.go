@@ -18353,6 +18353,251 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Positive(t, nativeEntries(profiler))
 	})
 
+	t.Run("boxes a wide i64 once where native code sets it out of range", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 1000
+		anys := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, n).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		// The global offsets each index: 1 takes the last one out of range, and its value alone is wide.
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_ADD)
+		b.Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 7).Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.I32_CONST, n).Emit(instr.I32_EQ)
+		b.Emit(instr.SELECT).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		prog := program.New(assembled(b), program.WithTypes(anys), program.WithGlobals(types.TypeI32()), program.WithLocals(anys, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		require.NoError(t, vm.Run(context.Background()))
+		held := vm.HeapLen()
+		vm.Reset()
+		vm.Flush()
+		entered := nativeEntries(profiler)
+		require.NoError(t, vm.SetGlobal(0, types.BoxI32(1)))
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrIndexOutOfRange)
+
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered)
+		// The value the trap leaves on the stack is the one cell more.
+		require.Equal(t, held+1, vm.HeapLen())
+	})
+
+	t.Run("sets what a Close that grows the array leaves, while native code boxes the value", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 20000
+		anys := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		// One value in 256 takes a box, whose allocation may run a collection.
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 255).Emit(instr.I32_AND).Emit(instr.I32_EQZ).Emit(instr.SELECT).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		prog := program.New(assembled(b), program.WithTypes(anys), program.WithGlobals(anys), program.WithLocals(anys, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		heap := vm.Heap()
+		closes := 0
+		for range 5 {
+			array, cycle := types.NewArray(heap, anys, n), types.NewArray(heap, anys, 0)
+			addr, err := vm.Alloc(array)
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+			root, err := vm.Alloc(cycle)
+			require.NoError(t, err)
+			closer, err := vm.Alloc(&observerCloser{observe: func() {
+				closes++
+				array.Append(types.BoxI32(42))
+			}})
+			require.NoError(t, err)
+			cycle.Append(types.BoxRef(root), types.BoxRef(closer))
+			heap.Release(types.BoxRef(closer))
+			heap.Release(types.BoxRef(root))
+
+			require.NoError(t, vm.Run(context.Background()))
+
+			vm.Flush()
+			got, want := make([]types.Value, n), make([]types.Value, n)
+			for j := range n {
+				got[j], want[j] = types.Unbox(array.Index(j)), types.I64(j)
+				if ref, ok := got[j].(types.Ref); ok {
+					got[j], err = vm.Load(int(ref))
+					require.NoError(t, err)
+				}
+				if j&255 == 0 {
+					want[j] = types.I64(1 << 60)
+				}
+			}
+			require.Equal(t, want, got)
+			vm.Reset()
+		}
+		require.Positive(t, closes)
+		require.Positive(t, nativeEntries(profiler))
+	})
+
+	t.Run("keeps what native code sets in a loop where a scalar replaces a reference whose Close grows the array", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 1000
+		ints, anys, record := types.TypeI32Array(), types.NewArrayType(types.TypeAny()), types.NewStructType(types.NewStructField(types.TypeAny()))
+		// Global 1 holds the closer, or the container that does.
+		for _, tt := range []struct {
+			name  string
+			typ   types.Type
+			hold  func(heap *types.Heap, closer types.Boxed) types.Value
+			enter func(b *instr.Builder)
+			store func(b *instr.Builder)
+		}{
+			{
+				name:  "an element",
+				typ:   anys,
+				hold:  func(heap *types.Heap, closer types.Boxed) types.Value { return newArray(heap, anys, closer) },
+				enter: func(b *instr.Builder) { b.Emit(instr.GLOBAL_GET, 1).Emit(instr.LOCAL_SET, 2) },
+				store: func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_SET)
+				},
+			},
+			{
+				name:  "a field",
+				typ:   record,
+				hold:  func(heap *types.Heap, closer types.Boxed) types.Value { return types.NewStruct(heap, record, closer) },
+				enter: func(b *instr.Builder) { b.Emit(instr.GLOBAL_GET, 1).Emit(instr.LOCAL_SET, 2) },
+				store: func(b *instr.Builder) {
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.STRUCT_SET)
+				},
+			},
+			{
+				name:  "a global",
+				typ:   types.TypeAny(),
+				enter: func(*instr.Builder) {},
+				store: func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.GLOBAL_SET, 1) },
+			},
+			{
+				name: "a local",
+				typ:  types.TypeAny(),
+				enter: func(b *instr.Builder) {
+					b.Emit(instr.GLOBAL_GET, 1).Emit(instr.LOCAL_SET, 2).Emit(instr.REF_NULL).Emit(instr.GLOBAL_SET, 1)
+				},
+				store: func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 2) },
+			},
+		} {
+			b := instr.NewBuilder()
+			loop, next, done := b.Label(), b.Label(), b.Label()
+			tt.enter(b)
+			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_SET)
+			// Late enough for native code to run the loop by then.
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n/2).Emit(instr.I32_NE).BrIf(next)
+			tt.store(b)
+			b.Bind(next).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+			b.Bind(done)
+			prog := program.New(assembled(b), program.WithTypes(ints, anys, record), program.WithGlobals(ints, tt.typ), program.WithLocals(ints, types.TypeI32(), tt.typ))
+
+			profiler := prof.New()
+			vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+			defer vm.Close()
+			closed := &observerCloser{observe: func() {}}
+			for range 5 {
+				array, err := vm.Alloc(make(types.TypedArray[int32], n))
+				require.NoError(t, err, tt.name)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(array)), tt.name)
+				closed.observe = func() {
+					held, err := vm.Load(array)
+					require.NoError(t, err)
+					require.NoError(t, vm.Store(array, append(slices.Clip(held.(types.TypedArray[int32])), n)))
+				}
+				held, err := vm.Alloc(closed)
+				require.NoError(t, err, tt.name)
+				if tt.hold != nil {
+					holder, err := vm.Alloc(tt.hold(vm.Heap(), types.BoxRef(held)))
+					require.NoError(t, err, tt.name)
+					require.NoError(t, vm.Release(held), tt.name)
+					held = holder
+				}
+				require.NoError(t, vm.SetGlobal(1, types.BoxRef(held)), tt.name)
+
+				require.NoError(t, vm.Run(context.Background()), tt.name)
+
+				vm.Flush()
+				got, err := vm.Load(array)
+				require.NoError(t, err, tt.name)
+				want := make(types.TypedArray[int32], n+1)
+				for j := range want {
+					want[j] = int32(j)
+				}
+				require.Equal(t, want, got, tt.name)
+				vm.Reset()
+			}
+			require.Equal(t, 5, closed.closed, tt.name)
+			require.Positive(t, nativeEntries(profiler), tt.name)
+		}
+	})
+
+	t.Run("keeps what native code sets in a loop where boxing a map key runs a Close that grows the array", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 1000
+		ints, longs := types.TypeI32Array(), types.NewMapType(types.TypeI64(), types.TypeI64())
+		b := instr.NewBuilder()
+		loop, next, done := b.Label(), b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_SET)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n/2).Emit(instr.I32_NE).BrIf(next)
+		b.Emit(instr.LOCAL_GET, 2).Emit(instr.I64_CONST, 1<<60).Emit(instr.MAP_GET).Emit(instr.DROP)
+		b.Bind(next).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		prog := program.New(assembled(b), program.WithTypes(longs), program.WithGlobals(ints), program.WithLocals(ints, types.TypeI32(), longs))
+
+		profiler := prof.New()
+		// The array, the map, and the garbage fill the heap, so the box of the key collects.
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler), interp.WithHeapLimit(5))
+		defer vm.Close()
+		heap, closes := vm.Heap(), 0
+		for round := range 5 {
+			array, err := vm.Alloc(make(types.TypedArray[int32], n))
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(array)))
+			cycle := types.NewArray(heap, types.NewArrayType(types.TypeAny()), 0)
+			root, err := vm.Alloc(cycle)
+			require.NoError(t, err)
+			closer, err := vm.Alloc(&observerCloser{observe: func() {
+				closes++
+				held, err := vm.Load(array)
+				require.NoError(t, err)
+				require.NoError(t, vm.Store(array, append(slices.Clip(held.(types.TypedArray[int32])), n)))
+			}})
+			require.NoError(t, err)
+			cycle.Append(types.BoxRef(root), types.BoxRef(closer))
+			heap.Release(types.BoxRef(closer))
+			heap.Release(types.BoxRef(root))
+
+			require.NoError(t, vm.Run(context.Background()))
+
+			vm.Flush()
+			require.Equal(t, round+1, closes)
+			got, err := vm.Load(array)
+			require.NoError(t, err)
+			want := make(types.TypedArray[int32], n+1)
+			for j := range want {
+				want[j] = int32(j)
+			}
+			require.Equal(t, want, got)
+			vm.Reset()
+		}
+		require.Positive(t, nativeEntries(profiler))
+	})
+
 	t.Run("array.append to a host array drops its values before it releases them", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
 		prog := program.New([]instr.Instruction{

@@ -42,7 +42,7 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 		quiets[k], stored[k] = true, map[ssa.Slot]bool{}
 		for b := range loop.Body {
 			for _, operation := range function.Block(b).Operations {
-				quiets[k] = quiets[k] && quiet(function, operation)
+				quiets[k] = quiets[k] && quiet(function, nest.definitions, operation)
 				calling[k] = calling[k] || operation.Op == ssa.OpCall
 				if operation.Op == ssa.OpStore {
 					stored[k][operation.Slot] = true
@@ -178,24 +178,25 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 // never changes (interp.Interpreter.Store refuses it), but host code,
 // reachable only through those, may resize or replace the storage a hoisted
 // slice names, so a loop of quiet operations keeps it; a quiet loop also
-// writes storage only through its own OpStores.
-func quiet(function *ssa.Function, operation ssa.Operation) bool {
+// writes storage only through its own OpStores. A write is quiet when both its
+// value and its place (ssa.Shape.Elem) are scalars other than an i64: a scalar
+// releases the reference it replaces in an any place, and an i64 may be boxed
+// for a place of any kind. A read of a container no guard admits runs in the
+// interpreter, which boxes an i64 key, and an i64 element or field: a map alone
+// holds its values boxed.
+func quiet(function *ssa.Function, definitions []ssa.Definition, operation ssa.Operation) bool {
 	switch operation.Op {
 	case ssa.OpRefRelease:
 		return false
-	case ssa.OpStore:
-		t := function.Type(operation.Args[0])
-		return t != ssa.TypeRef && t != ssa.TypeI64
+	case ssa.OpStore, ssa.OpArraySet, ssa.OpStructSet:
+		value := operation.Args[len(operation.Args)-1]
+		return scalar(function.Type(value)) && scalar(ssa.TypeOf(operation.Shape.Elem))
+	case ssa.OpArrayGet, ssa.OpStructGet:
+		return function.Type(operation.Results[0]) != ssa.TypeI64 || admitted(function, definitions, operation.Args[0]).Form != ssa.FormNone
+	case ssa.OpMapGet, ssa.OpMapLookup:
+		return function.Type(operation.Args[1]) != ssa.TypeI64 || admitted(function, definitions, operation.Args[0]).Form != ssa.FormNone
 	default:
-		switch {
-		case operation.Writes() == 0:
-			return true
-		case operation.Op == ssa.OpArraySet, operation.Op == ssa.OpStructSet:
-			t := function.Type(operation.Args[len(operation.Args)-1])
-			return t != ssa.TypeRef && t != ssa.TypeI64
-		default:
-			return false
-		}
+		return operation.Writes() == 0
 	}
 }
 
@@ -208,12 +209,20 @@ func sliceable(function *ssa.Function, definitions []ssa.Definition, operation s
 	default:
 		return false
 	}
-	s := definitions[operation.Args[0]]
+	return admitted(function, definitions, operation.Args[0]).Form == ssa.FormArray
+}
+
+// admitted is the shape the guard that defines v admits; none when no guard does.
+func admitted(function *ssa.Function, definitions []ssa.Definition, v ssa.Value) ssa.Shape {
+	s := definitions[v]
 	if s.Index < 0 {
-		return false
+		return ssa.Shape{}
 	}
 	guard := function.Block(s.Block).Operations[s.Index]
-	return guard.Op == ssa.OpGuardShape && guard.Shape.Form == ssa.FormArray
+	if guard.Op != ssa.OpGuardShape {
+		return ssa.Shape{}
+	}
+	return guard.Shape
 }
 
 func hoistable(function *ssa.Function, operation ssa.Operation) bool {
