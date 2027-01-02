@@ -1811,14 +1811,9 @@ func TestMachine_Lower(t *testing.T) {
 	// What it cannot encode or does not know stays with the interpreter.
 	{
 		r := regs{1: ssa.TypeRef, 2: ssa.TypeI32, 3: ssa.TypeI32, 4: ssa.TypeRef, 5: ssa.TypeF32, 6: ssa.TypeF32, 7: ssa.TypeF32, 8: ssa.TypeF64}
-		wide := make([]ssa.Value, 4096)
-		for i := range wide {
-			wide[i] = 2
-		}
 		for _, c := range []struct {
-			name   string
-			op     ssa.Operation
-			before []ssa.Operation
+			name string
+			op   ssa.Operation
 		}{
 			{name: "a local past an immediate", op: ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Space: ssa.SpaceLocal, Index: 4096}, Results: []ssa.Value{2}}},
 			{name: "an upval of a function without them", op: ssa.Operation{Op: ssa.OpStore, Slot: ssa.Slot{Space: ssa.SpaceUpval}, Args: []ssa.Value{2}}},
@@ -1826,7 +1821,7 @@ func TestMachine_Lower(t *testing.T) {
 			{name: "a shape native code does not know", op: ssa.Operation{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindAny}, Results: []ssa.Value{4}}},
 			{name: "a bound of an array without a view", op: ssa.Operation{Op: ssa.OpArrayBound, Args: []ssa.Value{2, 1}, Results: []ssa.Value{3}}},
 			{name: "an array no guard proved", op: ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
-			{name: "an append without a shape", op: ssa.Operation{Op: ssa.OpExec, Code: instr.ARRAY_APPEND, Args: []ssa.Value{1, 2, 3}, Results: []ssa.Value{4}}},
+			{name: "an append without a shape", op: ssa.Operation{Op: ssa.OpExec, Code: instr.ARRAY_APPEND, Args: []ssa.Value{1, 2}}},
 			{name: "a struct no guard proved", op: ssa.Operation{Op: ssa.OpStructGet, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
 			{name: "a map no guard proved", op: ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{1, 2}, Results: []ssa.Value{3}}},
 			{name: "a walker of an unknown form", op: ssa.Operation{Op: ssa.OpNext, Args: []ssa.Value{1}, Results: []ssa.Value{3, 4}}},
@@ -1834,18 +1829,10 @@ func TestMachine_Lower(t *testing.T) {
 			{name: "a cast to an unknown type", op: ssa.Operation{Op: ssa.OpRefCast, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormClosure}, Results: []ssa.Value{4}}},
 			{name: "an unordered float comparison", op: ssa.Operation{Op: ssa.OpFloatCmp, Cond: ssa.CondUEQ, Args: []ssa.Value{5, 6}, Results: []ssa.Value{3}}},
 			{name: "an exec without a unit", op: ssa.Operation{Op: ssa.OpExec, Code: instr.STRING_CONCAT, Args: []ssa.Value{1, 1}, Results: []ssa.Value{4}}},
-			{
-				name:   "an append of more values than an immediate",
-				before: []ssa.Operation{{Op: ssa.OpGuardShape, Args: []ssa.Value{1}, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Results: []ssa.Value{4}}},
-				op:     ssa.Operation{Op: ssa.OpExec, Code: instr.ARRAY_APPEND, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: append(append([]ssa.Value{4}, wide...), 2), Results: []ssa.Value{4}},
-			},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				m, a := arm64.New(), asm.New(target.New())
 				m.Prologue(a, r, compile.Layout{}, nil)
-				for _, op := range c.before {
-					require.True(t, lowers(m, a, op, r))
-				}
 				start := len(a.Rows())
 
 				require.False(t, lowers(m, a, c.op, r))

@@ -1483,7 +1483,7 @@ func (c *registerCompiler) fit(code instr.Opcode, row instr.Type, low int, yield
 		} else {
 			yields = []types.Type{types.TypeAny()}
 		}
-	case instr.ARRAY_SET, instr.ARRAY_FILL, instr.STRUCT_SET:
+	case instr.ARRAY_SET, instr.ARRAY_FILL, instr.ARRAY_APPEND, instr.STRUCT_SET:
 		raw = c.representation(code, low, nil)
 	}
 	boxed := false

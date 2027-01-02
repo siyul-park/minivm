@@ -414,7 +414,7 @@ func (f variant) raw(j int) bool {
 // writes reports an operation whose value operand is in the representation of
 // its form, as the stack-code compiler places it.
 func writes(op instr.Opcode) bool {
-	return op == instr.ARRAY_SET || op == instr.ARRAY_FILL || op == instr.STRUCT_SET
+	return op == instr.ARRAY_SET || op == instr.ARRAY_FILL || op == instr.ARRAY_APPEND || op == instr.STRUCT_SET
 }
 
 // finish writes the results and goes on.

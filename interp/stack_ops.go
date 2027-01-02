@@ -2560,7 +2560,24 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ARRAY_APPEND: stackArrayAppend,
+	instr.ARRAY_APPEND: func(c *stackCompiler) func(i *Interpreter) {
+		c.ip++
+		return func(i *Interpreter) {
+			if i.depth() < 2 {
+				panic(ErrStackUnderflow)
+			}
+			a := i.stack[i.sp-2]
+			v := i.stack[i.sp-1]
+			err := arrayAppend(i, a, v)
+			if err != nil {
+				panic(err)
+			}
+			i.sp -= 2
+			i.heap.Release(v)
+			i.heap.Release(a)
+			i.fr.ip += 1
+		}
+	},
 	instr.ARRAY_DELETE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
@@ -2568,12 +2585,11 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-2]
-			result, err := arrayDelete(i, a, i.stack[i.sp-1].I32())
+			err := arrayDelete(i, a, i.stack[i.sp-1].I32())
 			if err != nil {
 				panic(err)
 			}
-			i.sp--
-			i.stack[i.sp-1] = result
+			i.sp -= 2
 			i.heap.Release(a)
 			i.fr.ip += 1
 		}

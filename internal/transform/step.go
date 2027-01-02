@@ -114,9 +114,9 @@ func (m *Module) Step(inst instr.Instruction, stack Stack) (Effect, bool) {
 	var effect Effect
 	var ok bool
 	switch code {
-	case instr.SELECT, instr.ARRAY_GET, instr.ARRAY_DELETE, instr.STRUCT_GET, instr.MAP_GET, instr.MAP_LOOKUP, instr.REF_CAST, instr.REF_TO_VALUE, instr.REF_TO_POINTER, instr.I32_AND, instr.I32_OR, instr.I32_XOR:
+	case instr.SELECT, instr.ARRAY_GET, instr.STRUCT_GET, instr.MAP_GET, instr.MAP_LOOKUP, instr.REF_CAST, instr.REF_TO_VALUE, instr.REF_TO_POINTER, instr.I32_AND, instr.I32_OR, instr.I32_XOR:
 		effect, ok = m.read(inst, stack), true
-	case instr.MAP_NEW_DEFAULT, instr.ARRAY_NEW_DEFAULT, instr.STRUCT_NEW_DEFAULT, instr.STRUCT_NEW, instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND,
+	case instr.MAP_NEW_DEFAULT, instr.ARRAY_NEW_DEFAULT, instr.STRUCT_NEW_DEFAULT, instr.STRUCT_NEW, instr.ARRAY_NEW, instr.MAP_NEW,
 		instr.CLOSURE_NEW, instr.CONT_NEW, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
 		effect, ok = m.build(inst, stack)
 	case instr.CALL, instr.RETURN_CALL, instr.RESUME, instr.RESUME_THROW, instr.SUSPEND:
@@ -144,7 +144,7 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 		}
 		return Effect{Pops: 3, Yields: []types.Type{t}}
 
-	case instr.ARRAY_GET, instr.ARRAY_DELETE:
+	case instr.ARRAY_GET:
 		var elem types.Type
 		if a := m.array(peek(stack, 1)); a != nil {
 			elem = a.Elem
@@ -254,8 +254,6 @@ func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 		case instr.MAP_NEW:
 			t, _ := m.named(inst).(*types.MapType)
 			return one(1+count*2, refOr(t))
-		case instr.ARRAY_APPEND:
-			return one(2+count, asRef(peek(stack, count+1).Type))
 		default:
 			return one(1+count, asRef(m.named(inst)))
 		}

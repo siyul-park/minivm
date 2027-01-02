@@ -395,23 +395,47 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrTypeMismatch,
 		},
 		{
-			// ARRAY_APPEND is variable-arity, so the verifier treats it as
-			// indeterminate (stopping dataflow); ARRAY_DELETE/ARRAY_SLICE verify
-			// by their fixed operand kinds.
 			name: "valid/array mutation",
 			prog: program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
+				instr.MustNew(instr.DUP),
 				instr.MustNew(instr.I32_CONST, 10),
-				instr.MustNew(instr.I32_CONST, 1),
 				instr.MustNew(instr.ARRAY_APPEND),
+				instr.MustNew(instr.DUP),
+				instr.MustNew(instr.I32_CONST, 0),
+				instr.MustNew(instr.ARRAY_DELETE),
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.I32_CONST, 1),
 				instr.MustNew(instr.ARRAY_SLICE),
+				instr.MustNew(instr.DROP),
+			}, program.WithTypes(types.NewArrayType(types.TypeI32()))),
+		},
+		{
+			name: "stack/array.delete leaves nothing",
+			prog: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 1),
+				instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.ARRAY_DELETE),
 				instr.MustNew(instr.DROP),
 			}, program.WithTypes(types.NewArrayType(types.TypeI32()))),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name:    "stack/array append underflow",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND)}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "types/array.append of a value the declared element refuses",
+			prog: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 0),
+				instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
+				f32,
+				instr.MustNew(instr.ARRAY_APPEND),
+			}, program.WithTypes(types.NewArrayType(types.TypeI32()))),
+			wantErr: program.ErrTypeMismatch,
 		},
 		{
 			name:    "stack/array delete underflow",
@@ -591,21 +615,21 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrStackUnderflow,
 		},
 		{
-			name: "counts/array.append leaves its array, which a loop must drop",
+			name: "valid/array.append in a loop leaves nothing",
 			prog: assemble(func(b *program.Builder) {
 				loop := b.Label()
 				b.Locals(types.TypeI32Array())
-				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Br(loop)
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ARRAY_APPEND).Br(loop)
 			}),
-			wantErr: program.ErrStackMismatch,
 		},
 		{
-			name: "valid/array.append in a loop that drops its array",
+			name: "types/array.append with a count",
 			prog: assemble(func(b *program.Builder) {
 				loop := b.Label()
 				b.Locals(types.TypeI32Array())
 				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
 			}),
+			wantErr: program.ErrTypeMismatch,
 		},
 		{
 			name: "counts/paths of one count join into it",

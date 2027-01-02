@@ -312,8 +312,8 @@ var types = [256]Type{
 	ARRAY_SET:    {Mnemonic: "array.set", Pop: []Kind{KindAny, KindI32, KindRef}, Reads: Heap, Writes: Heap},
 	ARRAY_FILL:   {Mnemonic: "array.fill", Pop: []Kind{KindI32, KindAny, KindI32, KindRef}, Reads: Heap, Writes: Heap},
 	ARRAY_COPY:   {Mnemonic: "array.copy", Pop: []Kind{KindI32, KindI32, KindRef, KindI32, KindRef}, Reads: Heap, Writes: Heap},
-	ARRAY_APPEND: {Mnemonic: "array.append", Reads: Heap, Writes: Heap},
-	ARRAY_DELETE: {Mnemonic: "array.delete", Pop: []Kind{KindI32, KindRef}, Push: []Kind{KindAny}, Reads: Heap, Writes: Heap},
+	ARRAY_APPEND: {Mnemonic: "array.append", Pop: []Kind{KindAny, KindRef}, Reads: Heap, Writes: Heap},
+	ARRAY_DELETE: {Mnemonic: "array.delete", Pop: []Kind{KindI32, KindRef}, Reads: Heap, Writes: Heap},
 	ARRAY_SLICE:  {Mnemonic: "array.slice", Pop: []Kind{KindI32, KindI32, KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 	ARRAY_ITER:   {Mnemonic: "array.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 

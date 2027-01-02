@@ -2158,39 +2158,47 @@ func arrayCopyHost(i *Interpreter, dst *HostArray, at int32, src types.Boxed, fr
 }
 
 //op:array.delete
-func arrayDelete(i *Interpreter, a types.Boxed, at int32) (types.Boxed, error) {
+func arrayDelete(i *Interpreter, a types.Boxed, at int32) error {
 	if a.Kind() != types.KindRef {
-		return 0, ErrTypeMismatch
+		return ErrTypeMismatch
 	}
-	addr, n := a.Ref(), int(at)
-	array := i.heap.At(addr)
-	// The element is boxed before anything changes.
-	v, err := element(i, array, n)
-	if err != nil {
-		return 0, err
-	}
-	switch array := array.(type) {
+	addr := a.Ref()
+	switch array := i.heap.At(addr).(type) {
 	case types.TypedArray[bool]:
-		i.heap.Set(addr, slices.Delete(array, n, n+1))
+		return shrink(i, addr, array, at)
 	case types.TypedArray[int8]:
-		i.heap.Set(addr, slices.Delete(array, n, n+1))
+		return shrink(i, addr, array, at)
 	case types.TypedArray[int32]:
-		i.heap.Set(addr, slices.Delete(array, n, n+1))
+		return shrink(i, addr, array, at)
 	case types.TypedArray[int64]:
-		i.heap.Set(addr, slices.Delete(array, n, n+1))
+		return shrink(i, addr, array, at)
 	case types.TypedArray[float32]:
-		i.heap.Set(addr, slices.Delete(array, n, n+1))
+		return shrink(i, addr, array, at)
 	case types.TypedArray[float64]:
-		i.heap.Set(addr, slices.Delete(array, n, n+1))
+		return shrink(i, addr, array, at)
 	case *types.Array:
-		array.Delete(n)
-	case *HostArray:
-		if err := array.Delete(n); err != nil {
-			i.heap.Release(v)
-			return 0, err
+		if err := within(array.Len(), at, 1); err != nil {
+			return err
 		}
+		array.Delete(int(at))
+		return nil
+	case *HostArray:
+		if err := within(array.Len(), at, 1); err != nil {
+			return err
+		}
+		return array.Delete(int(at))
+	default:
+		return ErrTypeMismatch
 	}
-	return v, nil
+}
+
+// shrink removes the element at at of the typed array in the cell addr.
+func shrink[T types.Scalar](i *Interpreter, addr int, a types.TypedArray[T], at int32) error {
+	if err := within(len(a), at, 1); err != nil {
+		return err
+	}
+	i.heap.Set(addr, slices.Delete(a, int(at), int(at)+1))
+	return nil
 }
 
 //op:array.slice
@@ -2384,63 +2392,32 @@ func newTyped[T types.Scalar](get func(*Interpreter, types.Boxed) T) func(*Inter
 }
 
 //op:array.append
-func stackArrayAppend(c *stackCompiler) func(*Interpreter) {
-	c.ip++
-	return func(i *Interpreter) {
-		n := count(i, 1)
-		if i.depth() < n+2 {
-			panic(ErrStackUnderflow)
-		}
-		ref := i.stack[i.sp-n-2]
-		if ref.Kind() != types.KindRef {
-			panic(ErrTypeMismatch)
-		}
-		addr := ref.Ref()
-		args := i.stack[i.sp-n-1 : i.sp-1]
-		switch arr := i.heap.At(addr).(type) {
-		case types.TypedArray[bool]:
-			for _, arg := range args {
-				arr = append(arr, arg.Bool())
-			}
-			i.heap.Set(addr, arr)
-		case types.TypedArray[int8]:
-			for _, arg := range args {
-				arr = append(arr, int8(arg.I32()))
-			}
-			i.heap.Set(addr, arr)
-		case types.TypedArray[int32]:
-			for _, arg := range args {
-				arr = append(arr, arg.I32())
-			}
-			i.heap.Set(addr, arr)
-		case types.TypedArray[int64]:
-			for _, arg := range args {
-				arr = append(arr, i.borrowI64(arg))
-			}
-			i.heap.Set(addr, arr)
-		case types.TypedArray[float32]:
-			for _, arg := range args {
-				arr = append(arr, arg.F32())
-			}
-			i.heap.Set(addr, arr)
-		case types.TypedArray[float64]:
-			for _, arg := range args {
-				arr = append(arr, arg.F64())
-			}
-			i.heap.Set(addr, arr)
-		case *types.Array:
-			arr.Append(args...)
-		case *HostArray:
-			if err := arr.Append(i, args...); err != nil {
-				panic(err)
-			}
-		default:
-			panic(ErrTypeMismatch)
-		}
-		i.sp -= n + 1
-		i.drop(args)
-		i.fr.ip++
+func arrayAppend(i *Interpreter, a, v types.Boxed) error {
+	if a.Kind() != types.KindRef {
+		return ErrTypeMismatch
 	}
+	addr := a.Ref()
+	switch array := i.heap.At(addr).(type) {
+	case types.TypedArray[bool]:
+		i.heap.Set(addr, append(array, v.Bool()))
+	case types.TypedArray[int8]:
+		i.heap.Set(addr, append(array, int8(v.I32())))
+	case types.TypedArray[int32]:
+		i.heap.Set(addr, append(array, v.I32()))
+	case types.TypedArray[int64]:
+		i.heap.Set(addr, append(array, i.borrowI64(v)))
+	case types.TypedArray[float32]:
+		i.heap.Set(addr, append(array, v.F32()))
+	case types.TypedArray[float64]:
+		i.heap.Set(addr, append(array, v.F64()))
+	case *types.Array:
+		array.Append(v)
+	case *HostArray:
+		return array.Append(i, v)
+	default:
+		return ErrTypeMismatch
+	}
+	return nil
 }
 
 //op:struct.new_default

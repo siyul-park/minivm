@@ -640,7 +640,7 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		st.drop(len(fields))
 		st.push(slot{kind: types.KindRef, typ: t})
 		return false, nil
-	case instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND:
+	case instr.ARRAY_NEW, instr.MAP_NEW:
 		return c.counted(st, inst, ip)
 	case instr.CLOSURE_NEW:
 		return c.closure(st, ip)
@@ -709,21 +709,18 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	return false, c.expect(st, ip, op, c.results...)
 }
 
-// counted resolves ARRAY_NEW, MAP_NEW, and ARRAY_APPEND, which take as many
-// operands as the count on top of st says: each leaves its container. A count
-// known only at run time ends the dataflow of the path, and so does what always
-// traps: a negative count, or a type that is not of the container, which traps
-// before it takes an operand. The elements are checked when it runs.
+// counted resolves ARRAY_NEW and MAP_NEW, which take as many operands as the
+// count on top of st says: each leaves its container. A count known only at run
+// time ends the dataflow of the path, and so does what always traps: a negative
+// count, or a type that is not of the container, which traps before it takes an
+// operand. The elements are checked when it runs.
 func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, error) {
 	op := inst.Opcode()
-	var typ types.Type
-	ok := true
-	switch op {
-	case instr.ARRAY_NEW:
-		typ = c.prog.Types[inst.Operand(0)]
+	typ := c.prog.Types[inst.Operand(0)]
+	var ok bool
+	if op == instr.ARRAY_NEW {
 		_, ok = typ.(*types.ArrayType)
-	case instr.MAP_NEW:
-		typ = c.prog.Types[inst.Operand(0)]
+	} else {
 		_, ok = typ.(*types.MapType)
 	}
 	if !ok {
@@ -739,23 +736,14 @@ func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, erro
 	if !top.known || top.count < 0 {
 		return true, nil
 	}
-	values, container := int(top.count), 0
-	switch op {
-	case instr.MAP_NEW:
+	values := int(top.count)
+	if op == instr.MAP_NEW {
 		values *= 2
-	case instr.ARRAY_APPEND:
-		container = 1
 	}
-	if st.len() < values+container {
+	if st.len() < values {
 		return false, c.fail(ip, op, ErrStackUnderflow)
 	}
 	st.drop(values)
-	if op == instr.ARRAY_APPEND {
-		if !accepts(st.top().kind, types.KindRef) {
-			return false, c.fail(ip, op, ErrTypeMismatch)
-		}
-		return false, nil
-	}
 	st.push(slot{kind: types.KindRef, typ: typ})
 	return false, nil
 }
@@ -996,8 +984,11 @@ func (s *stack) merge(other *stack) (changed, balanced bool) {
 func elements(op instr.Opcode, container types.Type) []types.Type {
 	switch typ := container.(type) {
 	case *types.ArrayType:
-		if op == instr.ARRAY_SET {
+		switch op {
+		case instr.ARRAY_SET:
 			return []types.Type{types.TypeI32(), typ.Elem}
+		case instr.ARRAY_APPEND:
+			return []types.Type{typ.Elem}
 		}
 	case *types.MapType:
 		switch op {

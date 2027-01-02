@@ -24,7 +24,8 @@ The following rules `MUST` hold for every opcode:
 - stack operands pop right-to-left;
 - boolean results use `i1`;
 - `i1`/`i8`/`i32` share one computational representation;
-- ref-exposing instructions retain refs; ref-overwriting instructions release replaced refs.
+- ref-exposing instructions retain refs; ref-overwriting instructions release replaced refs;
+- an opcode that changes a container leaves nothing on the stack.
 
 ## Native Status
 
@@ -294,7 +295,7 @@ One opcode per row, in opcode-value order.
 | Arrays | `ARRAY_FILL` | `array.fill` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_COPY` | `array.copy` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_APPEND` | `array.append` | ◐ | writes into the spare capacity of an array of declared type, else bridges and resumes native code (`jit-internals.md`, Translate) |
-| Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | bridges and resumes native code; an array of unknown element type falls back |
+| Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_SLICE` | `array.slice` | ◐ | copies a declared array of scalars into one from the tcache (`jit-internals.md`, Reserve); any other slice is served as a callout and resumes native code (`jit-internals.md`, Exits) |
 | Arrays | `ARRAY_ITER` | `array.iter` | ⬜ | bridges and resumes native code |
 | Structs | `STRUCT_NEW` | `struct.new` | ◐ | for a declared struct type, takes a struct from the tcache and writes its fields, else bridges and resumes native code (`jit-internals.md`, Reserve) |
@@ -370,7 +371,7 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
 
-`ARRAY_NEW` takes `[v1..vn, n]`, `MAP_NEW` `[k1, v1..kn, vn, n]`, and both leave the container. `ARRAY_APPEND` takes `[array, v1..vn, n]` and leaves `[array]`: it stores the values in the array and releases them, and code that no longer needs the array `MUST` drop it. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
+`ARRAY_NEW` takes `[v1..vn, n]`, `MAP_NEW` `[k1, v1..kn, vn, n]`, and both leave the container. `ARRAY_APPEND` takes `[array, v]` and stores `v` after the last element. `ARRAY_DELETE` takes `[array, i]` and removes element `i`, releasing it. Neither leaves a value, so code that needs the removed element reads it first. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 

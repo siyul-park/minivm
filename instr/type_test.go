@@ -74,7 +74,6 @@ func TestTypeOf(t *testing.T) {
 			instr.UPVAL_GET:    "uses the declared capture kind",
 			instr.STRUCT_NEW:   "uses the declared struct field count",
 			instr.ARRAY_NEW:    "uses the constant count on the stack",
-			instr.ARRAY_APPEND: "uses the constant count on the stack",
 			instr.MAP_NEW:      "uses the constant count on the stack",
 			instr.CLOSURE_NEW:  "uses the constant callee's captures",
 			instr.SUSPEND:      "uses the tag's declared params and returns",

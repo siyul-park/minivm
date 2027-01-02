@@ -346,45 +346,35 @@ func (m *Machine) structNew(op ssa.Operation) {
 	m.Bind(b.resume)
 }
 
-// arrayAppend stores the values of an array.append into the spare capacity of
-// its guarded array, converting each as stack-code ARRAY_APPEND does, and grows
-// the slice header in place; a ref element holds its own reference, and the
-// result holds one more to the array. An array without room bridges before
-// anything is written, so stack code grows it.
+// arrayAppend stores the value of an array.append into the spare capacity of
+// its guarded array, converting it as stack-code ARRAY_APPEND does, and grows
+// the slice header in place; a ref element adopts the value. An array without
+// room bridges before anything is written, so stack code grows it.
 func (m *Machine) arrayAppend(op ssa.Operation) {
 	shape, ok := m.guards[op.Args[0]]
 	if !ok || shape != op.Shape {
 		m.Serve()
 		return
 	}
-	values := op.Args[1 : len(op.Args)-1]
-	if len(values) > imm12 {
+	v := op.Args[1]
+	if shape.Elem != types.KindRef && !converts(m.Type(v).Kind(), shape.Elem) {
 		m.Serve()
 		return
 	}
-	for _, v := range values {
-		kind := m.Type(v).Kind()
-		if shape.Elem == types.KindRef && kind == types.KindI64 || shape.Elem != types.KindRef && !converts(kind, shape.Elem) {
-			m.Serve()
-			return
-		}
-	}
 
 	full, resume := m.Bridge()
-	ref := m.Reg(op.Args[0])
-	header := m.container(ref)
+	header := m.container(m.Reg(op.Args[0]))
 	m.elems(header, shape.Elem)
-	grown, ln := m.grow(header, len(values), full)
-	shift := uint8(bits.TrailingZeros(uint(stride(shape.Elem))))
+	grown, ln := m.grow(header, full)
 	ptr := m.vreg()
 	m.ldr(ptr, header, 0)
-	next := m.offset(ptr, ln, shift)
-	for i, v := range values {
-		m.append(address{base: next, offset: int16(i << shift)}, shape.Elem, v)
+	at := address{base: m.offset(ptr, ln, uint8(bits.TrailingZeros(uint(stride(shape.Elem)))))}
+	if shape.Elem == types.KindRef {
+		m.stx(m.box(v), at)
+	} else {
+		m.put(at, shape.Elem, m.field(v, shape.Elem))
 	}
 	m.str(grown, header, jit.OffsetSliceLen)
-	m.retain(ref)
-	m.Move(m.Reg(op.Results[0]), ref)
 	m.Bind(resume)
 }
 
@@ -1348,26 +1338,15 @@ func (m *Machine) next(op ssa.Operation) {
 	}
 }
 
-// grow is the length of the slice header at header with n more elements, and
-// the length it has, branching to full when they pass its capacity.
-func (m *Machine) grow(header asm.Reg, n int, full asm.Label) (grown, ln asm.VReg) {
+// grow is the length of the slice header at header with one more element, and
+// the length it has, branching to full when it passes its capacity.
+func (m *Machine) grow(header asm.Reg, full asm.Label) (grown, ln asm.VReg) {
 	ln, capacity, grown := m.vreg(), m.vreg(), m.vreg()
 	m.ldr(ln, header, jit.OffsetSliceLen)
 	m.ldr(capacity, header, jit.OffsetSliceCap)
-	m.add(grown, ln, int64(n))
+	m.add(grown, ln, 1)
 	m.bcmp(target.CondHI, grown, capacity, full)
 	return grown, ln
-}
-
-// append stores v at at, an element of kind elem past the array's length.
-func (m *Machine) append(at address, elem types.Kind, v ssa.Value) {
-	if elem == types.KindRef {
-		word := m.dup(m.box(v))
-		m.retain(word)
-		m.stx(word, at)
-		return
-	}
-	m.put(at, elem, m.field(v, elem))
 }
 
 // put stores val at an element of kind elem, of its storage width.

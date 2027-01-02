@@ -2553,7 +2553,7 @@ func TestAdopts(t *testing.T) {
 	}{
 		{name: "a call adopts every operand", code: instr.CALL, pops: 3, results: []types.Kind{types.KindI32}, want: 3},
 		{name: "a heap write with no result adopts the stored value", code: instr.MAP_SET, pops: 3, want: 1},
-		{name: "a heap write with a result adopts nothing", code: instr.ARRAY_APPEND, pops: 3, results: []types.Kind{types.KindRef}, want: 0},
+		{name: "a heap write with a result adopts nothing", code: instr.ARRAY_SLICE, pops: 3, results: []types.Kind{types.KindRef}, want: 0},
 		{name: "a cast to a reference adopts the operand it yields again", code: instr.REF_CAST, pops: 1, results: []types.Kind{types.KindRef}, want: 1},
 		{name: "a cast to a scalar adopts nothing", code: instr.REF_CAST, pops: 1, results: []types.Kind{types.KindI64}, want: 0},
 		{name: "a change of form adopts the operand it yields again", code: instr.REF_TO_VALUE, pops: 1, results: []types.Kind{types.KindRef}, want: 1},
