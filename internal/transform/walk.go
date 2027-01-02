@@ -295,7 +295,7 @@ func (w *walker) operate(inst instr.Instruction) bool {
 	case instr.ARRAY_SLICE:
 		if shape := w.sliced(); shape.Form == ssa.FormArray {
 			w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: shape.Elem})
-			results[0].Type = w.Operand(2).Type
+			results[0].Type = w.typ(w.Operand(2))
 		}
 	case instr.STRUCT_GET:
 		record := w.record(w.Operand(1))

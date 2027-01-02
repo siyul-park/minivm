@@ -1035,6 +1035,24 @@ blk2: () <-- (blk0)
 		require.Contains(t, ssa.Format(out), "array.get")
 	})
 
+	t.Run("gives a slice the type of its source, a param or a constant", func(t *testing.T) {
+		array := types.NewArrayType(types.TypeI32())
+		module := transform.Module{Constants: []types.Boxed{types.BoxRef(2)}, Objects: transform.Objects{2: {Type: array}}}
+		for _, source := range []instr.Instruction{instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0)} {
+			fn := &types.Function{
+				Typ: &types.FunctionType{Params: []types.Type{array}, Returns: []types.Type{types.TypeI32()}},
+				Code: instr.Marshal([]instr.Instruction{source, instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2),
+					instr.MustNew(instr.ARRAY_SLICE), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.RETURN)}),
+			}
+
+			out, _, err := transform.Translate(module, nil, 1, fn, 0)
+			require.NoError(t, err)
+			require.NoError(t, ssa.Verify(pass.NewManager(), out))
+			// One for the source, one for the slice that array.len reads.
+			require.Equal(t, 2, strings.Count(ssa.Format(out), "guard.shape"))
+		}
+	})
+
 	t.Run("guards an array load through a declared element kind", func(t *testing.T) {
 		fn := &types.Function{
 			Typ:    &types.FunctionType{Params: []types.Type{types.NewArrayType(types.TypeI32())}, Returns: []types.Type{types.TypeI32()}},

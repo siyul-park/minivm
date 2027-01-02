@@ -13374,19 +13374,27 @@ func TestWithThreshold(t *testing.T) {
 		} {
 			profiler := prof.New()
 			vm := interp.MustNew(prog, interp.WithProfiler(profiler))
-
-			// Runs for long enough that a unit submitted in error is published
-			// and entered.
-			for start := time.Now(); time.Since(start) < 50*time.Millisecond; {
-				require.NoError(t, vm.Run(context.Background()))
-				vm.Reset()
-				// An entry from a caller whose code is still compiling is free.
+			run := func(n int) {
+				for range n {
+					require.NoError(t, vm.Run(context.Background()))
+					vm.Reset()
+				}
 				vm.Flush()
 			}
+
+			// An entry from a caller whose code is still to come is free, so the
+			// count starts once the module and the function it calls have theirs.
+			units := 1 + len(prog.Constants)
+			poll(t, func() bool {
+				run(1000)
+				return compiles(profiler) >= float64(units)
+			})
+			before := nativeEntries(profiler)
+			run(50_000)
 			require.NoError(t, vm.Close())
 
 			// Code that does not pay rests twice as long after each try.
-			require.Less(t, nativeEntries(profiler), float64(1000))
+			require.Less(t, nativeEntries(profiler)-before, float64(1000))
 		}
 	})
 
