@@ -1604,6 +1604,107 @@ func slicedRange(source types.Value, start, end int32) *program.Program {
 	)
 }
 
+// structLookups are programs that look up, in a map of a struct type and of any
+// keys, a struct they build for each lookup.
+func structLookups() []nativeProg {
+	flat := func(typs ...types.Type) *types.StructType {
+		var fields []types.StructField
+		for _, t := range typs {
+			fields = append(fields, types.NewStructField(t))
+		}
+		return types.NewStructType(fields...)
+	}
+	pair := flat(types.TypeI64(), types.TypeI64())
+	narrow := flat(types.TypeI1(), types.TypeI8(), types.TypeI32())
+	floats := flat(types.TypeF32(), types.TypeF64())
+	nan32, nan64 := types.F32(float32(math.NaN())), types.F64(math.NaN())
+	zero32, zero64 := types.F32(float32(math.Copysign(0, -1))), types.F64(math.Copysign(0, -1))
+	var progs []nativeProg
+	for _, c := range []struct {
+		name          string
+		typ           *types.StructType
+		stored, asked []types.Value
+	}{
+		{"equal i64 pairs", pair, []types.Value{types.I64(1 << 60), types.I64(-2)}, []types.Value{types.I64(1 << 60), types.I64(-2)}},
+		{"unequal i64 pairs", pair, []types.Value{types.I64(1), types.I64(2)}, []types.Value{types.I64(2), types.I64(1)}},
+		{"equal narrow fields", narrow, []types.Value{types.I1(true), types.I8(-3), types.I32(-4)}, []types.Value{types.I1(true), types.I8(-3), types.I32(-4)}},
+		{"unequal narrow fields", narrow, []types.Value{types.I1(true), types.I8(-3), types.I32(-4)}, []types.Value{types.I1(false), types.I8(-3), types.I32(-4)}},
+		{"i32 operands of narrow fields", narrow, []types.Value{types.I1(true), types.I8(-3), types.I32(-4)}, []types.Value{types.I32(256), types.I32(0x1FD), types.I32(-4)}},
+		{"i8 operands of wider fields", narrow, []types.Value{types.I1(true), types.I8(-3), types.I32(-4)}, []types.Value{types.I8(2), types.I8(-3), types.I8(-4)}},
+		{"equal float fields", floats, []types.Value{types.F32(1.5), types.F64(-2.5)}, []types.Value{types.F32(1.5), types.F64(-2.5)}},
+		{"zeros of either sign", floats, []types.Value{types.F32(0), zero64}, []types.Value{zero32, types.F64(0)}},
+		{"an f32 NaN", floats, []types.Value{types.F32(1), types.F64(1)}, []types.Value{nan32, types.F64(1)}},
+		{"an f64 NaN", floats, []types.Value{types.F32(1), types.F64(1)}, []types.Value{types.F32(1), nan64}},
+		{"no fields", flat(), nil, nil},
+	} {
+		for _, key := range []types.Type{c.typ, types.TypeAny()} {
+			for _, lookup := range []instr.Opcode{instr.MAP_GET, instr.MAP_LOOKUP} {
+				stored := &types.StructLiteral{Typ: c.typ, Fields: c.stored}
+				name := c.name + " by " + instr.TypeOf(lookup).Mnemonic + " in a map of " + key.String()
+				progs = append(progs, nativeProg{name, structLookup(key, c.typ, stored, c.asked, lookup)})
+			}
+		}
+	}
+	return progs
+}
+
+// structLookup stores stored by value in a map of key, then in a hot loop looks
+// up, by value, a struct of type typ it builds of asked, held in locals: once in
+// the map a local lends, and once in one the stack owns, as a cast leaves it.
+func structLookup(key types.Type, typ *types.StructType, stored *types.StructLiteral, asked []types.Value, lookup instr.Opcode) *program.Program {
+	const (
+		table = iota
+		n
+		total
+		fields
+	)
+	held := types.NewMapType(key, types.TypeI32())
+	locals := []types.Type{held, types.TypeI32(), types.TypeI32()}
+	b := instr.NewBuilder()
+	loop, done := b.Label(), b.Label()
+	b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, table)
+	b.Emit(instr.LOCAL_GET, table).Emit(instr.CONST_GET, 0).Emit(instr.REF_TO_VALUE).Emit(instr.I32_CONST, 7).Emit(instr.MAP_SET)
+	for i, v := range asked {
+		locals = append(locals, v.Type())
+		switch v := v.(type) {
+		case types.I64:
+			b.Emit(instr.I64_CONST, uint64(v))
+		case types.F32:
+			b.Emit(instr.F32_CONST, uint64(math.Float32bits(float32(v))))
+		case types.F64:
+			b.Emit(instr.F64_CONST, math.Float64bits(float64(v)))
+		case types.I32:
+			b.Emit(instr.I32_CONST, uint64(uint32(v)))
+		case types.I8:
+			b.Emit(instr.I32_CONST, uint64(uint32(v)))
+		case types.I1:
+			b.Emit(instr.I32_CONST, uint64(types.BoxI1(bool(v)).I32()))
+		}
+		b.Emit(instr.LOCAL_SET, uint64(fields+i))
+	}
+	b.Bind(loop)
+	b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, castLoops).Emit(instr.I32_GE_S).BrIf(done)
+	for _, owned := range []bool{false, true} {
+		b.Emit(instr.LOCAL_GET, table)
+		if owned {
+			b.Emit(instr.REF_CAST, 0)
+		}
+		for i := range asked {
+			b.Emit(instr.LOCAL_GET, uint64(fields+i))
+		}
+		b.Emit(instr.STRUCT_NEW, 1).Emit(instr.REF_TO_VALUE).Emit(lookup)
+		if lookup == instr.MAP_LOOKUP {
+			b.Emit(instr.I32_ADD)
+		}
+		b.Emit(instr.LOCAL_GET, total).Emit(instr.I32_CONST, 31).Emit(instr.I32_MUL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, total)
+	}
+	b.Emit(instr.LOCAL_GET, n).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, n).Br(loop)
+	b.Bind(done).Emit(instr.LOCAL_GET, total)
+	code, err := b.Assemble()
+	must(err)
+	return program.New(code, program.WithConstants(stored), program.WithTypes(held, typ), program.WithLocals(locals...))
+}
+
 // i64Const returns a load of the i64 v.
 func i64Const(v int64) func(b *instr.Builder) {
 	return func(b *instr.Builder) { b.Emit(instr.I64_CONST, uint64(v)) }

@@ -16,7 +16,7 @@ An analysis is a `pass.Analysis` variable, and `pass.Manager.Get` returns its re
 
 ## Standard pipelines
 
-`internal/transform` `O1`, `O2`, and `O3` define the SSA pass order once. `optimize.O1`–`O3` use them directly; `optimize.O3` also inlines (see Inlining under SSA). The JIT runs `InlinePass`, then `Speculate` (simplify, forward, CSE, the speculative `PromotePass`, fold, LICM), then `BCEPass` and `BoxPass`. Lowering needs no dead code removed, so the JIT pipeline has no DCE.
+`internal/transform` `O1`, `O2`, and `O3` define the SSA pass order once. `optimize.O1`–`O3` use them directly; `optimize.O3` also inlines (see Inlining under SSA). The JIT runs `InlinePass`, then `Speculate` (simplify, forward, CSE, the speculative `PromotePass`, fold, LICM), then `BCEPass`, `KeyPass`, and `BoxPass`. Lowering needs no dead code removed, so the JIT pipeline has no DCE.
 
 ## Layers
 
@@ -87,6 +87,8 @@ State stripping (`StripPass`) removes every state operation and the state each o
 Result boxing (`BoxPass`, JIT only, last in the JIT's pipeline) boxes each raw i64 that a `return` or `complete` terminator hands its caller as a reference. A wide i64's box can be refused, which deopts at the state it was taken in, so each box is an `ssa.OpBox` with a state of its own that names the earlier boxes as owned operands in place of their raw values, and the terminator's state names them all; the interpreter then finishes the return holding every cell already made. `compile` constructs the pass with the function's register-convention kinds: `return` keeps result i raw unless kinds[i] is a `ref` (or the function has no register results), `complete` boxes every i64. It runs last because promotion leaves a promoted `any` local raw at a return. It fails the function when the terminator's state does not name its results as the top of its last frame's stack.
 
 Bounds-check elimination (`BCEPass`, JIT only: it reads `Profile.Refuted`) drops the check of an array op on an `array.view` indexed by a loop's induction variable `i`: the header tests `i <s n` with `n` invariant, `i` enters at a constant ≥ 0 and every latch adds a constant ≥ 1 that cannot wrap past `n` (any step for a constant `n`, else 1). The index becomes an `array.bound` (`ssa.OpArrayBound`). `n ≤ length` is checked once, even when `n` is the array's own `array.len`, by a `guard.bounds n, length` in the preheader at the header's entry state; a loop whose header entry offset is refuted keeps its checks.
+
+Lookup keys (`KeyPass`, JIT only: it reads `Profile.Refuted`) drop the allocation of a struct that only serves as the key of one `map.get` or `map.lookup`, by value: `struct.new`, `ref.to_value`, the lookup, and the key's release, in one block, with nothing between them but states, guards, and the release of the map. The `struct.new` becomes a `struct.key` (`ssa.OpStructKey`) of its fields, which no object stands behind and only a lookup takes. An allocation is no effect, so every exit up to the release resumes at the `struct.new`, which the interpreter runs again: no exit map describes the struct. The pass requires what lowering needs to run the lookup without a bridge: a guarded map `ssa.Shape.Serves`, keyed by the struct's own type, of at most four scalar fields. A `struct.new` whose offset is refuted keeps its struct.
 
 SSA transforms are target-independent and `MUST` accept any valid `ssa.Function`.
 

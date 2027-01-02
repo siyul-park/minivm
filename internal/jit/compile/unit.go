@@ -227,11 +227,12 @@ func build(u Unit, m Machine, inline bool) (*jit.Code, error) {
 
 // passes is u's pipeline: the speculative one, with leaf callees inlined when
 // inline and the bounds checks no refuted guard keeps dropped (profiles
-// Profile.Refuted), then the pass that boxes the results Return would.
+// Profile.Refuted), then the pass that drops the struct of a lookup key and the
+// one that boxes the results Return would.
 func passes(u Unit, inline bool) []pass.Pass[*ssa.Function] {
 	stages := transform.Speculate(u.Profiles, u.Function.Declared(), transform.NewBCEPass(u.Profiles))
 	if inline {
 		stages = append([]pass.Pass[*ssa.Function]{transform.NewInlinePass(u.Module)}, stages...)
 	}
-	return append(stages, transform.NewBoxPass(registers(u.Function)))
+	return append(stages, transform.NewKeyPass(u.Module.Types, u.Profiles), transform.NewBoxPass(registers(u.Function)))
 }
