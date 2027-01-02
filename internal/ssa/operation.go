@@ -95,7 +95,8 @@ type Slot struct {
 // FormStruct a *types.Struct of struct type Type; FormClosure a
 // *types.Closure over Function of function type Type holding at least
 // Captures upvals. An array.new_default or struct.new_default names the
-// declared type it allocates by a FormArray or FormStruct. A ref.cmp of two
+// declared type it allocates by a FormArray or FormStruct, and a struct.key
+// the one it refers to by a FormStruct. A ref.cmp of two
 // references to a struct type names it by a FormStruct. A call whose
 // callee is unknown carries FormSignature: Type alone, the function type
 // every callee shares. A call that is a RESUME or RESUME_THROW of a
@@ -135,8 +136,8 @@ type Shape struct {
 	// Captures is the upvals count a FormClosure holds at least.
 	Captures int
 	// Index is the index of the declared type in the program's type table,
-	// for the FormArray or FormStruct an allocation, type test, cast, or
-	// comparison names, and the key's struct type of a FormMap.
+	// for the FormArray or FormStruct an allocation, struct key, type test,
+	// cast, or comparison names, and the key's struct type of a FormMap.
 	Index int
 }
 
@@ -213,6 +214,10 @@ const (
 	// the view its second argument names; array ops indexed by the result
 	// check no bounds.
 	OpArrayBound
+	// OpStructKey is a value reference to a struct of its Shape's type holding
+	// its arguments, one per field, that no object stands behind: only an
+	// OpMapGet or OpMapLookup takes it, as the key, and no state names it.
+	OpStructKey
 	// OpBox is its one scalar argument as an owned boxed reference: an i64
 	// outside the inline range becomes a fresh heap cell with count 1, as
 	// stack-code boxing makes it. It writes the heap, so no two boxes merge or
@@ -385,7 +390,7 @@ var opNames = [...]string{
 	OpConst: "const", OpExec: "exec", OpLoad: "load", OpStore: "store",
 	OpGuardKind: "guard.kind", OpGuardShape: "guard.shape", OpGuardBounds: "guard.bounds", OpGuardValue: "guard.value",
 	OpRefRetain: "ref.retain", OpRefRelease: "ref.release", OpState: "state",
-	OpArrayView: "array.view", OpArrayBound: "array.bound", OpBox: "box",
+	OpArrayView: "array.view", OpArrayBound: "array.bound", OpStructKey: "struct.key", OpBox: "box",
 	OpSelect: "select", OpCall: "call",
 	OpIntAdd: "int.add", OpIntSub: "int.sub", OpIntMul: "int.mul", OpIntSDiv: "int.sdiv", OpIntUDiv: "int.udiv",
 	OpIntSRem: "int.srem", OpIntURem: "int.urem", OpIntAnd: "int.and", OpIntOr: "int.or", OpIntXor: "int.xor",
@@ -518,7 +523,7 @@ func (o Operation) Pure() bool {
 	switch o.Op {
 	case OpExec:
 		return o.Code.IsPure()
-	case OpGuardKind, OpGuardShape, OpGuardBounds, OpGuardValue, OpRefRetain, OpRefRelease, OpState, OpLoad, OpStore, OpArrayView, OpArrayBound:
+	case OpGuardKind, OpGuardShape, OpGuardBounds, OpGuardValue, OpRefRetain, OpRefRelease, OpState, OpLoad, OpStore, OpArrayView, OpArrayBound, OpStructKey:
 		return false
 	default:
 		return len(o.Results) > 0 && o.Reads() == 0 && o.Writes() == 0

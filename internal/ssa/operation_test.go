@@ -95,7 +95,7 @@ func TestOperation_Pure(t *testing.T) {
 		}
 	})
 	t.Run("rejects operations that observe or exit", func(t *testing.T) {
-		for _, op := range []ssa.Op{ssa.OpLoad, ssa.OpStore, ssa.OpGuardKind, ssa.OpGuardShape, ssa.OpGuardBounds, ssa.OpGuardValue, ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState, ssa.OpArrayView, ssa.OpArrayBound, ssa.OpBox} {
+		for _, op := range []ssa.Op{ssa.OpLoad, ssa.OpStore, ssa.OpGuardKind, ssa.OpGuardShape, ssa.OpGuardBounds, ssa.OpGuardValue, ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState, ssa.OpArrayView, ssa.OpArrayBound, ssa.OpStructKey, ssa.OpBox} {
 			require.False(t, ssa.Operation{Op: op, Results: []ssa.Value{1}}.Pure(), op.String())
 		}
 	})
@@ -144,7 +144,7 @@ func TestOp_Data(t *testing.T) {
 	for op := ssa.OpConst; op <= ssa.OpNext; op++ {
 		switch op {
 		case ssa.OpConst, ssa.OpExec, ssa.OpLoad, ssa.OpStore, ssa.OpGuardKind, ssa.OpGuardShape, ssa.OpGuardBounds, ssa.OpGuardValue,
-			ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState, ssa.OpArrayView, ssa.OpArrayBound, ssa.OpBox:
+			ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState, ssa.OpArrayView, ssa.OpArrayBound, ssa.OpStructKey, ssa.OpBox:
 			require.False(t, op.Data(), op.String())
 		default:
 			require.True(t, op.Data(), op.String())
@@ -266,7 +266,7 @@ func TestOp_String(t *testing.T) {
 		{ssa.OpConst, "const"}, {ssa.OpExec, "exec"}, {ssa.OpLoad, "load"}, {ssa.OpStore, "store"},
 		{ssa.OpGuardKind, "guard.kind"}, {ssa.OpGuardShape, "guard.shape"}, {ssa.OpGuardBounds, "guard.bounds"}, {ssa.OpGuardValue, "guard.value"},
 		{ssa.OpRefRetain, "ref.retain"}, {ssa.OpRefRelease, "ref.release"}, {ssa.OpState, "state"},
-		{ssa.OpArrayView, "array.view"}, {ssa.OpArrayBound, "array.bound"}, {ssa.OpBox, "box"}, {ssa.OpSelect, "select"}, {ssa.OpCall, "call"},
+		{ssa.OpArrayView, "array.view"}, {ssa.OpArrayBound, "array.bound"}, {ssa.OpStructKey, "struct.key"}, {ssa.OpBox, "box"}, {ssa.OpSelect, "select"}, {ssa.OpCall, "call"},
 		{ssa.OpIntSAddOvf, "int.sadd_ovf"}, {ssa.OpIntSSubOvf, "int.ssub_ovf"}, {ssa.OpIntSMulOvf, "int.smul_ovf"}, {ssa.OpIntUAddOvf, "int.uadd_ovf"}, {ssa.OpIntUSubOvf, "int.usub_ovf"}, {ssa.OpIntUMulOvf, "int.umul_ovf"}, {ssa.OpIntAdd, "int.add"}, {ssa.OpIntSub, "int.sub"}, {ssa.OpIntMul, "int.mul"}, {ssa.OpIntSDiv, "int.sdiv"},
 		{ssa.OpIntUDiv, "int.udiv"}, {ssa.OpIntSRem, "int.srem"}, {ssa.OpIntURem, "int.urem"}, {ssa.OpIntAnd, "int.and"},
 		{ssa.OpIntOr, "int.or"}, {ssa.OpIntXor, "int.xor"}, {ssa.OpIntShl, "int.shl"}, {ssa.OpIntAShr, "int.ashr"},

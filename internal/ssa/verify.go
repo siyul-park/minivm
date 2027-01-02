@@ -3,6 +3,7 @@ package ssa
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/siyul-park/minivm/instr"
 	"github.com/siyul-park/minivm/internal/graph"
@@ -49,11 +50,21 @@ func Verify(m *pass.Manager, function *Function) error {
 			if err := uses(sites, dominance, Definition{id, i}, o.Uses()); err != nil {
 				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
 			}
+			values := o.Uses()
+			if o.Op == OpMapGet || o.Op == OpMapLookup {
+				values = slices.Delete(values, 1, 2)
+			}
+			if err := objects(function, sites, values); err != nil {
+				return fmt.Errorf("blk%d operation %d: %w", id, i, err)
+			}
 		}
 		if err := terminator(function, sites, block.Terminator); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
 		if err := uses(sites, dominance, Definition{id, len(block.Operations)}, block.Terminator.Uses()); err != nil {
+			return fmt.Errorf("blk%d term: %w", id, err)
+		}
+		if err := objects(function, sites, block.Terminator.Uses()); err != nil {
 			return fmt.Errorf("blk%d term: %w", id, err)
 		}
 	}
@@ -132,6 +143,8 @@ func operation(function *Function, sites []Definition, o Operation) error {
 		args, results, deopts = 1, 1, false
 	case OpArrayBound:
 		args, results, deopts = 2, 1, false
+	case OpStructKey:
+		results, deopts = 1, false
 	case OpRefRetain:
 		args, results, deopts = 1, 0, false
 	case OpStore, OpRefRelease:
@@ -150,6 +163,10 @@ func operation(function *Function, sites []Definition, o Operation) error {
 	var err error
 	switch o.Op {
 	case OpLoad, OpStore, OpGuardBounds, OpArrayView, OpArrayBound, OpBox, OpRefRetain, OpRefRelease:
+	case OpStructKey:
+		if o.Shape.Form != FormStruct {
+			return fmt.Errorf("%w: %s of a non-struct shape", ErrForm, o.name())
+		}
 	case OpConst:
 		err = canonical(function, o)
 	case OpExec:
@@ -210,7 +227,7 @@ func attributes(o Operation) error {
 	}
 	compares := o.Op == OpIntCmp || o.Op == OpFloatCmp || o.Op == OpRefCmp || o.Op == OpStringCmp
 	callee := o.Op == OpExec || o.Op == OpCall
-	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefCmp || o.Op == OpRefTest || o.Op == OpRefCast || o.Op == OpNext || o.Op == OpStructSet
+	shaped := o.Op == OpGuardShape || o.Op == OpArrayNewDefault || o.Op == OpStructNewDefault || o.Op == OpRefCmp || o.Op == OpRefTest || o.Op == OpRefCast || o.Op == OpNext || o.Op == OpStructSet || o.Op == OpStructKey
 	for _, err := range []error{
 		used(compares || o.Cond == 0, "condition"),
 		used(o.Op == OpExec || o.Code == 0, "opcode"),
@@ -480,6 +497,15 @@ func typed(function *Function, o Operation) error {
 		if function.Type(o.Args[0]) != TypeI32 || function.Type(o.Args[1]) != TypeRef || function.Type(o.Results[0]) != TypeI32 {
 			return fmt.Errorf("%w: %s of %s within %s", ErrType, o.name(), function.Type(o.Args[0]), function.Type(o.Args[1]))
 		}
+	case OpStructKey:
+		if function.Type(o.Results[0]) != TypeRef {
+			return fmt.Errorf("%w: %s is %s", ErrType, o.name(), function.Type(o.Results[0]))
+		}
+		for _, v := range o.Args {
+			if !function.Type(v).Kind().IsNumeric() {
+				return fmt.Errorf("%w: %s holds %s", ErrType, o.name(), function.Type(v))
+			}
+		}
 	case OpGuardBounds:
 		if function.Type(o.Args[0]) != TypeI32 || function.Type(o.Args[1]) != TypeI32 {
 			return fmt.Errorf("%w: %s of %s and %s", ErrType, o.name(), function.Type(o.Args[0]), function.Type(o.Args[1]))
@@ -599,6 +625,17 @@ func uses(sites []Definition, dominance *graph.Dominance, at Definition, values 
 		}
 		if !dominance.Dominates(def.Block, at.Block) {
 			return fmt.Errorf("%w: v%d", ErrDominate, v)
+		}
+	}
+	return nil
+}
+
+// objects rejects values that name an OpStructKey, which no object stands
+// behind.
+func objects(function *Function, sites []Definition, values []Value) error {
+	for _, v := range values {
+		if def := sites[v]; def.Index >= 0 && function.Block(def.Block).Operations[def.Index].Op == OpStructKey {
+			return fmt.Errorf("%w: v%d is a struct key and no map looks it up", ErrForm, v)
 		}
 	}
 	return nil
