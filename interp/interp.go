@@ -542,9 +542,7 @@ func (i *Interpreter) Local(idx int) (types.Boxed, error) {
 	v := i.stack[f.bp+idx]
 	if f.phase != stacked && slices.Contains(f.fn.wide, uint16(idx)) {
 		// The cell is lent until the host call returns.
-		if v = i.operand(types.KindI64, uint64(v), true); v.IsRef() {
-			i.registers.lent = append(i.registers.lent, v)
-		}
+		v = i.registers.lend(i.operand(types.KindI64, uint64(v), true))
 	}
 	return v, nil
 }

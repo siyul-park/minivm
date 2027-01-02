@@ -196,8 +196,12 @@ func (f variant) apply(o operation, words []jen.Code, dispatch int, results []st
 	}
 	for j, a := range o.operands {
 		if a.typ.word() && f.raw(j) {
-			stmts = append(stmts, jen.Id("tmp").Op(":=").Id("i").Dot("boxI64").Call(jen.Int64().Call(words[j])))
-			after = append(after, jen.Id("i").Dot("heap").Dot("Release").Call(jen.Id("tmp")))
+			// A cell lent is released when the call panics, too.
+			registers := jen.Id("i").Dot("registers")
+			stmts = append(stmts,
+				jen.Id("lent").Op(":=").Len(registers.Clone().Dot("lent")),
+				jen.Id("tmp").Op(":=").Add(registers.Clone()).Dot("lend").Call(jen.Id("i").Dot("boxI64").Call(jen.Int64().Call(words[j]))))
+			after = append(after, registers.Clone().Dot("reclaim").Call(jen.Op("&").Id("i").Dot("heap"), jen.Id("lent")))
 		}
 	}
 

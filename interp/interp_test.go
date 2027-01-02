@@ -19319,6 +19319,54 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("releases the box of a wide i64 when its conversion to a host value panics", func(t *testing.T) {
+		type record struct{ A int64 }
+		registry := interp.NewRegistry(
+			interp.WithMarshaler(reflect.TypeFor[int64](), types.TypeI64(), interp.MarshalerFunc(
+				func(_ *interp.Encoder, p unsafe.Pointer) (types.Value, error) { return types.I64(*(*int64)(p)), nil })),
+			interp.WithUnmarshaler(reflect.TypeFor[int64](), interp.UnmarshalerFunc(
+				func(*interp.Decoder, types.Value, unsafe.Pointer) error { panic(errPause) })),
+		)
+		array := types.NewArrayType(types.TypeI64())
+		object := types.NewStructType(types.NewStructField(types.TypeI64(), types.WithName("A")))
+		wide := instr.MustNew(instr.I64_CONST, 1<<60)
+		zero := instr.MustNew(instr.I32_CONST, 0)
+		for _, tt := range []struct {
+			typ  types.Type
+			host any
+			code []instr.Instruction
+		}{
+			{typ: array, host: &[]int64{1}, code: []instr.Instruction{wide, instr.MustNew(instr.ARRAY_APPEND)}},
+			{typ: array, host: &[]int64{1}, code: []instr.Instruction{zero, wide, instr.MustNew(instr.ARRAY_SET)}},
+			{typ: array, host: &[]int64{1}, code: []instr.Instruction{zero, wide, instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_FILL)}},
+			{typ: object, host: &record{}, code: []instr.Instruction{zero, wide, instr.MustNew(instr.STRUCT_SET)}},
+		} {
+			prog := program.New(append([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, tt.code...), program.WithGlobals(tt.typ))
+			for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+				vm := interp.MustNew(prog, opts...)
+				// Code without a loop is register code at its second entry.
+				for range 2 {
+					vm.Reset()
+					view, err := registry.Marshal(vm, tt.host)
+					require.NoError(t, err)
+					addr, err := vm.Alloc(view)
+					require.NoError(t, err)
+					require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+					held := counts(vm)
+
+					require.ErrorIs(t, vm.Run(context.Background()), errPause)
+
+					for vm.Len() > 0 {
+						_, err := vm.Pop()
+						require.NoError(t, err)
+					}
+					require.Equal(t, held, counts(vm))
+				}
+				require.NoError(t, vm.Close())
+			}
+		}
+	})
+
 	t.Run("map.iter of a host map that the heap refuses keeps the view", func(t *testing.T) {
 		prog := program.New([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.MAP_ITER, 0)},
 			program.WithGlobals(types.NewMapType(types.TypeI32(), types.TypeI32())),

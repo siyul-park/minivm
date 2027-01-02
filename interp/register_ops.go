@@ -6406,9 +6406,10 @@ func regArraySetI64(n *node, i *Interpreter) *node {
 		}
 	case *HostArray:
 		n.record(i)
-		tmp := i.boxI64(int64(x2))
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x2)))
 		err := arraySetHost(i, obj, x1.I32(), tmp)
-		i.heap.Release(tmp)
+		i.registers.reclaim(&i.heap, lent)
 		if err != nil {
 			n.trap(i, err)
 		}
@@ -6654,9 +6655,10 @@ func regArrayFillI64(n *node, i *Interpreter) *node {
 		}
 	case *HostArray:
 		n.record(i)
-		tmp := i.boxI64(int64(x2))
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x2)))
 		err := arrayFillHost(i, obj, x1.I32(), tmp, x3.I32())
-		i.heap.Release(tmp)
+		i.registers.reclaim(&i.heap, lent)
 		if err != nil {
 			n.trap(i, err)
 		}
@@ -6860,9 +6862,10 @@ func regArrayAppendI64(n *node, i *Interpreter) *node {
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	n.record(i)
-	tmp := i.boxI64(int64(x1))
+	lent := len(i.registers.lent)
+	tmp := i.registers.lend(i.boxI64(int64(x1)))
 	err := arrayAppend(i, x0, tmp)
-	i.heap.Release(tmp)
+	i.registers.reclaim(&i.heap, lent)
 	if err != nil {
 		n.trap(i, err)
 	}
@@ -7321,9 +7324,10 @@ func regStructSetI64RK(n *node, i *Interpreter) *node {
 		}
 	case *HostStruct:
 		n.record(i)
-		tmp := i.boxI64(int64(x2))
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x2)))
 		err := structSetHost(i, obj, x1.I32(), tmp)
-		i.heap.Release(tmp)
+		i.registers.reclaim(&i.heap, lent)
 		if err != nil {
 			n.trap(i, err)
 		}
