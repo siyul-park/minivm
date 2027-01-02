@@ -579,6 +579,59 @@ blk3: () <-- (blk1)
 		}
 	})
 
+	t.Run("slices an invariant guarded array in a loop whose reads box no i64", func(t *testing.T) {
+		for _, tt := range []struct {
+			name    string
+			read    ssa.Operation
+			guard   ssa.Shape
+			wide    bool
+			results []ssa.Type
+			want    bool
+		}{
+			{name: "an i64 element of a guarded array", read: ssa.Operation{Op: ssa.OpArrayGet}, guard: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI64}, results: []ssa.Type{ssa.TypeI64}, want: true},
+			{name: "an i64 element", read: ssa.Operation{Op: ssa.OpArrayGet}, results: []ssa.Type{ssa.TypeI64}},
+			{name: "an i32 element", read: ssa.Operation{Op: ssa.OpArrayGet}, results: []ssa.Type{ssa.TypeI32}, want: true},
+			{name: "an i64 field", read: ssa.Operation{Op: ssa.OpStructGet}, results: []ssa.Type{ssa.TypeI64}},
+			{name: "an i64 value of a map", read: ssa.Operation{Op: ssa.OpMapGet}, results: []ssa.Type{ssa.TypeI64}, want: true},
+			{name: "a map at an i64 key", read: ssa.Operation{Op: ssa.OpMapGet}, wide: true, results: []ssa.Type{ssa.TypeI64}},
+			{name: "a guarded map at an i64 key", read: ssa.Operation{Op: ssa.OpMapGet}, guard: ssa.Shape{Form: ssa.FormMap, Key: types.KindI64, Elem: types.KindI32}, wide: true, results: []ssa.Type{ssa.TypeI32}, want: true},
+			{name: "whether a map holds an i64 key", read: ssa.Operation{Op: ssa.OpMapLookup}, wide: true, results: []ssa.Type{ssa.TypeI64, ssa.TypeI1}},
+		} {
+			l := newCountedLoop()
+			array, container := l.b.Param(l.pre, ssa.TypeRef), l.b.Param(l.pre, ssa.TypeRef)
+			guarded, element := l.b.Value(ssa.TypeRef), l.b.Value(ssa.TypeI32)
+			entry := l.b.Value(ssa.TypeState)
+			l.b.Add(l.pre, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{entry}})
+			l.b.Add(l.pre, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{array}, State: entry, Results: []ssa.Value{guarded}})
+			if tt.guard.Form != ssa.FormNone {
+				checked := l.b.Value(ssa.TypeRef)
+				l.b.Add(l.pre, ssa.Operation{Op: ssa.OpGuardShape, Shape: tt.guard, Args: []ssa.Value{container}, State: entry, Results: []ssa.Value{checked}})
+				container = checked
+			}
+			state := l.b.Value(ssa.TypeState)
+			l.b.Add(l.body, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, IP: 4}}, Results: []ssa.Value{state}})
+			l.b.Add(l.body, ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{guarded, l.counter}, State: state, Results: []ssa.Value{element}})
+			at := l.one
+			if tt.wide {
+				at = l.b.Value(ssa.TypeI64)
+				l.b.Add(l.pre, ssa.Operation{Op: ssa.OpConst, Const: 1 << 60, Results: []ssa.Value{at}})
+			}
+			tt.read.State, tt.read.Args = state, []ssa.Value{container, at}
+			for _, typ := range tt.results {
+				tt.read.Results = append(tt.read.Results, l.b.Value(typ))
+			}
+			l.b.Add(l.body, tt.read)
+			fn := l.close()
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tt.name)
+
+			_, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tt.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tt.name)
+			require.Equal(t, tt.want, strings.Contains(ssa.Format(fn), "array.view"), tt.name)
+		}
+	})
+
 	t.Run("does not slice an invariant guarded array in a loop that releases", func(t *testing.T) {
 		l := newCountedLoop()
 		array, guarded, element := l.b.Param(l.pre, ssa.TypeRef), l.b.Value(ssa.TypeRef), l.b.Value(ssa.TypeRef)
