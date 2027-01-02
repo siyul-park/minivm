@@ -213,7 +213,7 @@ func (f variant) apply(o operation, words []jen.Code, dispatch int, results []st
 		names = append(names, jen.Id("err"))
 	}
 	if len(names) == 0 {
-		return append(stmts, append([]jen.Code{f.call(o, words, dispatch)}, after...)...)
+		return append(stmts, append([]jen.Code{o.replace(f.call(o, words, dispatch), words[0])}, after...)...)
 	}
 	stmts = append(stmts, jen.List(names...).Op(":=").Add(f.call(o, words, dispatch)))
 	stmts = append(stmts, after...)

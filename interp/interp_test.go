@@ -19319,6 +19319,38 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("array.append of a wide i64 to []i64 takes no heap slot", func(t *testing.T) {
+		const wide = int64(1) << 60
+		array := types.NewArrayType(types.TypeI64())
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.ARRAY_APPEND),
+		}, program.WithGlobals(array, types.TypeI64()))
+		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			// The slots past the program's own are for the array and the value.
+			probe := interp.MustNew(prog, opts...)
+			limit := probe.HeapLen() + 2
+			require.NoError(t, probe.Close())
+			vm := interp.MustNew(prog, append(opts, interp.WithHeap(limit), interp.WithHeapLimit(limit))...)
+			// Code without a loop is register code at its second entry.
+			for range 2 {
+				vm.Reset()
+				addr, err := vm.Alloc(types.TypedArray[int64]{7})
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+				cell, err := vm.Alloc(types.I64(wide))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(1, types.BoxRef(cell)))
+
+				require.NoError(t, vm.Run(context.Background()))
+
+				got, err := vm.Load(addr)
+				require.NoError(t, err)
+				require.Equal(t, types.TypedArray[int64]{7, wide}, got)
+			}
+			require.NoError(t, vm.Close())
+		}
+	})
+
 	t.Run("releases the box of a wide i64 when its conversion to a host value panics", func(t *testing.T) {
 		type record struct{ A int64 }
 		registry := interp.NewRegistry(

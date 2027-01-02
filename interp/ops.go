@@ -2396,32 +2396,18 @@ func newTyped[T types.Scalar](size int, get func(*Interpreter, types.Boxed) T) f
 }
 
 //op:array.append
-func arrayAppend(i *Interpreter, a, v types.Boxed) error {
-	if a.Kind() != types.KindRef {
-		return ErrTypeMismatch
-	}
-	addr := a.Ref()
-	switch array := i.heap.At(addr).(type) {
-	case types.TypedArray[bool]:
-		i.heap.Set(addr, append(array, v.Bool()))
-	case types.TypedArray[int8]:
-		i.heap.Set(addr, append(array, int8(v.I32())))
-	case types.TypedArray[int32]:
-		i.heap.Set(addr, append(array, v.I32()))
-	case types.TypedArray[int64]:
-		i.heap.Set(addr, append(array, i.borrowI64(v)))
-	case types.TypedArray[float32]:
-		i.heap.Set(addr, append(array, v.F32()))
-	case types.TypedArray[float64]:
-		i.heap.Set(addr, append(array, v.F64()))
-	case *types.Array:
-		array.Append(v)
-	case *HostArray:
-		return array.Append(i, v)
-	default:
-		return ErrTypeMismatch
-	}
-	return nil
+func arrayAppend[T types.Scalar](a types.TypedArray[T], v T) types.TypedArray[T] {
+	return append(a, v)
+}
+
+//op:array.append
+func arrayAppendRef(a *types.Array, v types.Boxed) {
+	a.Append(v)
+}
+
+//op:array.append
+func arrayAppendHost(i *Interpreter, a *HostArray, v types.Boxed) error {
+	return a.Append(i, v)
 }
 
 //op:struct.new_default

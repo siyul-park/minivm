@@ -71,6 +71,7 @@ func TestGenerate(t *testing.T) {
 		{name: "rejects a name the handler uses", decl: "//op:i32.eqz\nfunc f(result int32) bool { return false }", want: "name result is taken"},
 		{name: "rejects an opcode declared as two stack handlers", decl: "//op:nop\nfunc f(c *stackCompiler) func(*Interpreter) { return nil }\n\n//op:nop\nfunc g(c *stackCompiler) func(*Interpreter) { return nil }", want: "nop is declared by f already"},
 		{name: "rejects an opcode declared over values and as a stack handler", decl: "//op:i32.eqz\nfunc f(x int32) bool { return false }\n\n//op:i32.eqz\nfunc g(c *stackCompiler) func(*Interpreter) { return nil }", want: "i32.eqz: declared over values and as a stack handler"},
+		{name: "rejects an operation that replaces its operand and fails", decl: "//op:array.append\nfunc f[T types.Scalar](a types.TypedArray[T], v T) (types.TypedArray[T], error) { return a, nil }", want: "cannot fail"},
 		{name: "rejects an opcode without a declaration", decl: "//op:i32.eqz\nfunc f(x int32) bool { return false }", want: "nop: no declaration"},
 	}
 	for _, tt := range tests {

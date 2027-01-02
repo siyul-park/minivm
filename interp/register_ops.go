@@ -6813,10 +6813,34 @@ func regArrayAppend(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[bool]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.Bool()))
+	case types.TypedArray[int8]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I8()))
+	case types.TypedArray[int32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I32()))
+	case types.TypedArray[int64]:
+		n.record(i)
+		i.heap.Set(x0.Ref(), arrayAppend(obj, i.borrowI64(x1)))
+	case types.TypedArray[float32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F32()))
+	case types.TypedArray[float64]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F64()))
+	case *types.Array:
+		n.record(i)
+		arrayAppendRef(obj, x1)
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6825,10 +6849,20 @@ func regArrayAppendI1(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[bool]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.Bool()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6837,10 +6871,20 @@ func regArrayAppendI8(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[int8]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I8()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6849,10 +6893,20 @@ func regArrayAppendI32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[int32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I32()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6861,13 +6915,23 @@ func regArrayAppendI64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	lent := len(i.registers.lent)
-	tmp := i.registers.lend(i.boxI64(int64(x1)))
-	err := arrayAppend(i, x0, tmp)
-	i.registers.reclaim(&i.heap, lent)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[int64]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, int64(x1)))
+	case *HostArray:
+		n.record(i)
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x1)))
+		err := arrayAppendHost(i, obj, tmp)
+		i.registers.reclaim(&i.heap, lent)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6876,10 +6940,20 @@ func regArrayAppendF32(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[float32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F32()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6888,10 +6962,20 @@ func regArrayAppendF64(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[float64]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F64()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
@@ -6900,10 +6984,21 @@ func regArrayAppendRef(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
-	n.record(i)
-	err := arrayAppend(i, x0, x1)
-	if err != nil {
-		n.trap(i, err)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Array:
+		n.record(i)
+		arrayAppendRef(obj, x1)
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
 	}
 	return n.next
 }
