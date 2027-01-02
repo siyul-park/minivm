@@ -159,7 +159,7 @@ func (o operation) call(args []jen.Code, dispatch int, results []string, assign 
 
 	switch {
 	case len(o.results) == 0 && !o.fails:
-		return []jen.Code{o.replace(call, args[0])}
+		return []jen.Code{o.replace(call, args)}
 	case len(o.results) == 1 && !o.fails:
 		return []jen.Code{jen.Id(results[0]).Op(assign).Add(box(o.results[0], call))}
 	}
@@ -184,13 +184,13 @@ func (o operation) call(args []jen.Code, dispatch int, results []string, assign 
 	return append(stmts, boxing...)
 }
 
-// replace evaluates call, a call of o without results, and stores the object it
-// returns in the cell of the operand word, when o replaces its operand.
-func (o operation) replace(call, word jen.Code) jen.Code {
+// replace evaluates call, a call of o over words without results, and stores the
+// object it returns in the cell of the first word, when o replaces its operand.
+func (o operation) replace(call jen.Code, words []jen.Code) jen.Code {
 	if !o.replaces {
 		return call
 	}
-	return jen.Id("i").Dot("heap").Dot("Set").Call(jen.Add(word).Dot("Ref").Call(), call)
+	return jen.Id("i").Dot("heap").Dot("Set").Call(jen.Add(words[0]).Dot("Ref").Call(), call)
 }
 
 // params are the arguments of a call of o: the machine and the immediate it
