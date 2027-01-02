@@ -13374,18 +13374,27 @@ func TestWithThreshold(t *testing.T) {
 		} {
 			profiler := prof.New()
 			vm := interp.MustNew(prog, interp.WithProfiler(profiler))
-
-			// Runs for long enough that a unit submitted in error is published
-			// and entered.
-			for start := time.Now(); time.Since(start) < 50*time.Millisecond; {
-				require.NoError(t, vm.Run(context.Background()))
-				vm.Reset()
+			run := func(n int) {
+				for range n {
+					require.NoError(t, vm.Run(context.Background()))
+					vm.Reset()
+				}
+				vm.Flush()
 			}
-			vm.Flush()
+
+			// An entry from a caller whose code is still to come is free, so the
+			// count starts once the module and the function it calls have theirs.
+			units := 1 + len(prog.Constants)
+			poll(t, func() bool {
+				run(1000)
+				return compiles(profiler) >= float64(units)
+			})
+			before := nativeEntries(profiler)
+			run(50_000)
 			require.NoError(t, vm.Close())
 
 			// Code that does not pay rests twice as long after each try.
-			require.Less(t, nativeEntries(profiler), float64(1000))
+			require.Less(t, nativeEntries(profiler)-before, float64(1000))
 		}
 	})
 
@@ -13653,6 +13662,32 @@ func TestWithThreshold(t *testing.T) {
 		for _, p := range structKeys(true) {
 			// Code that lands during a run may enter it past the last bridge.
 			compareRuns(t, p.prog, func(r run) bool { return r.exits["bridge"] > 0 })
+		}
+	})
+
+	t.Run("slices an array of each scalar kind natively as stack code does", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const size = 40
+		bools, bytes, ints := make(types.TypedArray[bool], size), make(types.TypedArray[int8], size), make(types.TypedArray[int32], size)
+		wides, singles, doubles := make(types.TypedArray[int64], size), make(types.TypedArray[float32], size), make(types.TypedArray[float64], size)
+		for k := range size {
+			bools[k], bytes[k], ints[k] = k%3 == 0, int8(-k), int32(-k)
+			wides[k], singles[k], doubles[k] = 1<<60+int64(k), -float32(k), -float64(k)
+		}
+		for _, source := range []types.Value{bools, bytes, ints, wides, singles, doubles} {
+			for _, r := range [][2]int32{{0, 0}, {3, 4}, {1, 8}, {2, 10}, {5, 14}, {0, size}} {
+				// Code that left at every slice would rest after a run.
+				entered := 0
+				compareRuns(t, slicedRange(source, r[0], r[1]), func(r run) bool {
+					if entered++; r.entries == 0 {
+						entered = 0
+					}
+					return entered == 3
+				})
+			}
+			for _, r := range [][2]int32{{-1, 3}, {4, 3}, {0, size + 1}, {0, -1}} {
+				compareNative(t, slicedRange(source, r[0], r[1]))
+			}
 		}
 	})
 

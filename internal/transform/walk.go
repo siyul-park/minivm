@@ -292,6 +292,11 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		if shape := w.appended(pops); shape.Form == ssa.FormArray {
 			w.guard(len(w.stack)-pops, shape)
 		}
+	case instr.ARRAY_SLICE:
+		if shape := w.sliced(); shape.Form == ssa.FormArray {
+			w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: shape.Elem})
+			results[0].Type = w.typ(w.Operand(2))
+		}
 	case instr.STRUCT_GET:
 		record := w.record(w.Operand(1))
 		w.guard(len(w.stack)-2, ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record))})
@@ -577,6 +582,8 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 		if t, index := w.fields(w.Operand(0)); t != 0 {
 			shape = ssa.Shape{Form: ssa.FormStruct, Type: t, Index: index}
 		}
+	case instr.ARRAY_SLICE:
+		shape = w.sliced()
 	case instr.STRUCT_NEW:
 		if results[0].Type != nil {
 			shape = w.allocation(results[0])
@@ -673,6 +680,18 @@ func (w *walker) appended(pops int) ssa.Shape {
 		return ssa.Shape{}
 	}
 	return ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind}
+}
+
+// sliced is the specialization of an array.slice of an array of a declared
+// type of scalars, naming the bins native code takes the result from
+// (ScalarArrays); else none, also where a deopt refuted the guard it needs.
+func (w *walker) sliced() ssa.Shape {
+	array := w.array(w.Operand(2))
+	if array == nil || !array.ElemKind.IsNumeric() || w.activation.profile.Refuted[w.ip] {
+		return ssa.Shape{}
+	}
+	index := slices.IndexFunc(ScalarArrays(), array.Equals)
+	return ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind, Index: len(w.Types) + index}
 }
 
 // written is the specialization of a struct.set of a constant field of a

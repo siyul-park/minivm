@@ -385,7 +385,7 @@ func (e *engine) enter(i *Interpreter, s *nativeEntry, code *jit.Code) bool {
 	if !s.ledger.Charge(price) {
 		s.rest()
 	}
-	if e.depth == 0 && e.tcache.dirty {
+	if e.depth == 0 && len(e.tcache.touched) > 0 {
 		e.tcache.flush(i)
 	}
 	if fault != nil {
@@ -798,7 +798,7 @@ func (e *engine) load(i *Interpreter, bp, spare int) {
 		if err != nil {
 			panic(err)
 		}
-		e.tcache = newTcache(len(i.snap.Types))
+		e.tcache = newTcache(i.snap.Types)
 		ctx.Budget = e.quota
 		ctx.Bins = base(e.tcache.table)
 		e.ctx = ctx
@@ -983,6 +983,11 @@ func (e *engine) callout(i *Interpreter, exit *jit.Exit, serve func(*Interpreter
 		e.tcache.fill(i, instr.ParseU16(code, 1), 0)
 	case instr.ARRAY_NEW_DEFAULT:
 		e.tcache.fill(i, instr.ParseU16(code, 1), int(args[0].I32()))
+	case instr.ARRAY_SLICE:
+		if exit.Draws {
+			t := slices.IndexFunc(e.tcache.types[len(i.snap.Types):], i.heap.At(v.Ref()).Type().Equals)
+			e.tcache.fill(i, len(i.snap.Types)+t, int(args[2].I32()-args[1].I32()))
+		}
 	}
 }
 

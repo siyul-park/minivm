@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/siyul-park/minivm/internal/jit"
+	"github.com/siyul-park/minivm/internal/transform"
 	"github.com/siyul-park/minivm/types"
 )
 
@@ -12,11 +13,13 @@ import (
 // ahead of native code, which takes them without leaving it: the fast path. An
 // array type has jit.Sizes bins: size c below the last holds arrays of
 // length c, and the last holds arrays of one exact length at or past it. A
-// struct type uses size 0. Each cached ref is an object of
+// struct type uses size 0. The types are the program's, then those of the
+// arrays array.slice makes (transform.ScalarArrays). Each cached ref is an object of
 // count 1 that no one but native code may take, so until it does the tcache
 // owns it: flush returns every ref still unused. A miss takes the slow path,
 // which allocates in Go and fills the bin.
 type tcache struct {
+	types []types.Type
 	// table is what native code reads, one jit.Bin per bin; refs
 	// are the arrays the table's pointers address, kept here so they
 	// outlive native code's uintptr views of them.
@@ -35,9 +38,10 @@ type tcache struct {
 	// entry, which only the last size of an array type can; a second change
 	// stops the bin's caching until flush.
 	changes []int8
-	// dirty reports that a miss armed a batch or a fill cached something,
-	// which flush has not yet reset or returned; held, that a fill cached.
-	dirty, held bool
+	// touched are the bins a miss armed or filled, which flush has not yet
+	// reset; held reports that a fill cached something.
+	touched []int
+	held    bool
 	// filling reports that fill is allocating, whose own allocation
 	// must not return what it has cached.
 	filling bool
@@ -56,10 +60,11 @@ const (
 	unset = -1
 )
 
-// newTcache returns an empty tcache for n types.
-func newTcache(n int) tcache {
-	n *= jit.Sizes
-	c := tcache{table: make([]jit.Bin, n), refs: make([][]types.Boxed, n), batch: make([]int, n), built: make([]int, n), left: make([]int, n), missed: make([]int, n), learned: make([]int, n), changes: make([]int8, n)}
+// newTcache returns an empty tcache for the types typs of a program.
+func newTcache(typs []types.Type) tcache {
+	typs = slices.Concat(typs, transform.ScalarArrays())
+	n := len(typs) * jit.Sizes
+	c := tcache{types: typs, table: make([]jit.Bin, n), refs: make([][]types.Boxed, n), batch: make([]int, n), built: make([]int, n), left: make([]int, n), missed: make([]int, n), learned: make([]int, n), changes: make([]int8, n)}
 	for b := range c.table {
 		c.table[b].Len = unset
 	}
@@ -78,7 +83,9 @@ func newTcache(n int) tcache {
 // batch's lowest address first, so a batch is stored last first.
 func (c *tcache) fill(i *Interpreter, t, length int) {
 	b := t*jit.Sizes + min(length, jit.Sizes-1)
-	c.dirty = true
+	if c.missed[b] == 0 {
+		c.touched = append(c.touched, b)
+	}
 	c.missed[b]++
 	size := c.batch[b]
 	next := min(2*size, maxBatch)
@@ -129,7 +136,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 		c.table[b] = jit.Bin{Refs: base(refs), N: int64(len(refs)), Len: int64(length)}
 		c.held = c.held || len(refs) > 0
 	}()
-	array, _ := i.snap.Types[t].(*types.ArrayType)
+	array, _ := c.types[t].(*types.ArrayType)
 	for range size {
 		var v types.Value
 		if array != nil {
@@ -138,7 +145,7 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 				panic(err)
 			}
 		} else {
-			v = types.NewStruct(&i.heap, i.snap.Types[t].(*types.StructType))
+			v = types.NewStruct(&i.heap, c.types[t].(*types.StructType))
 		}
 		refs = append(refs, types.BoxRef(i.heap.Add(v)))
 	}
@@ -149,19 +156,23 @@ func (c *tcache) fill(i *Interpreter, t, length int) {
 // reports whether it returned any ref. Returning the tcache at once frees its
 // slots to the allocator, and the ones that end the heap are dropped from it.
 func (c *tcache) flush(i *Interpreter) bool {
-	if !c.dirty || c.filling {
+	if len(c.touched) == 0 || c.filling {
 		return false
 	}
 	returned := c.held
-	c.dirty, c.held = false, false
+	c.held = false
 	mark := i.heap.Mark()
-	for b := range c.table {
+	// In the order of the bins, so the slots return as though one type after the
+	// other had been freed.
+	slices.Sort(c.touched)
+	for _, b := range c.touched {
 		c.drop(i, b)
 		if c.built[b] > 0 {
 			c.learned[b] = c.built[b] - c.left[b] + c.missed[b]
 		}
 		c.batch[b], c.built[b], c.left[b], c.missed[b], c.changes[b], c.table[b].Len = 0, 0, 0, 0, 0, unset
 	}
+	c.touched = c.touched[:0]
 	i.heap.Shrink(mark)
 	return returned
 }

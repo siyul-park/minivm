@@ -1356,7 +1356,7 @@ func (i *Interpreter) end() {
 	if i.jit != nil {
 		// A panic out of native code skips the return that releases
 		// the tcache; dispatch recovered it, so return it here.
-		if i.jit.tcache.dirty {
+		if len(i.jit.tcache.touched) > 0 {
 			i.jit.tcache.flush(i)
 		}
 		i.jit.quiesce()

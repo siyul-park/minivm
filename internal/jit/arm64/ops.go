@@ -230,6 +230,7 @@ var (
 	execs = map[instr.Opcode]unit{
 		instr.STRUCT_NEW:   (*Machine).structNew,
 		instr.ARRAY_APPEND: (*Machine).arrayAppend,
+		instr.ARRAY_SLICE:  (*Machine).arraySlice,
 	}
 	calls = map[ssa.Form]unit{
 		ssa.FormNone:      (*Machine).callKnown,
@@ -1062,12 +1063,70 @@ func (m *Machine) stringLen(op ssa.Operation) {
 // included, which compares as huge, is the interpreter's.
 func (m *Machine) arrayNewDefault(op ssa.Operation) {
 	b := m.bin(op)
-	length, held := m.sizeBin(b, op.Args[0])
+	length := m.vreg()
+	m.Emit(target.SXTW(length, m.Reg(op.Args[0])))
+	m.draw(op, b, length)
+	m.Bind(b.resume)
+}
+
+// arraySlice copies the elements of a guarded array of scalars from a start
+// through an end into an array of the slice's length taken from its bin. A
+// range out of bounds is the interpreter's, which traps.
+func (m *Machine) arraySlice(op ssa.Operation) {
+	if op.Shape.Form != ssa.FormArray {
+		m.Serve()
+		return
+	}
+	a, ok := m.elements(op)
+	if !ok {
+		return
+	}
+	b := m.bin(op)
+	start, end, left, words := m.vreg(), m.vreg(), m.vreg(), m.vreg()
+	m.Emit(target.SXTW(start, m.Reg(op.Args[1])), target.SXTW(end, m.Reg(op.Args[2])))
+	// Unsigned, a negative end passes any length and a negative start any end.
+	m.bcmp(target.CondHI, end, a.ln, b.empty)
+	m.bcmp(target.CondHI, start, end, b.empty)
+	m.Emit(target.SUB(left, end, start))
+	m.draw(op, b, left)
+
+	width := stride(a.elem)
+	shift := uint8(bits.TrailingZeros(uint(width)))
+	src := m.offset(a.ptr, start, shift)
+	dst := m.span(m.container(m.Reg(op.Results[0])), a.elem).ptr
+	m.Emit(target.LSLI(left, left, shift), target.LSRI(words, left, 3))
+	m.copy(words, src, dst)
+	if width < 8 {
+		// What is left of the last word, element by element.
+		loop, done := m.Label(), m.Label()
+		v := m.ivreg(asm.Width32)
+		m.Emit(target.ANDI(left, left, 7))
+		m.Bind(loop)
+		m.cbz(left, done)
+		m.get(address{base: src}, a.elem, v)
+		m.put(address{base: dst}, a.elem, v)
+		m.Emit(
+			target.ADDI(src, src, uint16(width)), target.ADDI(dst, dst, uint16(width)),
+			target.SUBI(left, left, uint16(width)), target.BLabel(loop),
+		)
+		m.Bind(done)
+	}
+	m.Bind(b.resume)
+}
+
+// draw moves b.entry to the bin of arrays of length and takes op's result from
+// it. Any other length, a negative one included, which compares as huge, is the
+// interpreter's.
+func (m *Machine) draw(op ssa.Operation, b bin, length asm.VReg) {
+	held, size := m.vreg(), m.vreg()
+	m.ldi(target.X17, jit.Sizes-1)
+	m.Emit(target.CMPI(length, jit.Sizes-1), target.CSEL(size, length, target.X17, target.CondCC))
+	m.ldi(target.X16, uint64(jit.SizeofBin))
+	m.Emit(target.MADD(b.entry, size, target.X16, b.entry))
 	m.stock(b)
 	m.ldr(held, b.entry, uintptr(b.at)+jit.OffsetBinLen)
 	m.bcmp(target.CondNE, length, held, b.empty)
 	m.pick(op, b)
-	m.Bind(b.resume)
 }
 
 // arrayGet loads the element at a bounds-checked index off a guarded array.
@@ -3292,18 +3351,6 @@ func (m *Machine) field(v ssa.Value, k types.Kind) asm.Reg {
 		m.Emit(target.UXTW(target.X16, src))
 	}
 	return target.X16
-}
-
-// sizeBin moves b.entry to the bin of the size of the array length v, and
-// returns that length and a register for the length the bin's arrays have.
-func (m *Machine) sizeBin(b bin, v ssa.Value) (length, held asm.VReg) {
-	length, held, size := m.vreg(), m.vreg(), m.vreg()
-	m.Emit(target.SXTW(length, m.Reg(v)))
-	m.ldi(target.X17, jit.Sizes-1)
-	m.Emit(target.CMPI(length, jit.Sizes-1), target.CSEL(size, length, target.X17, target.CondCC))
-	m.ldi(target.X16, uint64(jit.SizeofBin))
-	m.Emit(target.MADD(b.entry, size, target.X16, b.entry))
-	return length, held
 }
 
 // bin finds the first bin of the type op names: the bytecode operand, which
