@@ -300,6 +300,39 @@ func TestVerify(t *testing.T) {
 		}
 	})
 
+	t.Run("takes a struct key of scalars as the key of a map read only", func(t *testing.T) {
+		const held, key, got, found = 3, 4, 5, 6
+		record := ssa.Shape{Form: ssa.FormStruct, Type: 1}
+		for _, tt := range []struct {
+			shape ssa.Shape
+			field ssa.Type
+			use   ssa.Operation
+			want  error
+		}{
+			{record, ssa.TypeI64, ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{held, key}, State: 1, Results: []ssa.Value{got}}, nil},
+			{record, ssa.TypeF64, ssa.Operation{Op: ssa.OpMapLookup, Args: []ssa.Value{held, key}, State: 1, Results: []ssa.Value{got, found}}, nil},
+			{record, ssa.TypeI64, ssa.Operation{Op: ssa.OpMapDelete, Args: []ssa.Value{held, key}, State: 1}, ssa.ErrForm},
+			{record, ssa.TypeI64, ssa.Operation{Op: ssa.OpMapGet, Args: []ssa.Value{key, held}, State: 1, Results: []ssa.Value{got}}, ssa.ErrForm},
+			{record, ssa.TypeI64, ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{key}}, ssa.ErrForm},
+			{record, ssa.TypeRef, ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{held}}, ssa.ErrType},
+			{ssa.Shape{Form: ssa.FormArray}, ssa.TypeI64, ssa.Operation{Op: ssa.OpRefRetain, Args: []ssa.Value{held}}, ssa.ErrForm},
+		} {
+			b := ssa.New("f")
+			entry := b.Block()
+			state, field, table, virtual := b.Value(ssa.TypeState), b.Value(tt.field), b.Value(ssa.TypeRef), b.Value(ssa.TypeRef)
+			for _, typ := range []ssa.Type{ssa.TypeI32, ssa.TypeI1}[:len(tt.use.Results)] {
+				b.Value(typ)
+			}
+			b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{field}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 1}, Results: []ssa.Value{table}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpStructKey, Shape: tt.shape, Args: []ssa.Value{field}, Results: []ssa.Value{virtual}})
+			b.Add(entry, tt.use)
+			b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
+			require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), tt.want)
+		}
+	})
+
 	t.Run("narrows one of i1, i8 and i32 to another only", func(t *testing.T) {
 		for _, tt := range []struct {
 			from, to ssa.Type

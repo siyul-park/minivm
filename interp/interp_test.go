@@ -13770,6 +13770,32 @@ func TestWithThreshold(t *testing.T) {
 		}
 	})
 
+	t.Run("looks up a struct built for the lookup alone as stack code does and allocates none", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		exits := map[string]map[string]float64{}
+		for _, p := range structLookups() {
+			for kind, n := range compareNative(t, p.prog) {
+				if n > 0 && kind != "safepoint" {
+					exits[p.name] = map[string]float64{kind: n}
+				}
+			}
+		}
+		require.Empty(t, exits)
+	})
+
+	t.Run("deopts once at each lookup by a struct built for it that meets one of an equal type declared twice", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		pair := func() *types.StructType {
+			return types.NewStructType(types.NewStructField(types.TypeI64()), types.NewStructField(types.TypeI64()))
+		}
+		fields := []types.Value{types.I64(1), types.I64(2)}
+		for _, key := range []types.Type{pair(), types.TypeAny()} {
+			exits, deopts := compareSettled(t, structLookup(key, pair(), &types.StructLiteral{Typ: pair(), Fields: fields}, fields, instr.MAP_GET))
+			require.NotZero(t, exits["bridge"])
+			require.Equal(t, 2.0, deopts)
+		}
+	})
+
 	// The three shapes the optimizer casts across, on a representative
 	// hit and miss of a scalar, a struct that extends the target, and any: a
 	// type test and branch split from the cast, the fall-through, and the taken

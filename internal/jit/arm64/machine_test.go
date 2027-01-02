@@ -1515,6 +1515,7 @@ func TestMachine_Lower(t *testing.T) {
 		add(ssa.Operation{Op: ssa.OpRefRelease, Args: []ssa.Value{9}})
 		add(view, array)
 		add(of(ssa.OpArrayBound, 3, 1, 13), array, view)
+		add(with(of(ssa.OpStructKey, 9, 1), ssa.Shape{Form: ssa.FormStruct}, 0))
 		add(of(ssa.OpBox, 9, 1))
 		add(of(ssa.OpSelect, 3, 1, 2, 14))
 		for op := ssa.OpIntAdd; op <= ssa.OpIntRotr; op++ {
