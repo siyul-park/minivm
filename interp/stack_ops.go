@@ -2560,7 +2560,77 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 			i.fr.ip += 1
 		}
 	},
-	instr.ARRAY_APPEND: stackArrayAppend,
+	instr.ARRAY_APPEND: func(c *stackCompiler) func(i *Interpreter) {
+		c.ip++
+		return func(i *Interpreter) {
+			if i.depth() < 2 {
+				panic(ErrStackUnderflow)
+			}
+			a := i.stack[i.sp-2]
+			v := i.stack[i.sp-1]
+			if a.Kind() != types.KindRef {
+				panic(ErrTypeMismatch)
+			}
+			switch obj := i.heap.At(a.Ref()).(type) {
+			case types.TypedArray[bool]:
+				i.heap.Set(a.Ref(), arrayAppend(obj, v.Bool()))
+				i.sp -= 2
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case types.TypedArray[int8]:
+				i.heap.Set(a.Ref(), arrayAppend(obj, v.I8()))
+				i.sp -= 2
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case types.TypedArray[int32]:
+				i.heap.Set(a.Ref(), arrayAppend(obj, v.I32()))
+				i.sp -= 2
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case types.TypedArray[int64]:
+				i.heap.Set(a.Ref(), arrayAppend(obj, i.borrowI64(v)))
+				i.sp -= 2
+				i.heap.Release(v)
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case types.TypedArray[float32]:
+				i.heap.Set(a.Ref(), arrayAppend(obj, v.F32()))
+				i.sp -= 2
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case types.TypedArray[float64]:
+				i.heap.Set(a.Ref(), arrayAppend(obj, v.F64()))
+				i.sp -= 2
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case *types.Array:
+				arrayAppendRef(obj, v)
+				i.sp -= 2
+				i.heap.Release(v)
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			case *HostArray:
+				err := arrayAppendHost(i, obj, v)
+				if err != nil {
+					panic(err)
+				}
+				i.sp -= 2
+				i.heap.Release(v)
+				i.heap.Release(a)
+				i.fr.ip += 1
+				return
+			default:
+				panic(ErrTypeMismatch)
+			}
+		}
+	},
 	instr.ARRAY_DELETE: func(c *stackCompiler) func(i *Interpreter) {
 		c.ip++
 		return func(i *Interpreter) {
@@ -2568,12 +2638,11 @@ var stackHandlers = [256]func(c *stackCompiler) func(i *Interpreter){
 				panic(ErrStackUnderflow)
 			}
 			a := i.stack[i.sp-2]
-			result, err := arrayDelete(i, a, i.stack[i.sp-1].I32())
+			err := arrayDelete(i, a, i.stack[i.sp-1].I32())
 			if err != nil {
 				panic(err)
 			}
-			i.sp--
-			i.stack[i.sp-1] = result
+			i.sp -= 2
 			i.heap.Release(a)
 			i.fr.ip += 1
 		}

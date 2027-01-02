@@ -68,9 +68,10 @@ func TestModule_Step(t *testing.T) {
 	body := &types.Function{Typ: fn, Captures: []types.Type{i32}}
 	tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{str}}}
 	module := transform.Module{
-		Types:   []types.Type{floats, record, counts},
-		Tags:    []*types.Tag{tag},
-		Objects: transform.Objects{3: {Type: floats}, 4: {Function: body}},
+		Types:     []types.Type{floats, record, counts},
+		Tags:      []*types.Tag{tag},
+		Constants: []types.Boxed{types.BoxRef(4), types.BoxRef(3)},
+		Objects:   transform.Objects{3: {Type: floats}, 4: {Function: body}},
 	}
 
 	n := transform.Static{Kind: types.KindI32}
@@ -100,13 +101,14 @@ func TestModule_Step(t *testing.T) {
 		{"a change to a value reference keeps the operand's type", instr.MustNew(instr.REF_TO_VALUE), stack{ref(record)}, 1, []types.Type{record}},
 		{"a change to a pointer of an unknown reference yields any", instr.MustNew(instr.REF_TO_POINTER), stack{ref(nil)}, 1, []types.Type{types.TypeAny()}},
 		{"a cast of a reference yields the type it names", instr.MustNew(instr.REF_CAST, 1), stack{ref(nil)}, 1, []types.Type{record}},
-		{"an array of a constant count takes its elements", instr.MustNew(instr.ARRAY_NEW, 0), stack{of(types.KindF64), k}, 2, []types.Type{floats}},
-		{"an array of a constant count of zero takes its count alone", instr.MustNew(instr.ARRAY_NEW, 0), stack{{Kind: types.KindI32, Const: true}}, 1, []types.Type{floats}},
+		{"an array takes as many elements as its count says", instr.MustNew(instr.ARRAY_NEW, 0, 2), stack{of(types.KindF64), of(types.KindF64)}, 2, []types.Type{floats}},
+		{"an array of a count of zero takes nothing", instr.MustNew(instr.ARRAY_NEW, 0, 0), stack{}, 0, []types.Type{floats}},
+		{"a map takes a key and a value per entry of its count", instr.MustNew(instr.MAP_NEW, 2, 1), stack{n, n}, 2, []types.Type{counts}},
 		{"a struct takes a value per field", instr.MustNew(instr.STRUCT_NEW, 1), stack{n, ref(str)}, 2, []types.Type{record}},
 		{"a default map takes a capacity", instr.MustNew(instr.MAP_NEW_DEFAULT, 2), stack{n}, 1, []types.Type{counts}},
 		{"an error payload is known only at run time", instr.MustNew(instr.ERROR_GET), stack{ref(nil)}, 1, []types.Type{nil}},
 		{"a call takes the callee and its params and yields its returns", instr.MustNew(instr.CALL), stack{n, ref(fn)}, 2, []types.Type{str}},
-		{"a closure takes the captures of its function", instr.MustNew(instr.CLOSURE_NEW), stack{n, {Kind: types.KindRef, Ref: 4}}, 2, []types.Type{fn}},
+		{"a closure takes the captures of its function", instr.MustNew(instr.CLOSURE_NEW, 0), stack{n}, 1, []types.Type{fn}},
 		{"a suspension takes the params of its tag and yields its returns", instr.MustNew(instr.SUSPEND, 0), stack{n}, 1, []types.Type{str}},
 		{"a resumption takes the params of the continuation", instr.MustNew(instr.RESUME, 0, 0), stack{n, ref(types.NewContinuationType(fn))}, 2, []types.Type{str}},
 		{"a thrown resumption takes the exception", instr.MustNew(instr.RESUME_THROW, 0, 0), stack{ref(nil), ref(types.NewContinuationType(fn))}, 2, []types.Type{str}},
@@ -127,8 +129,7 @@ func TestModule_Step(t *testing.T) {
 		{"too few operands", instr.MustNew(instr.I32_ADD), stack{n}},
 		{"an operand of another kind", instr.MustNew(instr.I32_ADD), stack{ref(nil), n}},
 		{"a callee of an unknown type", instr.MustNew(instr.CALL), stack{ref(nil)}},
-		{"an array of a count known only at run time", instr.MustNew(instr.ARRAY_NEW, 0), stack{n}},
-		{"a closure over an unknown function", instr.MustNew(instr.CLOSURE_NEW), stack{ref(nil)}},
+		{"a closure over a constant that is no function", instr.MustNew(instr.CLOSURE_NEW, 1), stack{n}},
 		{"a resumption of an unknown continuation", instr.MustNew(instr.RESUME, 0, 0), stack{ref(nil)}},
 		{"an instruction that only moves operands", instr.MustNew(instr.DUP), stack{n}},
 	} {

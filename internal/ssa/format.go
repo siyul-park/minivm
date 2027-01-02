@@ -42,6 +42,10 @@ func op(function *Function, o Operation) string {
 	switch o.Op {
 	case OpConst:
 		args = append(args, literal(function, o))
+	case OpExec:
+		if Immediate(o.Code) {
+			args = append(args, fmt.Sprintf("#%d", o.Const))
+		}
 	case OpLoad, OpStore:
 		args = append(args, slot(o.Slot))
 	case OpState:

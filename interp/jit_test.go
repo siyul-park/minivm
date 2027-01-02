@@ -175,7 +175,7 @@ var castCases = []castCase{
 }
 
 // castClosure pushes the closure of constant 0, a function.
-func castClosure(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW) }
+func castClosure(b *instr.Builder) { b.Emit(instr.CLOSURE_NEW, 0) }
 
 // castError pushes an error.
 func castError(b *instr.Builder) {
@@ -1192,7 +1192,7 @@ func counterProgram() *program.Program {
 			instr.MustNew(instr.RETURN),
 		).MustBuild()
 	b := instr.NewBuilder()
-	b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 0)
+	b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 0)
 	for range 64 {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.DROP)
 	}

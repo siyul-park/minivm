@@ -186,7 +186,7 @@ type mode uint8
 // registers is what an interpreter running register code holds.
 type registers struct {
 	module transform.Module
-	// lent are cells Local made for a raw i64, released with the call.
+	// lent are cells made for a raw i64, released with the call they serve.
 	lent []types.Boxed
 	// base is the count of lent cells the callers of the current run hold.
 	base int
@@ -578,6 +578,14 @@ func sameShape(a *types.FunctionType, b types.Type) bool {
 	t, ok := b.(*types.FunctionType)
 	kinds := func(a, b types.Type) bool { return a.Kind() == b.Kind() }
 	return ok && a != nil && slices.EqualFunc(a.Params, t.Params, kinds) && slices.EqualFunc(a.Returns, t.Returns, kinds)
+}
+
+// lend keeps the count of v, a box made for one call, until reclaim.
+func (r *registers) lend(v types.Boxed) types.Boxed {
+	if v.IsRef() {
+		r.lent = append(r.lent, v)
+	}
+	return v
 }
 
 // reclaim releases the cells lent since mark. It is small enough to inline, as
@@ -1483,7 +1491,7 @@ func (c *registerCompiler) fit(code instr.Opcode, row instr.Type, low int, yield
 		} else {
 			yields = []types.Type{types.TypeAny()}
 		}
-	case instr.ARRAY_SET, instr.ARRAY_FILL, instr.STRUCT_SET:
+	case instr.ARRAY_SET, instr.ARRAY_FILL, instr.ARRAY_APPEND, instr.STRUCT_SET:
 		raw = c.representation(code, low, nil)
 	}
 	boxed := false
@@ -1612,8 +1620,8 @@ func (c *registerCompiler) follows(ip int, code instr.Opcode) bool {
 }
 
 // releases emits what runs the operation after it and then releases the
-// references it takes, the operands from low up that hold a count. Only
-// array.new, which leaves for want of a handler, takes more than three.
+// references it takes, the operands from low up that hold a count. An operation
+// that takes more than three runs its stack handler, which releases them.
 func (c *registerCompiler) releases(low int) {
 	switch held := c.owned(low, len(c.stack)); len(held) {
 	case 1:

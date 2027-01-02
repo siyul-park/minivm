@@ -297,7 +297,7 @@ func TestNewContinuation(t *testing.T) {
 		yield := &types.Tag{Name: "yield", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}}
 		vm := interp.MustNew(program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.ARRAY_ITER, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.MAP_ITER, 0),
 		}, program.WithConstants(types.TypedArray[int32]{1, 2}), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32())), program.WithTags(yield)), interp.WithThreshold(-1))
 		defer vm.Close()
 		require.NoError(t, vm.Run(context.Background()))

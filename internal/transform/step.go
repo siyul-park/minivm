@@ -114,9 +114,9 @@ func (m *Module) Step(inst instr.Instruction, stack Stack) (Effect, bool) {
 	var effect Effect
 	var ok bool
 	switch code {
-	case instr.SELECT, instr.ARRAY_GET, instr.ARRAY_DELETE, instr.STRUCT_GET, instr.MAP_GET, instr.MAP_LOOKUP, instr.REF_CAST, instr.REF_TO_VALUE, instr.REF_TO_POINTER, instr.I32_AND, instr.I32_OR, instr.I32_XOR:
+	case instr.SELECT, instr.ARRAY_GET, instr.STRUCT_GET, instr.MAP_GET, instr.MAP_LOOKUP, instr.REF_CAST, instr.REF_TO_VALUE, instr.REF_TO_POINTER, instr.I32_AND, instr.I32_OR, instr.I32_XOR:
 		effect, ok = m.read(inst, stack), true
-	case instr.MAP_NEW_DEFAULT, instr.ARRAY_NEW_DEFAULT, instr.STRUCT_NEW_DEFAULT, instr.STRUCT_NEW, instr.ARRAY_NEW, instr.MAP_NEW, instr.ARRAY_APPEND,
+	case instr.MAP_NEW_DEFAULT, instr.ARRAY_NEW_DEFAULT, instr.STRUCT_NEW_DEFAULT, instr.STRUCT_NEW, instr.ARRAY_NEW, instr.MAP_NEW,
 		instr.CLOSURE_NEW, instr.CONT_NEW, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
 		effect, ok = m.build(inst, stack)
 	case instr.CALL, instr.RETURN_CALL, instr.RESUME, instr.RESUME_THROW, instr.SUSPEND:
@@ -144,7 +144,7 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 		}
 		return Effect{Pops: 3, Yields: []types.Type{t}}
 
-	case instr.ARRAY_GET, instr.ARRAY_DELETE:
+	case instr.ARRAY_GET:
 		var elem types.Type
 		if a := m.array(peek(stack, 1)); a != nil {
 			elem = a.Elem
@@ -196,7 +196,7 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 }
 
 // build types the instructions that make a heap object, which take as many
-// operands as their type, function or count operand says.
+// operands as their type, function or count says.
 func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 	one := func(pops int, t types.Type) (Effect, bool) {
 		return Effect{Pops: pops, Yields: []types.Type{t}}, true
@@ -237,28 +237,19 @@ func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 		return one(1, t)
 
 	case instr.CLOSURE_NEW:
-		ref := peek(stack, 0).Ref
-		if ref <= 0 || m.Objects[ref].Function == nil {
+		v, _, _ := m.Constant(int(inst.Operand(0)))
+		if v.Ref <= 0 || m.Objects[v.Ref].Function == nil {
 			return Effect{}, false
 		}
-		fn := m.Objects[ref].Function
-		return one(1+len(fn.Captures), refOr(fn.Typ))
+		fn := m.Objects[v.Ref].Function
+		return one(len(fn.Captures), refOr(fn.Typ))
+
+	case instr.MAP_NEW:
+		t, _ := m.named(inst).(*types.MapType)
+		return one(int(inst.Operand(1))*2, refOr(t))
 
 	default:
-		top := peek(stack, 0)
-		if top.Kind != types.KindI32 || !top.Const || top.Int < 0 {
-			return Effect{}, false
-		}
-		count := int(top.Int)
-		switch code {
-		case instr.MAP_NEW:
-			t, _ := m.named(inst).(*types.MapType)
-			return one(1+count*2, refOr(t))
-		case instr.ARRAY_APPEND:
-			return one(2+count, asRef(peek(stack, count+1).Type))
-		default:
-			return one(1+count, asRef(m.named(inst)))
-		}
+		return one(int(inst.Operand(1)), asRef(m.named(inst)))
 	}
 }
 

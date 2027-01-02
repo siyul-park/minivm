@@ -236,7 +236,7 @@ Lower `async def f(...)` to a function that returns `any`, and start it as a tas
 
 | Source | Lowering |
 |---|---|
-| `f(args)` with an `await` after it | a closure over `args` returning `any`, `const.get closure; cont.new; const.get task.spawn; call` to start it |
+| `f(args)` with an `await` after it | a closure over `args` returning `any`: `args; closure.new body; cont.new; const.get task.spawn; call` to start it |
 | `await x` | `suspend task.await` with the future on the stack; the value, or the raised error, is the result |
 | `sleep(d)` | `i64.const ns; suspend task.sleep`; a duration of `0` is the source's yield |
 | `task.cancel()` | `const.get task.cancel; call` |
@@ -244,7 +244,7 @@ Lower `async def f(...)` to a function that returns `any`, and start it as a tas
 | `ch.send(v)` | `suspend task.send` with the channel and the boxed value |
 | `v = ch.recv()` | `suspend task.recv`; the `i1` is false when the channel is closed and empty |
 | `for v in ch` | a loop of `suspend task.recv` that leaves on a false `i1` |
-| `async with timeout(d):` | a closure over the body returning `any`, `const.get closure; cont.new; i64.const ns; suspend task.scope`; `Timeout` is raised after the body when `d` passed first |
+| `async with timeout(d):` | a closure over the body returning `any`: `captures; closure.new body; cont.new; i64.const ns; suspend task.scope`; `Timeout` is raised after the body when `d` passed first |
 | `async with` task group | the same with deadline `0`; tasks the body spawns end before the block continues |
 
 A source `finally` around an `await` or `sleep` lowers as in `guides/lower-exceptions.md`. A cancelled task raises `Cancelled` at its waits (`tasks.md` Cancellation), so a `finally` that must wait does not.

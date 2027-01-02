@@ -24,7 +24,9 @@ The following rules `MUST` hold for every opcode:
 - stack operands pop right-to-left;
 - boolean results use `i1`;
 - `i1`/`i8`/`i32` share one computational representation;
-- ref-exposing instructions retain refs; ref-overwriting instructions release replaced refs.
+- ref-exposing instructions retain refs; ref-overwriting instructions release replaced refs;
+- an opcode that changes a container leaves nothing on the stack;
+- no opcode reads the number of its operands from the stack: immediates and declared types give it, and for a call or a resume the type of its callee, which may be known only at run time.
 
 ## Native Status
 
@@ -40,7 +42,7 @@ ARM64 branches `MUST` be range-checked before encoding. A conditional branch out
 
 ## Operand Widths
 
-Declared in `instr/type.go`. `{}` has no operands; `{n}` has one fixed-width operand; `{-n, n}` is a count byte followed by `count × n`-byte operands. Branch offsets are signed 16-bit offsets from the end of the branch instruction:
+Declared in `instr/type.go`. `{}` has no operands; `{n}` has one fixed-width operand and `{n, m}` two; `{-n, n}` is a count byte followed by `count × n`-byte operands. Branch offsets are signed 16-bit offsets from the end of the branch instruction:
 
 ```text
 target = instruction_start + instruction_width + operand
@@ -48,11 +50,11 @@ target = instruction_start + instruction_width + operand
 
 ## Operand Spaces
 
-`Type.Spaces` parallels `Widths`: `Spaces[g]` is the index space of every operand of width group `g`. A missing or zero entry indexes nothing. A count byte and a branch offset are never in a space. `Instruction.Spaces` yields each indexed operand's operand index and space.
+`Type.Spaces` parallels `Widths`: `Spaces[g]` is the index space of every operand of width group `g`. A missing or zero entry indexes nothing. A count byte, the element or entry count of `array.new` and `map.new`, and a branch offset are never in a space. `Instruction.Spaces` yields each indexed operand's operand index and space.
 
 | Space | Indexes | Opcodes |
 |---|---|---|
-| `SpaceConst` | constants | `const.get` |
+| `SpaceConst` | constants | `const.get`, `closure.new` |
 | `SpaceGlobal` | globals | `global.get`, `global.set`, `global.tee` |
 | `SpaceType` | types | `ref.test`, `ref.cast`, `array.new`, `array.new_default`, `struct.new`, `struct.new_default`, `map.new`, `map.new_default` |
 | `SpaceTag` | tags | `suspend`, `array.iter`, `map.iter`, `string.iter`, and the tag group of `resume` and `resume_throw` |
@@ -104,7 +106,7 @@ One opcode per row, in opcode-value order.
 | Control | `BR_IF` | `br_if` | ✅ | |
 | Control | `BR_TABLE` | `br_table` | ✅ | |
 | Stack | `SELECT` | `select` | ✅ | |
-| Control | `CALL` | `call` | ◐ | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
+| Control | `CALL` | `call` | ◐ | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW`, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
 | Control | `RETURN` | `return` | ✅ | |
 | Control | `RETURN_CALL` | `return_call` | ◐ | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly |
 | Continuations | `CONT_NEW` | `cont.new` | ⬜ | bridges and resumes native code |
@@ -294,7 +296,7 @@ One opcode per row, in opcode-value order.
 | Arrays | `ARRAY_FILL` | `array.fill` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_COPY` | `array.copy` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_APPEND` | `array.append` | ◐ | writes into the spare capacity of an array of declared type, else bridges and resumes native code (`jit-internals.md`, Translate) |
-| Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | bridges and resumes native code; an array of unknown element type falls back |
+| Arrays | `ARRAY_DELETE` | `array.delete` | ⬜ | bridges and resumes native code |
 | Arrays | `ARRAY_SLICE` | `array.slice` | ◐ | copies a declared array of scalars into one from the tcache (`jit-internals.md`, Reserve); any other slice is served as a callout and resumes native code (`jit-internals.md`, Exits) |
 | Arrays | `ARRAY_ITER` | `array.iter` | ⬜ | bridges and resumes native code |
 | Structs | `STRUCT_NEW` | `struct.new` | ◐ | for a declared struct type, takes a struct from the tcache and writes its fields, else bridges and resumes native code (`jit-internals.md`, Reserve) |
@@ -366,11 +368,15 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 `any` is the dynamic VM value type. `REF_TEST`/`REF_CAST` recover dynamic types. `REF_CAST` to a scalar type yields the value: a scalar cell (immutable, see `memory-model.md`) is unboxed and released, an inline operand is unchanged, and a wide i64, which is a heap cell as a value, stays one. A cast to any other type leaves the operand unchanged. A scalar cell comes from a wide i64 or a host `Alloc`. `REF_IS_NULL` is true exactly for the null word: every scalar word (`i1`, `i8`, `i32`, inline or cell `i64`, `f32`, `f64` including `0.0` and NaN) and every non-null reference test false, so it tests an `any` value for null in one instruction.
 
+### Closures
+
+`CLOSURE_NEW C` takes `[captures]` and leaves the closure. `C` is the index of a constant that is a function; another constant is `ErrTypeMismatch`. The closure retains the function, and each capture takes its declared kind.
+
 ### Arrays
 
-A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
+A negative size or count that an array or map operation takes from the stack `MUST` trap with `ErrIndexOutOfRange`.
 
-`ARRAY_NEW` takes `[v1..vn, n]`, `MAP_NEW` `[k1, v1..kn, vn, n]`, and both leave the container. `ARRAY_APPEND` takes `[array, v1..vn, n]` and leaves `[array]`: it stores the values in the array and releases them, and code that no longer needs the array `MUST` drop it. `ARRAY_DELETE` moves the removed element to the stack. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
+`ARRAY_NEW T n` takes `[v1..vn]` and `MAP_NEW T n` `[k1, v1..kn, vn]`, and both leave the container. `n` is a 16-bit operand, so a longer literal is built with `ARRAY_NEW_DEFAULT` and `ARRAY_SET`, or `ARRAY_APPEND`, and `MAP_NEW_DEFAULT` and `MAP_SET`. `ARRAY_APPEND` takes `[array, v]` and stores `v` after the last element. `ARRAY_DELETE` takes `[array, i]` and removes element `i`, releasing it. Neither leaves a value, so code that needs the removed element reads it first. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 

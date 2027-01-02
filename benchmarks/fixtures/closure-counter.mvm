@@ -1,391 +1,390 @@
 .code
 0000:	i32.const 0x00000000
-0005:	const.get 0x0000
-0008:	closure.new
-0009:	local.set 0x00
-0011:	local.get 0x00
-0013:	call
-0014:	drop
-0015:	local.get 0x00
-0017:	call
-0018:	drop
-0019:	local.get 0x00
-0021:	call
-0022:	drop
-0023:	local.get 0x00
-0025:	call
-0026:	drop
-0027:	local.get 0x00
-0029:	call
-0030:	drop
-0031:	local.get 0x00
-0033:	call
-0034:	drop
-0035:	local.get 0x00
-0037:	call
-0038:	drop
-0039:	local.get 0x00
-0041:	call
-0042:	drop
-0043:	local.get 0x00
-0045:	call
-0046:	drop
-0047:	local.get 0x00
-0049:	call
-0050:	drop
-0051:	local.get 0x00
-0053:	call
-0054:	drop
-0055:	local.get 0x00
-0057:	call
-0058:	drop
-0059:	local.get 0x00
-0061:	call
-0062:	drop
-0063:	local.get 0x00
-0065:	call
-0066:	drop
-0067:	local.get 0x00
-0069:	call
-0070:	drop
-0071:	local.get 0x00
-0073:	call
-0074:	drop
-0075:	local.get 0x00
-0077:	call
-0078:	drop
-0079:	local.get 0x00
-0081:	call
-0082:	drop
-0083:	local.get 0x00
-0085:	call
-0086:	drop
-0087:	local.get 0x00
-0089:	call
-0090:	drop
-0091:	local.get 0x00
-0093:	call
-0094:	drop
-0095:	local.get 0x00
-0097:	call
-0098:	drop
-0099:	local.get 0x00
-0101:	call
-0102:	drop
-0103:	local.get 0x00
-0105:	call
-0106:	drop
-0107:	local.get 0x00
-0109:	call
-0110:	drop
-0111:	local.get 0x00
-0113:	call
-0114:	drop
-0115:	local.get 0x00
-0117:	call
-0118:	drop
-0119:	local.get 0x00
-0121:	call
-0122:	drop
-0123:	local.get 0x00
-0125:	call
-0126:	drop
-0127:	local.get 0x00
-0129:	call
-0130:	drop
-0131:	local.get 0x00
-0133:	call
-0134:	drop
-0135:	local.get 0x00
-0137:	call
-0138:	drop
-0139:	local.get 0x00
-0141:	call
-0142:	drop
-0143:	local.get 0x00
-0145:	call
-0146:	drop
-0147:	local.get 0x00
-0149:	call
-0150:	drop
-0151:	local.get 0x00
-0153:	call
-0154:	drop
-0155:	local.get 0x00
-0157:	call
-0158:	drop
-0159:	local.get 0x00
-0161:	call
-0162:	drop
-0163:	local.get 0x00
-0165:	call
-0166:	drop
-0167:	local.get 0x00
-0169:	call
-0170:	drop
-0171:	local.get 0x00
-0173:	call
-0174:	drop
-0175:	local.get 0x00
-0177:	call
-0178:	drop
-0179:	local.get 0x00
-0181:	call
-0182:	drop
-0183:	local.get 0x00
-0185:	call
-0186:	drop
-0187:	local.get 0x00
-0189:	call
-0190:	drop
-0191:	local.get 0x00
-0193:	call
-0194:	drop
-0195:	local.get 0x00
-0197:	call
-0198:	drop
-0199:	local.get 0x00
-0201:	call
-0202:	drop
-0203:	local.get 0x00
-0205:	call
-0206:	drop
-0207:	local.get 0x00
-0209:	call
-0210:	drop
-0211:	local.get 0x00
-0213:	call
-0214:	drop
-0215:	local.get 0x00
-0217:	call
-0218:	drop
-0219:	local.get 0x00
-0221:	call
-0222:	drop
-0223:	local.get 0x00
-0225:	call
-0226:	drop
-0227:	local.get 0x00
-0229:	call
-0230:	drop
-0231:	local.get 0x00
-0233:	call
-0234:	drop
-0235:	local.get 0x00
-0237:	call
-0238:	drop
-0239:	local.get 0x00
-0241:	call
-0242:	drop
-0243:	local.get 0x00
-0245:	call
-0246:	drop
-0247:	local.get 0x00
-0249:	call
-0250:	drop
-0251:	local.get 0x00
-0253:	call
-0254:	drop
-0255:	local.get 0x00
-0257:	call
-0258:	drop
-0259:	local.get 0x00
-0261:	call
-0262:	drop
-0263:	local.get 0x00
-0265:	call
-0266:	drop
-0267:	local.get 0x00
-0269:	call
-0270:	drop
-0271:	local.get 0x00
-0273:	call
-0274:	drop
-0275:	local.get 0x00
-0277:	call
-0278:	drop
-0279:	local.get 0x00
-0281:	call
-0282:	drop
-0283:	local.get 0x00
-0285:	call
-0286:	drop
-0287:	local.get 0x00
-0289:	call
-0290:	drop
-0291:	local.get 0x00
-0293:	call
-0294:	drop
-0295:	local.get 0x00
-0297:	call
-0298:	drop
-0299:	local.get 0x00
-0301:	call
-0302:	drop
-0303:	local.get 0x00
-0305:	call
-0306:	drop
-0307:	local.get 0x00
-0309:	call
-0310:	drop
-0311:	local.get 0x00
-0313:	call
-0314:	drop
-0315:	local.get 0x00
-0317:	call
-0318:	drop
-0319:	local.get 0x00
-0321:	call
-0322:	drop
-0323:	local.get 0x00
-0325:	call
-0326:	drop
-0327:	local.get 0x00
-0329:	call
-0330:	drop
-0331:	local.get 0x00
-0333:	call
-0334:	drop
-0335:	local.get 0x00
-0337:	call
-0338:	drop
-0339:	local.get 0x00
-0341:	call
-0342:	drop
-0343:	local.get 0x00
-0345:	call
-0346:	drop
-0347:	local.get 0x00
-0349:	call
-0350:	drop
-0351:	local.get 0x00
-0353:	call
-0354:	drop
-0355:	local.get 0x00
-0357:	call
-0358:	drop
-0359:	local.get 0x00
-0361:	call
-0362:	drop
-0363:	local.get 0x00
-0365:	call
-0366:	drop
-0367:	local.get 0x00
-0369:	call
-0370:	drop
-0371:	local.get 0x00
-0373:	call
-0374:	drop
-0375:	local.get 0x00
-0377:	call
-0378:	drop
-0379:	local.get 0x00
-0381:	call
-0382:	drop
-0383:	local.get 0x00
-0385:	call
-0386:	drop
-0387:	local.get 0x00
-0389:	call
-0390:	drop
-0391:	local.get 0x00
-0393:	call
-0394:	drop
-0395:	local.get 0x00
-0397:	call
-0398:	drop
-0399:	local.get 0x00
-0401:	call
-0402:	drop
-0403:	local.get 0x00
-0405:	call
-0406:	drop
-0407:	local.get 0x00
-0409:	call
-0410:	drop
-0411:	local.get 0x00
-0413:	call
-0414:	drop
-0415:	local.get 0x00
-0417:	call
-0418:	drop
-0419:	local.get 0x00
-0421:	call
-0422:	drop
-0423:	local.get 0x00
-0425:	call
-0426:	drop
-0427:	local.get 0x00
-0429:	call
-0430:	drop
-0431:	local.get 0x00
-0433:	call
-0434:	drop
-0435:	local.get 0x00
-0437:	call
-0438:	drop
-0439:	local.get 0x00
-0441:	call
-0442:	drop
-0443:	local.get 0x00
-0445:	call
-0446:	drop
-0447:	local.get 0x00
-0449:	call
-0450:	drop
-0451:	local.get 0x00
-0453:	call
-0454:	drop
-0455:	local.get 0x00
-0457:	call
-0458:	drop
-0459:	local.get 0x00
-0461:	call
-0462:	drop
-0463:	local.get 0x00
-0465:	call
-0466:	drop
-0467:	local.get 0x00
-0469:	call
-0470:	drop
-0471:	local.get 0x00
-0473:	call
-0474:	drop
-0475:	local.get 0x00
-0477:	call
-0478:	drop
-0479:	local.get 0x00
-0481:	call
-0482:	drop
-0483:	local.get 0x00
-0485:	call
-0486:	drop
-0487:	local.get 0x00
-0489:	call
-0490:	drop
-0491:	local.get 0x00
-0493:	call
-0494:	drop
-0495:	local.get 0x00
-0497:	call
-0498:	drop
-0499:	local.get 0x00
-0501:	call
-0502:	drop
-0503:	local.get 0x00
-0505:	call
-0506:	drop
-0507:	local.get 0x00
-0509:	call
-0510:	drop
-0511:	local.get 0x00
-0513:	call
-0514:	drop
-0515:	local.get 0x00
-0517:	call
-0518:	drop
-0519:	local.get 0x00
-0521:	call
+0005:	closure.new 0x0000
+0008:	local.set 0x00
+0010:	local.get 0x00
+0012:	call
+0013:	drop
+0014:	local.get 0x00
+0016:	call
+0017:	drop
+0018:	local.get 0x00
+0020:	call
+0021:	drop
+0022:	local.get 0x00
+0024:	call
+0025:	drop
+0026:	local.get 0x00
+0028:	call
+0029:	drop
+0030:	local.get 0x00
+0032:	call
+0033:	drop
+0034:	local.get 0x00
+0036:	call
+0037:	drop
+0038:	local.get 0x00
+0040:	call
+0041:	drop
+0042:	local.get 0x00
+0044:	call
+0045:	drop
+0046:	local.get 0x00
+0048:	call
+0049:	drop
+0050:	local.get 0x00
+0052:	call
+0053:	drop
+0054:	local.get 0x00
+0056:	call
+0057:	drop
+0058:	local.get 0x00
+0060:	call
+0061:	drop
+0062:	local.get 0x00
+0064:	call
+0065:	drop
+0066:	local.get 0x00
+0068:	call
+0069:	drop
+0070:	local.get 0x00
+0072:	call
+0073:	drop
+0074:	local.get 0x00
+0076:	call
+0077:	drop
+0078:	local.get 0x00
+0080:	call
+0081:	drop
+0082:	local.get 0x00
+0084:	call
+0085:	drop
+0086:	local.get 0x00
+0088:	call
+0089:	drop
+0090:	local.get 0x00
+0092:	call
+0093:	drop
+0094:	local.get 0x00
+0096:	call
+0097:	drop
+0098:	local.get 0x00
+0100:	call
+0101:	drop
+0102:	local.get 0x00
+0104:	call
+0105:	drop
+0106:	local.get 0x00
+0108:	call
+0109:	drop
+0110:	local.get 0x00
+0112:	call
+0113:	drop
+0114:	local.get 0x00
+0116:	call
+0117:	drop
+0118:	local.get 0x00
+0120:	call
+0121:	drop
+0122:	local.get 0x00
+0124:	call
+0125:	drop
+0126:	local.get 0x00
+0128:	call
+0129:	drop
+0130:	local.get 0x00
+0132:	call
+0133:	drop
+0134:	local.get 0x00
+0136:	call
+0137:	drop
+0138:	local.get 0x00
+0140:	call
+0141:	drop
+0142:	local.get 0x00
+0144:	call
+0145:	drop
+0146:	local.get 0x00
+0148:	call
+0149:	drop
+0150:	local.get 0x00
+0152:	call
+0153:	drop
+0154:	local.get 0x00
+0156:	call
+0157:	drop
+0158:	local.get 0x00
+0160:	call
+0161:	drop
+0162:	local.get 0x00
+0164:	call
+0165:	drop
+0166:	local.get 0x00
+0168:	call
+0169:	drop
+0170:	local.get 0x00
+0172:	call
+0173:	drop
+0174:	local.get 0x00
+0176:	call
+0177:	drop
+0178:	local.get 0x00
+0180:	call
+0181:	drop
+0182:	local.get 0x00
+0184:	call
+0185:	drop
+0186:	local.get 0x00
+0188:	call
+0189:	drop
+0190:	local.get 0x00
+0192:	call
+0193:	drop
+0194:	local.get 0x00
+0196:	call
+0197:	drop
+0198:	local.get 0x00
+0200:	call
+0201:	drop
+0202:	local.get 0x00
+0204:	call
+0205:	drop
+0206:	local.get 0x00
+0208:	call
+0209:	drop
+0210:	local.get 0x00
+0212:	call
+0213:	drop
+0214:	local.get 0x00
+0216:	call
+0217:	drop
+0218:	local.get 0x00
+0220:	call
+0221:	drop
+0222:	local.get 0x00
+0224:	call
+0225:	drop
+0226:	local.get 0x00
+0228:	call
+0229:	drop
+0230:	local.get 0x00
+0232:	call
+0233:	drop
+0234:	local.get 0x00
+0236:	call
+0237:	drop
+0238:	local.get 0x00
+0240:	call
+0241:	drop
+0242:	local.get 0x00
+0244:	call
+0245:	drop
+0246:	local.get 0x00
+0248:	call
+0249:	drop
+0250:	local.get 0x00
+0252:	call
+0253:	drop
+0254:	local.get 0x00
+0256:	call
+0257:	drop
+0258:	local.get 0x00
+0260:	call
+0261:	drop
+0262:	local.get 0x00
+0264:	call
+0265:	drop
+0266:	local.get 0x00
+0268:	call
+0269:	drop
+0270:	local.get 0x00
+0272:	call
+0273:	drop
+0274:	local.get 0x00
+0276:	call
+0277:	drop
+0278:	local.get 0x00
+0280:	call
+0281:	drop
+0282:	local.get 0x00
+0284:	call
+0285:	drop
+0286:	local.get 0x00
+0288:	call
+0289:	drop
+0290:	local.get 0x00
+0292:	call
+0293:	drop
+0294:	local.get 0x00
+0296:	call
+0297:	drop
+0298:	local.get 0x00
+0300:	call
+0301:	drop
+0302:	local.get 0x00
+0304:	call
+0305:	drop
+0306:	local.get 0x00
+0308:	call
+0309:	drop
+0310:	local.get 0x00
+0312:	call
+0313:	drop
+0314:	local.get 0x00
+0316:	call
+0317:	drop
+0318:	local.get 0x00
+0320:	call
+0321:	drop
+0322:	local.get 0x00
+0324:	call
+0325:	drop
+0326:	local.get 0x00
+0328:	call
+0329:	drop
+0330:	local.get 0x00
+0332:	call
+0333:	drop
+0334:	local.get 0x00
+0336:	call
+0337:	drop
+0338:	local.get 0x00
+0340:	call
+0341:	drop
+0342:	local.get 0x00
+0344:	call
+0345:	drop
+0346:	local.get 0x00
+0348:	call
+0349:	drop
+0350:	local.get 0x00
+0352:	call
+0353:	drop
+0354:	local.get 0x00
+0356:	call
+0357:	drop
+0358:	local.get 0x00
+0360:	call
+0361:	drop
+0362:	local.get 0x00
+0364:	call
+0365:	drop
+0366:	local.get 0x00
+0368:	call
+0369:	drop
+0370:	local.get 0x00
+0372:	call
+0373:	drop
+0374:	local.get 0x00
+0376:	call
+0377:	drop
+0378:	local.get 0x00
+0380:	call
+0381:	drop
+0382:	local.get 0x00
+0384:	call
+0385:	drop
+0386:	local.get 0x00
+0388:	call
+0389:	drop
+0390:	local.get 0x00
+0392:	call
+0393:	drop
+0394:	local.get 0x00
+0396:	call
+0397:	drop
+0398:	local.get 0x00
+0400:	call
+0401:	drop
+0402:	local.get 0x00
+0404:	call
+0405:	drop
+0406:	local.get 0x00
+0408:	call
+0409:	drop
+0410:	local.get 0x00
+0412:	call
+0413:	drop
+0414:	local.get 0x00
+0416:	call
+0417:	drop
+0418:	local.get 0x00
+0420:	call
+0421:	drop
+0422:	local.get 0x00
+0424:	call
+0425:	drop
+0426:	local.get 0x00
+0428:	call
+0429:	drop
+0430:	local.get 0x00
+0432:	call
+0433:	drop
+0434:	local.get 0x00
+0436:	call
+0437:	drop
+0438:	local.get 0x00
+0440:	call
+0441:	drop
+0442:	local.get 0x00
+0444:	call
+0445:	drop
+0446:	local.get 0x00
+0448:	call
+0449:	drop
+0450:	local.get 0x00
+0452:	call
+0453:	drop
+0454:	local.get 0x00
+0456:	call
+0457:	drop
+0458:	local.get 0x00
+0460:	call
+0461:	drop
+0462:	local.get 0x00
+0464:	call
+0465:	drop
+0466:	local.get 0x00
+0468:	call
+0469:	drop
+0470:	local.get 0x00
+0472:	call
+0473:	drop
+0474:	local.get 0x00
+0476:	call
+0477:	drop
+0478:	local.get 0x00
+0480:	call
+0481:	drop
+0482:	local.get 0x00
+0484:	call
+0485:	drop
+0486:	local.get 0x00
+0488:	call
+0489:	drop
+0490:	local.get 0x00
+0492:	call
+0493:	drop
+0494:	local.get 0x00
+0496:	call
+0497:	drop
+0498:	local.get 0x00
+0500:	call
+0501:	drop
+0502:	local.get 0x00
+0504:	call
+0505:	drop
+0506:	local.get 0x00
+0508:	call
+0509:	drop
+0510:	local.get 0x00
+0512:	call
+0513:	drop
+0514:	local.get 0x00
+0516:	call
+0517:	drop
+0518:	local.get 0x00
+0520:	call
 .locals
 0000:	any
 .constants

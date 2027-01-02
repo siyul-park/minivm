@@ -411,6 +411,38 @@ func init() {
 			kind:   types.KindAny,
 		}: regI64NeBr,
 		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindAny,
+		}: regArrayAppend,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindF32,
+		}: regArrayAppendF32,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindF64,
+		}: regArrayAppendF64,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindI1,
+		}: regArrayAppendI1,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindI32,
+		}: regArrayAppendI32,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindI64,
+		}: regArrayAppendI64,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindI8,
+		}: regArrayAppendI8,
+		{
+			code: instr.ARRAY_APPEND,
+			kind: types.KindRef,
+		}: regArrayAppendRef,
+		{
 			code: instr.ARRAY_COPY,
 			kind: types.KindAny,
 		}: regArrayCopy,
@@ -418,34 +450,6 @@ func init() {
 			code: instr.ARRAY_DELETE,
 			kind: types.KindAny,
 		}: regArrayDelete,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindF32,
-		}: regArrayDeleteF32,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindF64,
-		}: regArrayDeleteF64,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindI1,
-		}: regArrayDeleteI1,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindI32,
-		}: regArrayDeleteI32,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindI64,
-		}: regArrayDeleteI64,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindI8,
-		}: regArrayDeleteI8,
-		{
-			code: instr.ARRAY_DELETE,
-			kind: types.KindRef,
-		}: regArrayDeleteRef,
 		{
 			code: instr.ARRAY_FILL,
 			kind: types.KindAny,
@@ -6402,9 +6406,10 @@ func regArraySetI64(n *node, i *Interpreter) *node {
 		}
 	case *HostArray:
 		n.record(i)
-		tmp := i.boxI64(int64(x2))
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x2)))
 		err := arraySetHost(i, obj, x1.I32(), tmp)
-		i.heap.Release(tmp)
+		i.registers.reclaim(&i.heap, lent)
 		if err != nil {
 			n.trap(i, err)
 		}
@@ -6650,9 +6655,10 @@ func regArrayFillI64(n *node, i *Interpreter) *node {
 		}
 	case *HostArray:
 		n.record(i)
-		tmp := i.boxI64(int64(x2))
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x2)))
 		err := arrayFillHost(i, obj, x1.I32(), tmp, x3.I32())
-		i.heap.Release(tmp)
+		i.registers.reclaim(&i.heap, lent)
 		if err != nil {
 			n.trap(i, err)
 		}
@@ -6803,140 +6809,209 @@ func regArrayCopy(n *node, i *Interpreter) *node {
 	return n.next
 }
 
+func regArrayAppend(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[bool]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.Bool()))
+	case types.TypedArray[int8]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I8()))
+	case types.TypedArray[int32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I32()))
+	case types.TypedArray[int64]:
+		n.record(i)
+		i.heap.Set(x0.Ref(), arrayAppend(obj, i.borrowI64(x1)))
+	case types.TypedArray[float32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F32()))
+	case types.TypedArray[float64]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F64()))
+	case *types.Array:
+		n.record(i)
+		arrayAppendRef(obj, x1)
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendI1(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[bool]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.Bool()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendI8(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[int8]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I8()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendI32(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[int32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.I32()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendI64(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[int64]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, int64(x1)))
+	case *HostArray:
+		n.record(i)
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x1)))
+		err := arrayAppendHost(i, obj, tmp)
+		i.registers.reclaim(&i.heap, lent)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendF32(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[float32]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F32()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendF64(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case types.TypedArray[float64]:
+		i.heap.Set(x0.Ref(), arrayAppend(obj, x1.F64()))
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
+func regArrayAppendRef(n *node, i *Interpreter) *node {
+	r := i.regs
+	x0 := r.get(n.a)
+	x1 := r.get(n.b)
+	if !x0.IsRef() {
+		return n.deopt(i)
+	}
+	switch obj := i.heap.At(x0.Ref()).(type) {
+	case *types.Array:
+		n.record(i)
+		arrayAppendRef(obj, x1)
+	case *HostArray:
+		n.record(i)
+		err := arrayAppendHost(i, obj, x1)
+		if err != nil {
+			n.trap(i, err)
+		}
+	default:
+		return n.deopt(i)
+	}
+	return n.next
+}
+
 func regArrayDelete(n *node, i *Interpreter) *node {
 	r := i.regs
 	x0 := r.get(n.a)
 	x1 := r.get(n.b)
 	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
+	err := arrayDelete(i, x0, x1.I32())
 	if err != nil {
 		n.trap(i, err)
 	}
-	result := out
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteI1(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	v, fits := i.raw(out, types.KindI1)
-	if !fits {
-		return n.skip(i, out)
-	}
-	result := v
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteI8(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	v, fits := i.raw(out, types.KindI8)
-	if !fits {
-		return n.skip(i, out)
-	}
-	result := v
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteI32(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	v, fits := i.raw(out, types.KindI32)
-	if !fits {
-		return n.skip(i, out)
-	}
-	result := v
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteI64(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	v, fits := i.raw(out, types.KindI64)
-	if !fits {
-		return n.skip(i, out)
-	}
-	i.heap.Release(out)
-	result := v
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteF32(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	v, fits := i.raw(out, types.KindF32)
-	if !fits {
-		return n.skip(i, out)
-	}
-	result := v
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteF64(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	v, fits := i.raw(out, types.KindF64)
-	if !fits {
-		return n.skip(i, out)
-	}
-	result := v
-	r.set(n.dst, result)
-	return n.next
-}
-
-func regArrayDeleteRef(n *node, i *Interpreter) *node {
-	r := i.regs
-	x0 := r.get(n.a)
-	x1 := r.get(n.b)
-	n.record(i)
-	out, err := arrayDelete(i, x0, x1.I32())
-	if err != nil {
-		n.trap(i, err)
-	}
-	result := out
-	r.set(n.dst, result)
 	return n.next
 }
 
@@ -7344,9 +7419,10 @@ func regStructSetI64RK(n *node, i *Interpreter) *node {
 		}
 	case *HostStruct:
 		n.record(i)
-		tmp := i.boxI64(int64(x2))
+		lent := len(i.registers.lent)
+		tmp := i.registers.lend(i.boxI64(int64(x2)))
 		err := structSetHost(i, obj, x1.I32(), tmp)
-		i.heap.Release(tmp)
+		i.registers.reclaim(&i.heap, lent)
 		if err != nil {
 			n.trap(i, err)
 		}

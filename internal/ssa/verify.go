@@ -215,7 +215,7 @@ func attributes(o Operation) error {
 		used(compares || o.Cond == 0, "condition"),
 		used(o.Op == OpExec || o.Code == 0, "opcode"),
 		used(o.Op == OpLoad || o.Op == OpStore || o.Slot == Slot{}, "slot"),
-		used(o.Op == OpConst || o.Op == OpCall && (o.Shape.Form == FormResume || o.Shape.Form == FormSuspend) || o.Const == 0, "constant"),
+		used(o.Op == OpConst || o.Op == OpNext || o.Op == OpExec && Immediate(o.Code) || o.Op == OpCall && (o.Shape.Form == FormResume || o.Shape.Form == FormSuspend) || o.Const == 0, "constant"),
 		used(o.Op == OpState || len(o.Frames) == 0, "frame"),
 		used(callee || shaped || o.Shape == Shape{}, "shape"),
 	} {

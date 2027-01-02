@@ -327,11 +327,13 @@ func MarkSuspends(m Module) {
 }
 
 // Adopts returns the number of code's topmost popped operands whose count is
-// handed to the operation, which keeps or releases it: every one when it enters a frame, the stored value
-// when it overwrites heap contents and yields nothing (the store retains it and
-// the operand is released, and the lowering cancels the pair), the operand a cast
-// yields again as a reference, in either form. The other operands, a cast's included when it
-// unboxes a scalar, stay their owner's to release after code.
+// handed to the operation, which keeps or releases it: every one when it enters
+// a frame, the top one when it changes heap contents and yields nothing (a
+// stored value or a key: the operation retains what it keeps and the operand is
+// released, and the lowering cancels the pair; a scalar counts nothing), the
+// operand a cast yields again as a reference, in either form. The other
+// operands, a cast's included when it unboxes a scalar, stay their owner's to
+// release after code.
 func Adopts(code instr.Opcode, pops int, results []types.Kind) int {
 	switch {
 	case code.Writes(instr.Frame), code == instr.REF_CAST && results[0] == types.KindRef, code == instr.REF_TO_VALUE, code == instr.REF_TO_POINTER:

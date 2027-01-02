@@ -43,47 +43,46 @@
 	0010:	local.get 0x01
 	0012:	i32.const 0x00000008
 	0017:	i32.ge_s
-	0018:	br_if L0050
+	0018:	br_if L0049
 	0021:	local.get 0x00
 	0023:	local.get 0x01
 	0025:	local.get 0x01
-	0027:	const.get 0x0001
-	0030:	closure.new
-	0031:	cont.new
-	0032:	const.get 0x0000
-	0035:	call
-	0036:	array.set
-	0037:	local.get 0x01
-	0039:	i32.const 0x00000001
-	0044:	i32.add
-	0045:	local.set 0x01
-	0047:	br L0010
-	L0050:
-	0050:	i32.const 0x00000000
-	0055:	local.set 0x01
-	L0057:
-	0057:	local.get 0x01
-	0059:	i32.const 0x00000008
-	0064:	i32.ge_s
-	0065:	br_if L0103
-	0068:	local.get 0x02
-	0070:	local.get 0x00
-	0072:	local.get 0x01
-	0074:	array.get
-	0075:	suspend 0x0000
-	0078:	ref.cast 0x0000
-	0081:	i32.add
-	0082:	i32.const 0x0000FFF1
-	0087:	i32.rem_s
-	0088:	local.set 0x02
-	0090:	local.get 0x01
-	0092:	i32.const 0x00000001
-	0097:	i32.add
-	0098:	local.set 0x01
-	0100:	br L0057
-	L0103:
-	0103:	local.get 0x02
-	0105:	return
+	0027:	closure.new 0x0001
+	0030:	cont.new
+	0031:	const.get 0x0000
+	0034:	call
+	0035:	array.set
+	0036:	local.get 0x01
+	0038:	i32.const 0x00000001
+	0043:	i32.add
+	0044:	local.set 0x01
+	0046:	br L0010
+	L0049:
+	0049:	i32.const 0x00000000
+	0054:	local.set 0x01
+	L0056:
+	0056:	local.get 0x01
+	0058:	i32.const 0x00000008
+	0063:	i32.ge_s
+	0064:	br_if L0102
+	0067:	local.get 0x02
+	0069:	local.get 0x00
+	0071:	local.get 0x01
+	0073:	array.get
+	0074:	suspend 0x0000
+	0077:	ref.cast 0x0000
+	0080:	i32.add
+	0081:	i32.const 0x0000FFF1
+	0086:	i32.rem_s
+	0087:	local.set 0x02
+	0089:	local.get 0x01
+	0091:	i32.const 0x00000001
+	0096:	i32.add
+	0097:	local.set 0x01
+	0099:	br L0056
+	L0102:
+	0102:	local.get 0x02
+	0104:	return
 .types
 0000:	i32
 0001:	[]any

@@ -160,6 +160,16 @@ func TestFormat(t *testing.T) {
 		require.Equal(t, "0000:\tbr_table 0x02 L0008 L0009 L0010\nL0008:\n0008:\tnop\nL0009:\n0009:\tnop\nL0010:\n0010:\treturn\n", assembly)
 	})
 
+	t.Run("type and count parse back", func(t *testing.T) {
+		code := instr.Marshal([]instr.Instruction{instr.MustNew(instr.ARRAY_NEW, 0, 3), instr.MustNew(instr.MAP_NEW, 1, math.MaxUint16), instr.MustNew(instr.CLOSURE_NEW, 2)})
+
+		assembly := instr.Format(code)
+		require.Equal(t, "0000:\tarray.new 0x0000 0x0003\n0005:\tmap.new 0x0001 0xFFFF\n0010:\tclosure.new 0x0002\n", assembly)
+		got, err := instr.ParseAll(strings.NewReader(assembly))
+		require.NoError(t, err)
+		require.Equal(t, code, instr.Marshal(got))
+	})
+
 	t.Run("end of code is a label site", func(t *testing.T) {
 		// A loop exit branches one past the last instruction to leave the code,
 		// and program/verify.go accepts that offset, so it earns a label like

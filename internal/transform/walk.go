@@ -289,8 +289,13 @@ func (w *walker) operate(inst instr.Instruction) bool {
 		}
 		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: kind})
 	case instr.ARRAY_APPEND:
-		if shape := w.appended(pops); shape.Form == ssa.FormArray {
-			w.guard(len(w.stack)-pops, shape)
+		if shape := w.appended(); shape.Form == ssa.FormArray {
+			w.guard(len(w.stack)-2, shape)
+			if shape.Elem == types.KindRef && w.Operand(0).Kind == types.KindI64 {
+				// Boxing may run a Close that changes the array, so it comes
+				// before the operation reads the array's length.
+				w.box(len(w.stack) - 1)
+			}
 		}
 	case instr.ARRAY_SLICE:
 		if shape := w.sliced(); shape.Form == ssa.FormArray {
@@ -326,10 +331,10 @@ func (w *walker) operate(inst instr.Instruction) bool {
 			}
 		}
 	case instr.CLOSURE_NEW:
-		callee := w.stack[len(w.stack)-1]
-		results[0].closure = callee.Ref
-		captures := w.Objects[callee.Ref].Function.Captures
-		w.narrow(len(w.stack)-1-len(captures), captures)
+		fn, _, _ := w.Constant(int(inst.Operand(0)))
+		results[0].closure = fn.Ref
+		captures := w.Objects[fn.Ref].Function.Captures
+		w.narrow(len(w.stack)-len(captures), captures)
 	}
 	w.apply(operation, pops, named, results)
 	return true
@@ -577,7 +582,7 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	case instr.STRUCT_SET:
 		shape = w.written()
 	case instr.ARRAY_APPEND:
-		shape = w.appended(pops)
+		shape = w.appended()
 	case instr.REF_EQ, instr.REF_NE:
 		if t, index := w.fields(w.Operand(0)); t != 0 {
 			shape = ssa.Shape{Form: ssa.FormStruct, Type: t, Index: index}
@@ -594,7 +599,7 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	w.stack = w.stack[:len(w.stack)-pops]
 
 	operation := ssa.Operation{Op: ssa.OpExec, Code: opcode, Shape: shape, Args: args, Results: out}
-	if iterates(opcode) {
+	if ssa.Immediate(opcode) {
 		operation.Const = instr.Instruction(w.activation.function.Code[w.ip:]).Operand(0)
 	}
 	if r := models[opcode]; r.op != ssa.OpConst {
@@ -672,10 +677,10 @@ func (w *walker) allocation(result fact) ssa.Shape {
 	}
 }
 
-// appended is the specialization of an array.append of pops operands to an
-// array of a declared type, naming its element kind; else none.
-func (w *walker) appended(pops int) ssa.Shape {
-	array := w.array(w.Operand(pops - 1))
+// appended is the specialization of an array.append to an array of a declared
+// type, naming its element kind; else none.
+func (w *walker) appended() ssa.Shape {
+	array := w.array(w.Operand(1))
 	if array == nil {
 		return ssa.Shape{}
 	}

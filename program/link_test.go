@@ -120,6 +120,19 @@ func TestLink(t *testing.T) {
 		require.Equal(t, instr.Marshal([]instr.Instruction{instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.RETURN)}), nested.Code)
 	})
 
+	t.Run("relocates closure.new and points it at the definition of an import", func(t *testing.T) {
+		app := with(program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 41), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
+		}, program.WithConstants(decl(fn1))), []program.Symbol{sym("inc", instr.SpaceConst, 0)}, nil)
+
+		linked := must(t, pad(), inc(), app)
+
+		require.NoError(t, program.Verify(linked))
+		require.Equal(t, instr.MustNew(instr.CLOSURE_NEW, 1), instr.Unmarshal(linked.Code)[1])
+		require.NotEmpty(t, linked.Constants[1].(*types.Function).Code)
+		require.Equal(t, []types.Boxed{types.BoxI32(42)}, run(t, linked))
+	})
+
 	t.Run("relocates tag operands including resume clauses", func(t *testing.T) {
 		generator := func() *program.Program {
 			b := program.NewBuilder()

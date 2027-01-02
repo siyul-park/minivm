@@ -65,6 +65,9 @@ type operation struct {
 	operands  []input
 	results   []goType // without the trailing error
 	fails     bool
+	// replaces says that the one result, of an opcode that pushes none, is the
+	// object its first operand refers to from then on.
+	replaces bool
 }
 
 type input struct {
@@ -310,6 +313,12 @@ func signature(fn *ast.FuncDecl, op instr.Opcode, param, elem string) (operation
 	}
 	if n := len(results); n > 0 && results[n-1] == (goType{name: "error"}) {
 		o.fails, results = true, results[:n-1]
+	}
+	if len(instr.TypeOf(op).Push) == 0 && len(results) == 1 && len(operands) > 0 && results[0].object() && results[0] == operands[0].typ {
+		if o.fails {
+			return operation{}, fmt.Errorf("an operation that replaces its operand cannot fail")
+		}
+		o.replaces, results = true, nil
 	}
 	o.results = results
 	return o, nil

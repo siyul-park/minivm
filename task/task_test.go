@@ -132,7 +132,7 @@ func TestCancel(t *testing.T) {
 
 	t.Run("cancels a submitted task in its worker and runs its finally there", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, cChild).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+			b.Emit(instr.CLOSURE_NEW, cChild).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
 			b.Emit(instr.GLOBAL_SET, 0)
 			sleep(b, 0)
 			b.Emit(instr.GLOBAL_GET, 0).Emit(instr.CONST_GET, cCancel).Emit(instr.CALL)
@@ -149,7 +149,7 @@ func TestCancel(t *testing.T) {
 	t.Run("does not start a submitted task that is still queued", func(t *testing.T) {
 		root := fn(t, func(b *instr.Builder) {
 			for child := cChild; child < cChild+2; child++ {
-				b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+				b.Emit(instr.CLOSURE_NEW, uint64(child)).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
 				b.Emit(instr.GLOBAL_SET, uint64(child-cChild))
 			}
 			for _, g := range []uint64{1, 0} {

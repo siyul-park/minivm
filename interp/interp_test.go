@@ -428,7 +428,7 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "a closure's unwritten locals read as zeros",
-		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
+		program: program.New([]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
 		values:  zeroValues,
 	},
 	{
@@ -453,11 +453,28 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I32(11)},
 	},
 	{
+		name: "closure.new names a constant past the first",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CLOSURE_NEW, 1), instr.MustNew(instr.CALL)},
+			program.WithConstants(types.String("pad"), types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+				Captures(types.TypeI32()).Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild())),
+		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
+	},
+	{
+		name: "array.iter names a tag past the first",
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.ARRAY_ITER, 1), instr.MustNew(instr.DROP),
+		}, program.WithTypes(types.TypeI32Array()), program.WithTags(
+			&types.Tag{Name: "a", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}},
+			&types.Tag{Name: "b", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}},
+		)),
+		exits: []string{"bridge"},
+	},
+	{
 		name: "closure.new captures a value the body reads",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeI32()).Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild())),
@@ -468,8 +485,7 @@ var runTests = slices.Concat([]runTest{
 		name: "closure.new captures a value the body ignores",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeI32()).Append(
@@ -1763,7 +1779,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "string.new_utf32 makes a string of code points",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 72), instr.MustNew(instr.I32_CONST, 105), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 72), instr.MustNew(instr.I32_CONST, 105), instr.MustNew(instr.ARRAY_NEW, 0, 2),
 			instr.MustNew(instr.STRING_NEW_UTF32),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.String("Hi")},
@@ -1896,7 +1912,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "array.new takes its elements from the stack",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.ARRAY_NEW, 0, 3),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.TypedArray[int32]{10, 20, 30}},
 		exits:  []string{"bridge"},
@@ -1906,7 +1922,7 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
 			program.WithConstants(types.NewFunction(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}, nil, []instr.Instruction{
-				instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
+				instr.MustNew(instr.ARRAY_NEW, 0, 0), instr.MustNew(instr.ARRAY_LEN), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN),
 			}))),
 		values: []types.Value{types.I32(7)},
 		exits:  []string{"bridge"},
@@ -1929,7 +1945,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "array.len",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.ARRAY_NEW, 0, 2),
 			instr.MustNew(instr.ARRAY_LEN),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.I32(2)},
@@ -1938,7 +1954,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "array.get reads an element",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_CONST, 200), instr.MustNew(instr.I32_CONST, 300), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.I32_CONST, 200), instr.MustNew(instr.I32_CONST, 300), instr.MustNew(instr.ARRAY_NEW, 0, 3),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_GET),
 		}, program.WithTypes(types.TypeI32Array())),
 		values:      []types.Value{types.I32(200)},
@@ -1947,7 +1963,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "array.set writes an element",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0, 3),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 99), instr.MustNew(instr.ARRAY_SET),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
@@ -1993,27 +2009,27 @@ var runTests = slices.Concat([]runTest{
 		exits:  []string{"bridge"},
 	},
 	{
-		name: "array.append adds elements at the end",
+		name: "array.append adds a value at the end",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_APPEND),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0, 2),
+			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_APPEND),
 		}, program.WithTypes(types.TypeI32Array())),
-		values: []types.Value{types.TypedArray[int32]{1, 2, 3, 4}},
+		values: []types.Value{types.TypedArray[int32]{1, 2, 3}},
 		exits:  []string{"bridge"},
 	},
 	{
-		name: "array.delete returns the removed element",
+		name: "array.delete removes one element",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_DELETE),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW, 0, 3),
+			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_DELETE),
 		}, program.WithTypes(types.TypeI32Array())),
-		values:      []types.Value{types.I32(2)},
-		interpreted: true,
+		values: []types.Value{types.TypedArray[int32]{1, 3}},
+		exits:  []string{"bridge"},
 	},
 	{
 		name: "array.slice returns a range",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.I32_CONST, 40), instr.MustNew(instr.I32_CONST, 4), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.I32_CONST, 40), instr.MustNew(instr.ARRAY_NEW, 0, 4),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_SLICE),
 		}, program.WithTypes(types.TypeI32Array())),
 		values: []types.Value{types.TypedArray[int32]{20, 30}},
@@ -2273,7 +2289,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "an array stored in a global is read back",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.ARRAY_NEW, 0, 2),
 			instr.MustNew(instr.GLOBAL_SET, 0),
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_GET),
 		},
@@ -2326,9 +2342,8 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "a closure reads an element of a captured array",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.ARRAY_NEW, 0, 2),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.TypeI32Array()),
@@ -2344,8 +2359,7 @@ var runTests = slices.Concat([]runTest{
 		name: "a closure reads a field of a captured struct",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
@@ -2362,8 +2376,7 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.TypeI32Array()),
@@ -2380,8 +2393,7 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CONST_GET, 1),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 1),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithConstants(
@@ -2398,10 +2410,9 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "closure.new refuses an i32 for an array capture",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
@@ -2416,10 +2427,9 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "closure.new refuses an i32 for a struct capture",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
@@ -2434,7 +2444,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.get finds a key",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
@@ -2443,7 +2453,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.get finds a constant string key by an equal concatenation",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())),
@@ -2455,7 +2465,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get finds a concatenated key by an equal constant",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())),
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere"))),
@@ -2466,7 +2476,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.delete removes a key by an equal concatenation",
 		// A key deleted through a ref of equal content is gone.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT), instr.MustNew(instr.MAP_DELETE),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())),
@@ -2478,7 +2488,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.set through a concatenation updates the constant's entry",
 		// A key set through a ref of equal content replaces the value and keeps its place.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.MAP_SET),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.MAP_LEN), instr.MustNew(instr.LOCAL_SET, 1),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.MAP_GET), instr.MustNew(instr.LOCAL_SET, 2),
@@ -2494,7 +2504,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.keys lists concatenated keys",
 		// A key deleted and set again goes last, whichever ref sets it.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.CONST_GET, 3), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT), instr.MustNew(instr.MAP_DELETE),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 11), instr.MustNew(instr.MAP_SET),
 			instr.MustNew(instr.CONST_GET, 4), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_SET, 0),
@@ -2510,7 +2520,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get of an i32 keyed map returns its value and length",
 		// An i8 key and an i32 key of the same value are one key of an any map.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 1), instr.MustNew(instr.LOCAL_SET, 1),
 			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_SET),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_SET),
@@ -2525,7 +2535,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get treats negative zero as zero",
 		// -0 and +0 are one key of an any map.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.F64_CONST, 1<<63), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.F64_CONST, 1<<63), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_SET),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_LEN),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.F64_CONST, 1<<63), instr.MustNew(instr.MAP_GET),
@@ -2538,7 +2548,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get of a wide i64 key",
 		// A wide i64 key of an any map is found through another cell of equal value.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_CONST, 1<<60), instr.MustNew(instr.MAP_GET),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I64_CONST, 7), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
@@ -2550,7 +2560,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get of a null key",
 		// A null key of an any map is a key.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
 			program.WithLocals(types.NewMapType(types.TypeAny(), types.TypeI32()))),
@@ -2562,7 +2572,7 @@ var runTests = slices.Concat([]runTest{
 		// A struct key of an any map is its identity: another struct of equal fields is another key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.LOCAL_SET, 1),
-			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.MAP_GET),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.STRUCT_NEW_DEFAULT, 1), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32()), types.NewStructType(types.NewStructField(types.TypeI32()))),
@@ -2574,7 +2584,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get finds a key by a second equal concatenation",
 		// A string key of an any map is found through a ref of equal content.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
+			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
 			program.WithConstants(types.String("Hi"), types.String("There"), types.String("HiThere")),
@@ -2586,7 +2596,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get with an i32 key of a string map traps",
 		// A scalar is no key of a string map.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_GET),
 		}, program.WithLocals(types.TypeAny()), program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32())), program.WithConstants(types.String("one"))),
 		err:   interp.ErrTypeMismatch,
@@ -2596,8 +2606,8 @@ var runTests = slices.Concat([]runTest{
 		name: "map.delete with an array key of a string map traps",
 		// An array is no key of a string map.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_DELETE),
+			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1, 1), instr.MustNew(instr.LOCAL_SET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_DELETE),
 		}, program.WithLocals(types.TypeAny()), program.WithTypes(types.NewMapType(types.TypeString(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithConstants(types.String("one"))),
 		err:   interp.ErrTypeMismatch,
 		exits: []string{"bridge"},
@@ -2605,7 +2615,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.get finds a key by an equal concatenation",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
 			instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32())),
@@ -2617,7 +2627,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get of a computed i1 key",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ),
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeAny(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
@@ -2635,7 +2645,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.len counts the entries",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
@@ -2646,7 +2656,7 @@ var runTests = slices.Concat([]runTest{
 		// -0 and +0 are one f64 key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(1)},
@@ -2657,7 +2667,7 @@ var runTests = slices.Concat([]runTest{
 		// -0 and +0 are one f64 key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(20)},
@@ -2668,7 +2678,7 @@ var runTests = slices.Concat([]runTest{
 		// NaN never matches, so both entries stay.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
@@ -2679,7 +2689,7 @@ var runTests = slices.Concat([]runTest{
 		// NaN never matches, so get misses.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.F64_CONST, math.Float64bits(math.NaN())), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
@@ -2689,7 +2699,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get by zero finds a negative zero key",
 		// A key set as -0 is found by +0.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F64_CONST, math.Float64bits(math.Copysign(0, -1))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.F64_CONST, 0), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF64(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
@@ -2700,7 +2710,7 @@ var runTests = slices.Concat([]runTest{
 		// -0 and +0 are one f32 key.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.Copysign(0, -1))))), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(1)},
@@ -2710,7 +2720,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get by zero finds a negative zero f32 key",
 		// A key set as -0 is found by +0.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.Copysign(0, -1))))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.Copysign(0, -1))))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.F32_CONST, 0), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(10)},
@@ -2721,7 +2731,7 @@ var runTests = slices.Concat([]runTest{
 		// NaN never matches, so both f32 entries stay.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.MAP_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(2)},
@@ -2731,7 +2741,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.get never finds an f32 NaN key",
 		// NaN never matches, so an f32 get misses.
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(float32(math.NaN())))), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeF32(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
@@ -2740,7 +2750,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.get of a missing key is zero",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I32(0)},
@@ -2751,8 +2761,7 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.I32_CONST, 42),
-			instr.MustNew(instr.I32_CONST, 1),
-			instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.MAP_GET),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeAny()))),
@@ -2762,7 +2771,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.lookup reports the key found",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_LOOKUP),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))),
 		values: []types.Value{types.I1(true), types.I32(10)},
@@ -2771,7 +2780,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.set adds a key",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_SET),
 			instr.MustNew(instr.MAP_LEN),
@@ -2782,7 +2791,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.delete removes a key",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_DELETE),
 			instr.MustNew(instr.MAP_LEN),
@@ -2793,7 +2802,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.clear empties the map",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.MAP_CLEAR),
 			instr.MustNew(instr.MAP_LEN),
@@ -2804,7 +2813,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "map.keys of a literal map has its length",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 2),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.ARRAY_LEN),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()), types.NewArrayType(types.TypeI32())), program.WithTags(keysTag),
 			program.WithConstants(keysOf(types.NewMapType(types.TypeI32(), types.TypeI32())))),
@@ -2817,7 +2826,7 @@ var runTests = slices.Concat([]runTest{
 		// key set again goes last.
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 30), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.MAP_NEW, 0, 3),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_DELETE),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 11), instr.MustNew(instr.MAP_SET),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.I32_CONST, 31), instr.MustNew(instr.MAP_SET),
@@ -2834,7 +2843,7 @@ var runTests = slices.Concat([]runTest{
 		name: "map.keys holds a concatenated key past the map",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.STRING_CONCAT),
-			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.DUP), instr.MustNew(instr.LOCAL_SET, 0),
 			instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CALL),
 			instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.MAP_CLEAR),
@@ -2848,7 +2857,7 @@ var runTests = slices.Concat([]runTest{
 	{
 		name: "a map walker yields the first key",
 		program: program.New([]instr.Instruction{
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.MAP_NEW, 0, 1),
 			instr.MustNew(instr.MAP_ITER, 0), instr.MustNew(instr.RESUME, 1, 0, 1, 1), instr.MustNew(instr.UNREACHABLE), instr.MustNew(instr.DROP),
 		}, program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32())), program.WithTags(&types.Tag{Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}})),
 		values: []types.Value{types.I32(1)},
@@ -3075,8 +3084,7 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.TypeI32Array()),
@@ -3565,7 +3573,7 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "a deleted array key that no string map accepts traps",
-		program: badStringKey(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1), instr.MustNew(instr.LOCAL_SET, 3), instr.MustNew(instr.LOCAL_GET, 3)),
+		program: badStringKey(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 1, 1), instr.MustNew(instr.LOCAL_SET, 3), instr.MustNew(instr.LOCAL_GET, 3)),
 		err:     interp.ErrTypeMismatch,
 		exits:   []string{"bridge"},
 	},
@@ -4492,9 +4500,8 @@ var tierOptions = map[string][]interp.Option{
 	"native":   {interp.WithThreshold(1), interp.WithQueue(0)},
 }
 
-// unverified reaches past an array.new of a computed count, after which Verify
-// follows no operand.
-var unverified = []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.DROP)}
+// inert takes and returns nothing.
+var inert = types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
 
 // operandKinds are the declared types of the values constantOf pushes.
 var operandKinds = []types.Type{types.TypeAny(), types.TypeI32(), types.TypeI64(), types.TypeF64()}
@@ -5338,9 +5345,11 @@ func castCallee(closure bool) *program.Program {
 	loop.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(head)
 	loop.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	b := instr.NewBuilder()
-	b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1)
+	b.Emit(instr.I32_CONST, 0)
 	if closure {
-		b.Emit(instr.CLOSURE_NEW)
+		b.Emit(instr.CLOSURE_NEW, 1)
+	} else {
+		b.Emit(instr.CONST_GET, 1)
 	}
 	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
@@ -5759,7 +5768,7 @@ func containerOps() []runTest {
 	str := func(b *instr.Builder) *instr.Builder { return b.Emit(instr.CONST_GET, 0) }
 	// two builds a two-element array of the constant string.
 	two := func(b *instr.Builder) *instr.Builder {
-		return str(str(b)).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+		return str(str(b)).Emit(instr.ARRAY_NEW, 0, 2)
 	}
 	// pair builds a struct holding the constant string and 7.
 	pair := func(b *instr.Builder) *instr.Builder {
@@ -5775,6 +5784,18 @@ func containerOps() []runTest {
 		interpreted bool
 	}{
 		{name: "array.new", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { two(b) }},
+		{name: "array.new of no element", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.ARRAY_NEW, 0, 0) }},
+		{name: "map.new of no entry", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.MAP_NEW, 2, 0) }},
+		{name: "map.new of string keys", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			str(str(b)).Emit(instr.MAP_NEW, 2, 1)
+		}},
+		{name: "map.new of a key twice", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			str(str(str(str(b)))).Emit(instr.MAP_NEW, 2, 2)
+		}},
+		{name: "closure.new of no capture", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.CLOSURE_NEW, 1) }},
+		{name: "closure.new of references", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			str(str(b)).Emit(instr.CLOSURE_NEW, 2)
+		}},
 		{name: "array.new_default", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW_DEFAULT, 0) }},
 		{name: "array.get", interpreted: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET) }},
 		{name: "array.get out of range", interpreted: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_GET) }},
@@ -5809,11 +5830,29 @@ func containerOps() []runTest {
 			two(b).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_COPY)
 		}},
 		{name: "array.append", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
-			two(b)
-			str(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
+			two(b).Emit(instr.DUP)
+			str(b).Emit(instr.ARRAY_APPEND)
 		}},
-		{name: "array.delete", interpreted: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
-		{name: "array.delete out of range", interpreted: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.append to null", exits: []string{"bridge"}, err: interp.ErrTypeMismatch, build: func(b *instr.Builder) {
+			b.Emit(instr.REF_NULL)
+			str(b).Emit(instr.ARRAY_APPEND)
+		}},
+		{name: "array.append to a struct", exits: []string{"bridge"}, err: interp.ErrTypeMismatch, build: func(b *instr.Builder) {
+			pair(b)
+			str(b).Emit(instr.ARRAY_APPEND)
+		}},
+		{name: "array.append to a scalar", interpreted: true, err: interp.ErrTypeMismatch, build: func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+			str(b).Emit(instr.ARRAY_APPEND)
+		}},
+		{name: "array.delete of null", exits: []string{"bridge"}, err: interp.ErrTypeMismatch, build: func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete of a scalar", interpreted: true, err: interp.ErrTypeMismatch, build: func(b *instr.Builder) {
+			b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.SELECT).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
+		}},
+		{name: "array.delete", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.DUP).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete out of range", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete of a negative index", exits: []string{"bridge"}, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_DELETE) }},
+		{name: "array.delete of a struct", exits: []string{"bridge"}, err: interp.ErrTypeMismatch, build: func(b *instr.Builder) { pair(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) }},
 		{name: "array.slice", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
 			two(b).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
 		}},
@@ -5843,12 +5882,40 @@ func containerOps() []runTest {
 		code, err := b.Assemble()
 		must(err)
 		rows = append(rows, runTest{
-			name:        tt.name + " keeps every count exact",
-			program:     program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec)),
+			name: tt.name + " keeps every count exact",
+			program: program.New(code, program.WithConstants(types.String("s"), inert, types.NewFunctionBuilder(&types.FunctionType{}).
+				Captures(types.TypeString(), types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()), program.WithTypes(arr, rec, types.NewMapType(types.TypeString(), types.TypeAny()))),
 			err:         tt.err,
 			exits:       tt.exits,
 			interpreted: tt.interpreted,
 		})
+	}
+	for _, tt := range []struct {
+		name  string
+		elem  types.Type
+		value []instr.Instruction
+		// want is the array a run leaves, nil where its elements are references
+		// and the run drops it.
+		want types.Value
+	}{
+		{"i1", types.TypeI1(), []instr.Instruction{instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_EQZ)}, types.TypedArray[bool]{true, true}},
+		{"i8", types.TypeI8(), []instr.Instruction{instr.MustNew(instr.I32_CONST, 7)}, types.TypedArray[int8]{7, 7}},
+		{"i32", types.TypeI32(), []instr.Instruction{instr.MustNew(instr.I32_CONST, 7)}, types.TypedArray[int32]{7, 7}},
+		{"a wide i64", types.TypeI64(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, types.TypedArray[int64]{1 << 60, 1 << 60}},
+		{"f32", types.TypeF32(), []instr.Instruction{instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(1.5)))}, types.TypedArray[float32]{1.5, 1.5}},
+		{"f64", types.TypeF64(), []instr.Instruction{instr.MustNew(instr.F64_CONST, math.Float64bits(1.5))}, types.TypedArray[float64]{1.5, 1.5}},
+		{"a string", types.TypeString(), []instr.Instruction{instr.MustNew(instr.CONST_GET, 0)}, nil},
+		{"a wide i64 as any", types.TypeAny(), []instr.Instruction{instr.MustNew(instr.I64_CONST, 1<<60)}, nil},
+	} {
+		row := runTest{name: "array.new holds " + tt.name, exits: []string{"bridge"}}
+		code := append(slices.Repeat(tt.value, 2), instr.MustNew(instr.ARRAY_NEW, 0, 2))
+		if tt.want == nil {
+			code = append(code, instr.MustNew(instr.DROP))
+		} else {
+			row.values = []types.Value{tt.want}
+		}
+		row.program = program.New(code, program.WithConstants(types.String("s")), program.WithTypes(types.NewArrayType(tt.elem)))
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -5913,7 +5980,7 @@ func captured(capture types.Type, initial uint64, result types.Type, body ...ins
 	fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{result}}).
 		Captures(capture).Append(append(body, instr.MustNew(instr.RETURN))...).MustBuild()
 	return program.New([]instr.Instruction{
-		instr.MustNew(instr.I64_CONST, initial), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+		instr.MustNew(instr.I64_CONST, initial), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 	}, program.WithConstants(fn))
 }
 
@@ -5984,7 +6051,7 @@ func mutatedByCallee() *program.Program {
 		instr.MustNew(instr.ARRAY_SET),
 		// Appending past the capacity moves the array's storage, so a slice of
 		// the old storage held across the call reads stale elements.
-		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND), instr.MustNew(instr.DROP),
+		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND),
 		instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.RETURN),
 	)
 
@@ -6016,7 +6083,7 @@ func reallocatedInLoop() *program.Program {
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD).Emit(instr.ARRAY_SET)
 	// Appending past the capacity moves the array's storage, so a slice of
 	// the old storage held across the append reads stale elements.
-	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
 	b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(loop)
@@ -6134,7 +6201,7 @@ func unloweredOperators() *program.Program {
 	b.Bind(firstDone)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_SET)
 	b.Emit(instr.LOCAL_GET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_GET)
-	b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.LOCAL_SET, 3)
+	b.Emit(instr.ARRAY_APPEND)
 	b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.STRING_EQ)
 	b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_LOOKUP).Emit(instr.I32_ADD)
@@ -6148,8 +6215,9 @@ func unloweredOperators() *program.Program {
 	b.Bind(secondDone)
 	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_FILL)
 	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY)
-	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 	b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
+	b.Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ERROR_NEW).Emit(instr.ERROR_CODE)
 	b.Emit(instr.LOCAL_GET, 4).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 4)
 	b.Emit(instr.CONST_GET, 0).Emit(instr.REF_TEST, 2)
@@ -6191,11 +6259,11 @@ func declinedClosureBridge() *program.Program {
 	fb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_SUB), instr.MustNew(instr.LOCAL_SET, 0)).Br(loop)
 	fb.Bind(done).Append(instr.MustNew(instr.LOCAL_GET, 1)).BrIf(slow)
 	fb.Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN))
-	fb.Bind(slow).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0), instr.MustNew(instr.ARRAY_LEN))
+	fb.Bind(slow).Append(instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW, 0, 1), instr.MustNew(instr.ARRAY_LEN))
 	fb.Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
 	gb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny(), types.TypeI32(), types.TypeI32())
 	loop, done = gb.Label(), gb.Label()
-	gb.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 0))
+	gb.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0))
 	gb.Bind(loop).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, calls), instr.MustNew(instr.I32_GE_S)).BrIf(done)
 	gb.Append(instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, calls-1), instr.MustNew(instr.I32_EQ))
 	gb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_SET, 2))
@@ -6219,7 +6287,7 @@ func closureEachIteration() *program.Program {
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-	b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW, 1).Emit(instr.LOCAL_SET, 1)
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
 	b.Bind(inner)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(innerDone)
@@ -6972,11 +7040,11 @@ func stringKeys(capacity int) *program.Program {
 		for i := range space {
 			b.Emit(instr.CONST_GET, uint64(3*i))
 		}
-		b.Emit(instr.I32_CONST, space).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.ARRAY_NEW, 1, space).Emit(instr.LOCAL_SET, 3)
 		for i := range space {
 			b.Emit(instr.CONST_GET, uint64(3*i+1)).Emit(instr.CONST_GET, uint64(3*i+2)).Emit(instr.STRING_CONCAT)
 		}
-		b.Emit(instr.I32_CONST, space).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 4)
+		b.Emit(instr.ARRAY_NEW, 1, space).Emit(instr.LOCAL_SET, 4)
 	}, 3000, constants, []types.Type{strs, strs}, func(b *instr.Builder) {
 		skip, hit, next := b.Label(), b.Label(), b.Label()
 		b.Emit(instr.LOCAL_GET, 0)
@@ -7069,7 +7137,7 @@ func anyKeys(capacity int) *program.Program {
 			b.Emit(instr.I32_CONST, uint64(i))
 		}
 		b.Emit(instr.F64_CONST, 1<<63).Emit(instr.F64_CONST, math.Float64bits(1.5)).Emit(instr.STRUCT_NEW_DEFAULT, 2)
-		b.Emit(instr.I32_CONST, count).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 3)
+		b.Emit(instr.ARRAY_NEW, 1, count).Emit(instr.LOCAL_SET, 3)
 		for i := range space {
 			b.Emit(instr.CONST_GET, uint64(3*i+1)).Emit(instr.CONST_GET, uint64(3*i+2)).Emit(instr.STRING_CONCAT)
 		}
@@ -7077,7 +7145,7 @@ func anyKeys(capacity int) *program.Program {
 			b.Emit(instr.I32_CONST, uint64(i))
 		}
 		b.Emit(instr.F64_CONST, 0).Emit(instr.F64_CONST, math.Float64bits(1.5)).Emit(instr.STRUCT_NEW_DEFAULT, 2)
-		b.Emit(instr.I32_CONST, count).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, 4)
+		b.Emit(instr.ARRAY_NEW, 1, count).Emit(instr.LOCAL_SET, 4)
 	}, 3000, constants, []types.Type{anys, anys}, func(b *instr.Builder) {
 		skip, hit, next := b.Label(), b.Label(), b.Label()
 		b.Emit(instr.LOCAL_GET, 0)
@@ -7952,7 +8020,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and i32 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalI32Const)),
 			values: []types.Value{types.I32(8)},
 		},
@@ -7960,7 +8028,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and i64 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalI64Const)),
 			values: []types.Value{types.I64(8)},
 		},
@@ -7968,7 +8036,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and f32 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalF32Const)),
 			values: []types.Value{types.F32(8)},
 		},
@@ -7976,7 +8044,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and f64 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalF64Const)),
 			values: []types.Value{types.F64(8)},
 		},
@@ -7984,7 +8052,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and local",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalLocal)),
 			values: []types.Value{types.I32(8)},
 		},
@@ -8010,7 +8078,7 @@ func loaderRows() []runTest {
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
 				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
-				instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(globalUpval), program.WithGlobals(types.TypeI64())),
 			values: []types.Value{types.I64(8)},
 		},
@@ -8019,7 +8087,7 @@ func loaderRows() []runTest {
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_CONST, i32operand(3)),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalPair)),
 			values: []types.Value{types.I32(8)},
 		},
@@ -8102,7 +8170,7 @@ func borrowedRows() []runTest {
 			exits: []string{"bridge", "box"},
 			program: program.New([]instr.Instruction{
 				instr.MustNew(instr.I64_CONST, i64operand(huge)),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upval)),
 			values: []types.Value{types.I64(huge + 1)},
 		},
@@ -8190,7 +8258,7 @@ func producerRows() []runTest {
 			code = append(code, tt.arg, instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.CONST_GET, 0), call)
 		case "capture":
 			builder.Captures(tt.typ)
-			code = append(code, tt.arg, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), call)
+			code = append(code, tt.arg, instr.MustNew(instr.CLOSURE_NEW, 0), call)
 		default:
 			code = append(code, instr.MustNew(instr.CONST_GET, 0), call)
 		}
@@ -8274,7 +8342,7 @@ func wideAnyKeys() *program.Program {
 	mapType := types.NewMapType(types.TypeAny(), types.TypeI32())
 	b := program.NewBuilder()
 	b.Locals(types.NewArrayType(types.TypeAny()))
-	b.Emit(instr.I64_CONST, 5).Emit(instr.I32_CONST, 1).Emit(instr.I64_CONST, 1<<50).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.MAP_NEW, uint64(b.Type(mapType)))
+	b.Emit(instr.I64_CONST, 5).Emit(instr.I32_CONST, 1).Emit(instr.I64_CONST, 1<<50).Emit(instr.I32_CONST, 2).Emit(instr.MAP_NEW, uint64(b.Type(mapType)), 2)
 	b.Type(types.NewArrayType(types.TypeAny()))
 	b.Tag(keysTag)
 	b.Emit(instr.CONST_GET, uint64(b.Const(keysOf(mapType)))).Emit(instr.CALL).Emit(instr.LOCAL_SET, 0)
@@ -8695,7 +8763,6 @@ func rehashRows() []runTest {
 // The module never compiles, so the native entry is f's.
 func fallbackRows() []runTest {
 	array, structure, mapping := types.TypeI32Array(), types.NewStructType(types.NewStructField(types.TypeI32())), types.NewMapType(types.TypeI32(), types.TypeI32())
-	five := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()
 	row := func(name string, arg types.Value, want int32, body func(b *instr.Builder), exits ...string) runTest {
 		f := function(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
 			count, past := b.Label(), b.Label()
@@ -8732,12 +8799,6 @@ func fallbackRows() []runTest {
 		}),
 		row("a map read of no declared type", &types.MapLiteral{Typ: mapping}, 8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
-		}),
-		row("an array of a count unknown until run time", nil, 7+8, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 7).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_SUB).Emit(instr.ARRAY_NEW, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
-		}),
-		row("a closure of no known function", five, 9+8, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.DROP).Emit(instr.I32_CONST, 9)
 		}),
 		row("a select of operands of two kinds", nil, 8+8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT).Emit(instr.REF_CAST, 0)
@@ -9251,7 +9312,7 @@ func switchedRows() []runTest {
 			b.Bind(after)
 		}, sum(0), "bridge", "deopt", "resume"),
 		row("a generator's helper awaits through a closure", drive{}, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+			b.Emit(instr.CLOSURE_NEW, 3).Emit(instr.CALL)
 		}, sum(0), "bridge", "call", "deopt", "resume"),
 		traps("a generator's helper suspends under a host call", interp.ErrUnhandledTag, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 11).Emit(instr.CALL)
@@ -9473,7 +9534,7 @@ func continuationRows() []runTest {
 		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"resume"}},
 		{name: "walks a string by rune", program: runeWalk(), values: []types.Value{types.I32(104 + 233 + 121)}, exits: []string{"resume"}},
 		{name: "walks a string by one-rune string", program: runeStringWalk(), values: []types.Value{types.I32(1 + 2 + 1)}, exits: []string{"resume"}},
-		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, interpreted: true},
+		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, exits: []string{"bridge"}},
 		{name: "traps the handle a copied walker left behind after a step in place", program: staleWalker(), err: interp.ErrContinuationConsumed, exits: []string{"bridge"}},
 		{name: "steps a walker typed as a continuation that takes a value", program: mistypedWalker(), values: []types.Value{types.I32(5 + 10), types.I32(1)}, exits: []string{"bridge", "resume"}},
 	}
@@ -9828,13 +9889,13 @@ func appendingWalk() *program.Program {
 	b := instr.NewBuilder()
 	loop, next, once, done := b.Label(), b.Label(), b.Label(), b.Label()
 	b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 2)
-	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 7).Emit(instr.ARRAY_APPEND)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.ARRAY_ITER, 0).Emit(instr.LOCAL_SET, 0)
 	b.Bind(loop).Emit(instr.LOCAL_GET, 0).Resume([]uint64{0}, next).Br(done)
 	b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1)
 	b.Emit(instr.LOCAL_GET, 3).BrIf(once)
 	b.Emit(instr.I32_CONST, 1).Emit(instr.LOCAL_SET, 3)
-	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 100).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 100).Emit(instr.ARRAY_APPEND)
 	b.Bind(once).Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 1)
 	code := assembled(b)
@@ -10067,7 +10128,7 @@ func keysOf(typ *types.MapType) *types.Function {
 	b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 1).Emit(instr.LOCAL_SET, 2)
 	b.Bind(loop).Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, yield).Br(done)
 	b.Bind(yield).Emit(instr.LOCAL_SET, 1)
-	b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+	b.Emit(instr.LOCAL_SET, 3).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_APPEND).Br(loop)
 	b.Bind(done).Emit(instr.LOCAL_GET, 2).Emit(instr.RETURN)
 	code, err := b.Assemble()
 	if err != nil {
@@ -10263,7 +10324,7 @@ func arraySumUpvalue(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
 	fnIdx := b.Const(sumFn)
 	b.ConstGet(types.TypedArray[int32](elems))
-	b.Emit(instr.CONST_GET, uint64(fnIdx)).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+	b.Emit(instr.CLOSURE_NEW, uint64(fnIdx)).Emit(instr.CALL)
 	prog, err := b.Build()
 	if err != nil {
 		panic(err)
@@ -10411,7 +10472,7 @@ func arrayFillUpvalue(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
 	fnIdx := b.Const(fillFn)
 	b.ConstGet(types.TypedArray[int32](make([]int32, size)))
-	b.Emit(instr.CONST_GET, uint64(fnIdx)).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+	b.Emit(instr.CLOSURE_NEW, uint64(fnIdx)).Emit(instr.CALL)
 	prog, err := b.Build()
 	if err != nil {
 		panic(err)
@@ -10508,6 +10569,12 @@ func counts(vm *interp.Interpreter) map[int]int {
 		}
 	}
 	return live
+}
+
+// unverified calls the constant at callee, which is inert, through a select,
+// after which Verify follows no operand.
+func unverified(callee uint64) []instr.Instruction {
+	return []instr.Instruction{instr.MustNew(instr.CONST_GET, callee), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.SELECT), instr.MustNew(instr.CALL)}
 }
 
 // constantOf pushes a value of typ, one that does not fit its box when typ is
@@ -10643,7 +10710,7 @@ func equalityRows() []runTest {
 		for _, it := range items {
 			it.push(b)
 		}
-		b.Emit(instr.I32_CONST, n).Emit(instr.ARRAY_NEW, 1).Emit(instr.LOCAL_SET, array)
+		b.Emit(instr.ARRAY_NEW, 1, n).Emit(instr.LOCAL_SET, array)
 		b.Emit(instr.I32_CONST, n*n).Emit(instr.ARRAY_NEW_DEFAULT, 5).Emit(instr.LOCAL_SET, out)
 		add := func(v uint64) {
 			b.Emit(instr.I32_CONST, v).Emit(instr.LOCAL_GET, count).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, count)
@@ -10804,7 +10871,7 @@ func formRows() []runTest {
 		{"a string", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
 		{"a map", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW_DEFAULT, 3) }},
 		{"a function", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3) }},
-		{"a closure", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 4).Emit(instr.CLOSURE_NEW) }},
+		{"a closure", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.CLOSURE_NEW, 4) }},
 		{"a continuation", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW) }},
 		{"an error", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ERROR_NEW) }},
 		{"a host value", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) }},
@@ -10972,7 +11039,7 @@ func transportRows() []runTest {
 			b.Emit(instr.ARRAY_SET).Emit(instr.LOCAL_GET, list).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 		}},
 		{"array.new", func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 2).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
+			b.Emit(instr.ARRAY_NEW, 2, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 		}},
 		{"map.set and map.get", func(b *instr.Builder) {
 			set(b)
@@ -10982,11 +11049,11 @@ func transportRows() []runTest {
 		}},
 		{"a call of an any parameter", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CALL) }},
 		{"a call of a typed parameter", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1).Emit(instr.CALL) }},
-		{"a closure capture", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2).Emit(instr.CLOSURE_NEW).Emit(instr.CALL) }},
+		{"a closure capture", func(b *instr.Builder) { b.Emit(instr.CLOSURE_NEW, 2).Emit(instr.CALL) }},
 		{"upval.set and upval.get", func(b *instr.Builder) {
 			set(b)
 			load(b)
-			b.Emit(instr.REF_NULL).Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+			b.Emit(instr.REF_NULL).Emit(instr.CLOSURE_NEW, 3).Emit(instr.CALL)
 		}},
 		{"ref.cast", func(b *instr.Builder) { b.Emit(instr.REF_CAST, 4).Emit(instr.REF_CAST, 0) }},
 		{"select", func(b *instr.Builder) {
@@ -11937,7 +12004,7 @@ func TestWithHeapLimit(t *testing.T) {
 		for n := range uint64(3) {
 			b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 1+n)
 		}
-		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.ARRAY_APPEND).Br(loop)
 		b.Bind(to)
 		b.Bind(catch).Emit(instr.DROP).Emit(instr.I32_CONST, 1)
 		b.Try(from, to, catch, 4)
@@ -11956,10 +12023,10 @@ func TestWithHeapLimit(t *testing.T) {
 		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
 		// Every iteration keeps a new array, and every caught exhaustion its error.
 		b.Bind(loop)
-		b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Bind(from).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.ARRAY_APPEND)
 		b.Bind(to).Br(loop)
 		b.Bind(catch).Emit(instr.LOCAL_SET, 1)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_APPEND).Br(loop)
 		b.Try(from, to, catch, 2)
 		prog := program.New(assembled(b), program.WithTypes(errs), program.WithLocals(errs, types.TypeAny()), program.WithHandlers(b.Handlers()...))
 		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
@@ -12071,17 +12138,17 @@ func TestWithHeapLimit(t *testing.T) {
 		extra []types.Value
 	}{
 		{name: "array.new", limit: 2, build: func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_NEW, 0, 2)
 		}},
 		{name: "struct.new", limit: 2, build: func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.STRUCT_NEW, 1)
 		}},
 		{name: "array.slice", limit: 3, build: func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.ARRAY_NEW, 0, 2)
 			b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
 		}},
 		{name: "closure.new", limit: 3, extra: []types.Value{capture}, build: func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW, 1)
 		}},
 		{name: "string.concat of two constants", limit: 2, build: concats},
 		{name: "a second string.concat", limit: 3, build: concats},
@@ -13256,15 +13323,21 @@ func TestWithThreshold(t *testing.T) {
 		apply := loop.MustBuild()
 
 		for _, closure := range []bool{false, true} {
+			// The global holds the callee, or, for a closure, which of two
+			// closures the site calls.
+			global := types.Type(types.TypeAny())
 			b := instr.NewBuilder()
-			b.Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 0)
+			b.Emit(instr.I32_CONST, 0)
 			if closure {
-				b.Emit(instr.CLOSURE_NEW)
+				global = types.TypeI32()
+				b.Emit(instr.CLOSURE_NEW, 1).Emit(instr.CLOSURE_NEW, 2).Emit(instr.GLOBAL_GET, 0).Emit(instr.SELECT)
+			} else {
+				b.Emit(instr.GLOBAL_GET, 0)
 			}
 			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 			code, err := b.Assemble()
 			require.NoError(t, err)
-			prog := program.New(code, program.WithGlobals(types.TypeAny()),
+			prog := program.New(code, program.WithGlobals(global),
 				program.WithConstants(apply, incFunction(), decFunction()))
 
 			profiler := prof.New()
@@ -13273,11 +13346,17 @@ func TestWithThreshold(t *testing.T) {
 			call := func(c int) (types.Value, error) {
 				defer vm.Flush()
 				defer vm.Reset()
-				callee, err := vm.Const(c)
-				if err != nil {
-					return nil, err
+				callee := types.BoxI32(0)
+				if c == 1 {
+					callee = types.BoxI32(1)
 				}
-				if err = vm.SetGlobal(0, callee); err != nil {
+				if !closure {
+					var err error
+					if callee, err = vm.Const(c); err != nil {
+						return nil, err
+					}
+				}
+				if err := vm.SetGlobal(0, callee); err != nil {
 					return nil, err
 				}
 				if err = vm.Run(context.Background()); err != nil {
@@ -14396,7 +14475,7 @@ func TestWithThreshold(t *testing.T) {
 			b.Emit(instr.ARRAY_SET).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET).Emit(instr.LOCAL_SET, 0)
 		}
 		pairs := func(b *program.Builder, typ *types.MapType, value instr.Opcode, word uint64) {
-			b.Emit(instr.I32_CONST, 1).Emit(value, word).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(typ)))
+			b.Emit(instr.I32_CONST, 1).Emit(value, word).Emit(instr.MAP_NEW, uint64(b.Type(typ)), 1)
 		}
 		tests := []struct {
 			name string
@@ -14420,12 +14499,6 @@ func TestWithThreshold(t *testing.T) {
 				b.ConstGet(types.TypedArray[float32]{1.5}).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_SET, 1)
 				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET)
 			}, want: []types.Value{types.F32(1.5)}},
-			{name: "array.delete removes one element once", emit: func(b *program.Builder) {
-				b.Locals(types.TypeI32Array())
-				hide(b, func() { b.ConstGet(types.TypedArray[float32]{1.5, 2.5}) })
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
-			}, want: []types.Value{types.I32(1), types.F32(1.5)}},
 			{name: "map.get", emit: func(b *program.Builder) {
 				b.Locals(types.NewMapType(i32, i32))
 				hide(b, func() { pairs(b, types.NewMapType(i32, f32), instr.F32_CONST, half) })
@@ -14838,7 +14911,7 @@ func TestWithThreshold(t *testing.T) {
 					key(k)(b)
 					value(k)(b)
 				}
-				b.Emit(instr.I32_CONST, uint64(n)).Emit(instr.MAP_NEW, 0)
+				b.Emit(instr.MAP_NEW, 0, uint64(n))
 			}
 		}
 		elems := func(elem func(k int) step, n int) step {
@@ -14846,7 +14919,7 @@ func TestWithThreshold(t *testing.T) {
 				for k := range n {
 					elem(k)(b)
 				}
-				b.Emit(instr.I32_CONST, uint64(n)).Emit(instr.ARRAY_NEW, 0)
+				b.Emit(instr.ARRAY_NEW, 0, uint64(n))
 			}
 		}
 		str := func(k int) step { return func(b *instr.Builder) { b.Emit(instr.CONST_GET, uint64(1+k)) } }
@@ -14871,10 +14944,10 @@ func TestWithThreshold(t *testing.T) {
 		clearMap := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.MAP_CLEAR) }
 		deleteLast := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.CONST_GET, 4).Emit(instr.MAP_DELETE) }
 		appendOne := func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 99).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 99).Emit(instr.ARRAY_APPEND)
 		}
 		removeAt := func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_DELETE).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_DELETE)
 		}
 		strMap, i32Map, i64Map := types.NewMapType(strType, i32Type), types.NewMapType(i32Type, i32Type), types.NewMapType(i64Type, i32Type)
 		textMap := types.NewMapType(strType, strType)
@@ -15150,7 +15223,7 @@ func TestWithThreshold(t *testing.T) {
 					key(k)(b)
 					value(k)(b)
 				}
-				b.Emit(instr.I32_CONST, n).Emit(instr.MAP_NEW, 0)
+				b.Emit(instr.MAP_NEW, 0, n)
 			}
 		}
 		elems := func(elem func(k int) step) step {
@@ -15158,7 +15231,7 @@ func TestWithThreshold(t *testing.T) {
 				for k := range n {
 					elem(k)(b)
 				}
-				b.Emit(instr.I32_CONST, n).Emit(instr.ARRAY_NEW, 0)
+				b.Emit(instr.ARRAY_NEW, 0, n)
 			}
 		}
 		text := func(b *instr.Builder) { b.Emit(instr.CONST_GET, 4) }
@@ -16382,7 +16455,7 @@ func TestWithThreshold(t *testing.T) {
 		for k := range n {
 			b.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, 0)
 		}
-		b.Emit(instr.I32_CONST, n).Emit(instr.MAP_NEW, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		b.Emit(instr.MAP_NEW, 0, n).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 		code, err = b.Assemble()
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(walk, tamper), program.WithTypes(mapType),
@@ -17272,10 +17345,10 @@ func TestInterpreter_Run(t *testing.T) {
 			}},
 			{"what a global.tee leaves", false, func(b *instr.Builder) { b.Emit(instr.GLOBAL_TEE, 0).Emit(instr.RETURN) }},
 			{"a capture", false, func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 4).Emit(instr.CLOSURE_NEW).Emit(instr.CALL).Emit(instr.RETURN)
+				b.Emit(instr.CLOSURE_NEW, 4).Emit(instr.CALL).Emit(instr.RETURN)
 			}},
 			{"a set capture", false, func(b *instr.Builder) {
-				b.Emit(instr.DUP).Emit(instr.CONST_GET, 6).Emit(instr.CLOSURE_NEW).Emit(instr.CALL).Emit(instr.RETURN)
+				b.Emit(instr.DUP).Emit(instr.CLOSURE_NEW, 6).Emit(instr.CALL).Emit(instr.RETURN)
 			}},
 			{"a value a suspension carries", false, func(b *instr.Builder) {
 				end, clause := b.Label(), b.Label()
@@ -17453,7 +17526,7 @@ func TestInterpreter_Run(t *testing.T) {
 			return types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(body...).MustBuild()
 		}
 		closure := func(fn uint64) []instr.Instruction {
-			return []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, fn), instr.MustNew(instr.CLOSURE_NEW)}
+			return []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CLOSURE_NEW, fn)}
 		}
 		call := append(closure(1), instr.MustNew(instr.CALL))
 		traps := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)})
@@ -18057,6 +18130,10 @@ func TestInterpreter_Run(t *testing.T) {
 		container := func(b *instr.Builder, op instr.Opcode, idx int) *instr.Builder {
 			return b.Emit(instr.I32_CONST, 1).Emit(op, uint64(idx))
 		}
+		// scalar leaves an i32 the verifier cannot type as one.
+		scalar := func(b *instr.Builder) *instr.Builder {
+			return b.Emit(instr.I32_CONST, 5).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.SELECT)
+		}
 		tests := []struct {
 			name     string
 			code     func(b *instr.Builder)
@@ -18090,6 +18167,40 @@ func TestInterpreter_Run(t *testing.T) {
 				name: "array.delete past the end", operands: 2, want: interp.ErrIndexOutOfRange,
 				code: func(b *instr.Builder) {
 					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_DELETE)
+				},
+			},
+			{
+				name: "array.delete before the start", operands: 2, want: interp.ErrIndexOutOfRange,
+				code: func(b *instr.Builder) {
+					container(b, instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_DELETE)
+				},
+			},
+			{
+				name: "array.delete of null", operands: 2, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) },
+			},
+			{
+				name: "array.delete of a scalar", operands: 2, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) { scalar(b).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE) },
+			},
+			{
+				name: "array.delete of a struct", operands: 2, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
+				},
+			},
+			{
+				name: "array.append to null", operands: 2, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND) },
+			},
+			{
+				name: "array.append to a scalar", operands: 2, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) { scalar(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_APPEND) },
+			},
+			{
+				name: "array.append to a struct", operands: 2, want: interp.ErrTypeMismatch,
+				code: func(b *instr.Builder) {
+					b.Emit(instr.STRUCT_NEW_DEFAULT, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND)
 				},
 			},
 			{
@@ -18127,11 +18238,126 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 	})
 
+	t.Run("array.delete of a host array checks the index before the array can shrink", func(t *testing.T) {
+		array := types.NewArrayType(types.TypeI32())
+		for _, tt := range []struct {
+			index int32
+			want  error
+		}{
+			{index: 2, want: interp.ErrIndexOutOfRange},
+			{index: -1, want: interp.ErrIndexOutOfRange},
+			{index: 0, want: interp.ErrUnsupportedMarshalType},
+		} {
+			prog := program.New([]instr.Instruction{
+				instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, i32operand(tt.index)), instr.MustNew(instr.ARRAY_DELETE),
+			}, program.WithGlobals(array))
+			src := [2]int32{3, 5}
+			vm := interp.MustNew(prog, interp.WithTick(1))
+			defer vm.Close()
+			view, err := interp.NewRegistry().Marshal(vm, &src)
+			require.NoError(t, err)
+			addr, err := vm.Alloc(view)
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+
+			require.ErrorIs(t, vm.Run(context.Background()), tt.want)
+		}
+	})
+
+	t.Run("keeps an array whole where the heap refuses the box of a wide i64 from native code", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		anys := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		// Only the box of a wide value takes a heap slot, and the global selects one.
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.I64_CONST, 7).Emit(instr.GLOBAL_GET, 0).Emit(instr.SELECT).Emit(instr.ARRAY_APPEND)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(anys), program.WithGlobals(types.TypeI32()), program.WithLocals(anys, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler), interp.WithHeapLimit(64))
+		defer vm.Close()
+		warm(t, vm, profiler)
+		require.NoError(t, vm.SetGlobal(0, types.BoxI32(1)))
+		vm.Flush()
+		entered := nativeEntries(profiler)
+
+		require.ErrorIs(t, vm.Run(context.Background()), interp.ErrHeapExhausted)
+
+		vm.Flush()
+		require.Greater(t, nativeEntries(profiler), entered)
+		held, err := vm.Local(0)
+		require.NoError(t, err)
+		array, err := vm.Load(held.Ref())
+		require.NoError(t, err)
+		elems := array.(*types.Array)
+		require.Positive(t, elems.Len())
+		counts, want := make([]int, elems.Len()), make([]int, elems.Len())
+		for j := range counts {
+			counts[j], err = vm.RefCount(elems.Index(j).Ref())
+			require.NoError(t, err)
+			want[j] = 1
+		}
+		require.Equal(t, want, counts)
+	})
+
+	t.Run("appends after what a Close appends while native code boxes the value", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const n = 20000
+		anys := types.NewArrayType(types.TypeAny())
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.GLOBAL_GET, 0).Emit(instr.LOCAL_SET, 0).Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 1)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		// One value in 256 takes a box, whose allocation may run a collection.
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 255).Emit(instr.I32_AND).Emit(instr.I32_EQZ).Emit(instr.SELECT).Emit(instr.ARRAY_APPEND)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done)
+		prog := program.New(assembled(b), program.WithTypes(anys), program.WithGlobals(anys), program.WithLocals(anys, types.TypeI32()))
+
+		profiler := prof.New()
+		vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+		defer vm.Close()
+		heap := vm.Heap()
+		closes := 0
+		for range 5 {
+			array, cycle := types.NewArray(heap, anys, 0), types.NewArray(heap, anys, 0)
+			addr, err := vm.Alloc(array)
+			require.NoError(t, err)
+			require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+			root, err := vm.Alloc(cycle)
+			require.NoError(t, err)
+			before := closes
+			closer, err := vm.Alloc(&observerCloser{observe: func() {
+				closes++
+				array.Append(types.BoxI32(42))
+			}})
+			require.NoError(t, err)
+			cycle.Append(types.BoxRef(root), types.BoxRef(closer))
+			heap.Release(types.BoxRef(closer))
+			heap.Release(types.BoxRef(root))
+
+			require.NoError(t, vm.Run(context.Background()))
+
+			vm.Flush()
+			require.Equal(t, n+closes-before, array.Len())
+			vm.Reset()
+		}
+		require.Positive(t, closes)
+		require.Positive(t, nativeEntries(profiler))
+	})
+
 	t.Run("array.append to a host array drops its values before it releases them", func(t *testing.T) {
 		anys := types.NewArrayType(types.TypeAny())
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.REF_NULL), instr.MustNew(instr.GLOBAL_SET, 1),
-			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND),
+			instr.MustNew(instr.ARRAY_APPEND),
 		}, program.WithGlobals(anys, types.TypeAny()), program.WithTypes(anys))
 		src := []any{}
 		vm := interp.MustNew(prog, interp.WithTick(1))
@@ -18150,7 +18376,7 @@ func TestInterpreter_Run(t *testing.T) {
 
 		require.Equal(t, 1, closer.closed)
 		require.Len(t, src, 1)
-		require.Equal(t, 1, vm.Len(), "the array stays")
+		require.Zero(t, vm.Len())
 	})
 
 	t.Run("keeps the result of an operation whose released operand panics when it closes", func(t *testing.T) {
@@ -18449,14 +18675,14 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I64_CONST, 1<<50), instr.MustNew(instr.DUP), instr.MustNew(instr.I32_CONST, 3),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.DROP),
+			instr.MustNew(instr.MAP_NEW, 0, 3), instr.MustNew(instr.DROP),
 			instr.MustNew(instr.RETURN),
 		}},
 		{name: "map.iter", typ: types.NewMapType(types.TypeAny(), types.TypeI32()), tags: []*types.Tag{keysTag}, code: []instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I32_CONST, 1),
 			instr.MustNew(instr.I64_CONST, 1<<50), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.I64_CONST, 1<<51), instr.MustNew(instr.I32_CONST, 3),
-			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.MAP_NEW, 0),
+			instr.MustNew(instr.MAP_NEW, 0, 3),
 			instr.MustNew(instr.MAP_ITER, 0), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN),
 		}},
 	} {
@@ -18699,7 +18925,7 @@ func TestInterpreter_Run(t *testing.T) {
 			b.Emit(instr.I64_CONST, 1<<60|n).Emit(instr.I32_CONST, n)
 		}
 		yield, end := b.Label(), b.Label()
-		b.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.MAP_NEW, 0, 3).Emit(instr.LOCAL_SET, 0)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0).Emit(instr.LOCAL_SET, 1)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_CLEAR)
 		b.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, yield).Emit(instr.I32_CONST, 1).Emit(instr.I32_EQZ).Emit(instr.I32_EQZ).Br(end)
@@ -18732,7 +18958,7 @@ func TestInterpreter_Run(t *testing.T) {
 		for n := 1; n <= 5; n++ {
 			b.Emit(instr.I32_CONST, uint64(n)).Emit(instr.I32_CONST, uint64(n))
 		}
-		b.Emit(instr.I32_CONST, 5).Emit(instr.MAP_NEW, 0).Emit(instr.LOCAL_SET, 0)
+		b.Emit(instr.MAP_NEW, 0, 5).Emit(instr.LOCAL_SET, 0)
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.MAP_ITER, 0).Emit(instr.LOCAL_SET, 1)
 		b.Bind(loop)
 		b.Emit(instr.LOCAL_GET, 1).Resume([]uint64{0}, yield).Br(done)
@@ -19003,20 +19229,20 @@ func TestInterpreter_Run(t *testing.T) {
 			{
 				name: "array.new on []i64 the heap refuses",
 				prog: program.New([]instr.Instruction{
-					instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+					instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.ARRAY_NEW, 0, 2),
 				}, program.WithTypes(types.NewArrayType(types.TypeI64()))),
 				headroom: 2,
 				err:      interp.ErrHeapExhausted,
-				operands: []types.Value{types.I64(wide), types.I64(wide), types.I32(2)},
+				operands: []types.Value{types.I64(wide), types.I64(wide)},
 			},
 			{
 				name: "array.append of a non-integer to []i64",
 				prog: program.New([]instr.Instruction{
 					instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.LOCAL_SET, 0),
-					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.I64_CONST, i64operand(wide)), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_APPEND),
+					instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.ARRAY_APPEND),
 				}, program.WithConstants(types.TypedArray[int64]{1}, types.String("x")), program.WithLocals(types.TypeAny())),
 				err:      interp.ErrTypeMismatch,
-				operands: []types.Value{types.TypedArray[int64]{1}, types.I64(wide), types.String("x"), types.I32(2)},
+				operands: []types.Value{types.TypedArray[int64]{1}, types.String("x")},
 			},
 		}
 		modes := []struct {
@@ -19072,7 +19298,7 @@ func TestInterpreter_Run(t *testing.T) {
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.I32_CONST, 0),
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(1.5)),
-			instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.ARRAY_NEW, 0),
+			instr.MustNew(instr.ARRAY_NEW, 0, 2),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_CONST, 2),
 			instr.MustNew(instr.ARRAY_COPY),
 		}, program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithGlobals(types.TypeAny()))
@@ -19090,6 +19316,86 @@ func TestInterpreter_Run(t *testing.T) {
 
 			require.Equal(t, []int32{1, 2}, src)
 			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("array.append of a wide i64 to []i64 takes no heap slot", func(t *testing.T) {
+		const wide = int64(1) << 60
+		array := types.NewArrayType(types.TypeI64())
+		prog := program.New([]instr.Instruction{
+			instr.MustNew(instr.GLOBAL_GET, 0), instr.MustNew(instr.GLOBAL_GET, 1), instr.MustNew(instr.ARRAY_APPEND),
+		}, program.WithGlobals(array, types.TypeI64()))
+		for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+			// The slots past the program's own are for the array and the value.
+			probe := interp.MustNew(prog, opts...)
+			limit := probe.HeapLen() + 2
+			require.NoError(t, probe.Close())
+			vm := interp.MustNew(prog, append(opts, interp.WithHeap(limit), interp.WithHeapLimit(limit))...)
+			// Code without a loop is register code at its second entry.
+			for range 2 {
+				vm.Reset()
+				addr, err := vm.Alloc(types.TypedArray[int64]{7})
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+				cell, err := vm.Alloc(types.I64(wide))
+				require.NoError(t, err)
+				require.NoError(t, vm.SetGlobal(1, types.BoxRef(cell)))
+
+				require.NoError(t, vm.Run(context.Background()))
+
+				got, err := vm.Load(addr)
+				require.NoError(t, err)
+				require.Equal(t, types.TypedArray[int64]{7, wide}, got)
+			}
+			require.NoError(t, vm.Close())
+		}
+	})
+
+	t.Run("releases the box of a wide i64 when its conversion to a host value panics", func(t *testing.T) {
+		type record struct{ A int64 }
+		registry := interp.NewRegistry(
+			interp.WithMarshaler(reflect.TypeFor[int64](), types.TypeI64(), interp.MarshalerFunc(
+				func(_ *interp.Encoder, p unsafe.Pointer) (types.Value, error) { return types.I64(*(*int64)(p)), nil })),
+			interp.WithUnmarshaler(reflect.TypeFor[int64](), interp.UnmarshalerFunc(
+				func(*interp.Decoder, types.Value, unsafe.Pointer) error { panic(errPause) })),
+		)
+		array := types.NewArrayType(types.TypeI64())
+		object := types.NewStructType(types.NewStructField(types.TypeI64(), types.WithName("A")))
+		wide := instr.MustNew(instr.I64_CONST, 1<<60)
+		zero := instr.MustNew(instr.I32_CONST, 0)
+		for _, tt := range []struct {
+			typ  types.Type
+			host any
+			code []instr.Instruction
+		}{
+			{typ: array, host: &[]int64{1}, code: []instr.Instruction{wide, instr.MustNew(instr.ARRAY_APPEND)}},
+			{typ: array, host: &[]int64{1}, code: []instr.Instruction{zero, wide, instr.MustNew(instr.ARRAY_SET)}},
+			{typ: array, host: &[]int64{1}, code: []instr.Instruction{zero, wide, instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_FILL)}},
+			{typ: object, host: &record{}, code: []instr.Instruction{zero, wide, instr.MustNew(instr.STRUCT_SET)}},
+		} {
+			prog := program.New(append([]instr.Instruction{instr.MustNew(instr.GLOBAL_GET, 0)}, tt.code...), program.WithGlobals(tt.typ))
+			for _, opts := range [][]interp.Option{{interp.WithTick(1)}, {interp.WithThreshold(-1)}} {
+				vm := interp.MustNew(prog, opts...)
+				// Code without a loop is register code at its second entry.
+				for range 2 {
+					vm.Reset()
+					view, err := registry.Marshal(vm, tt.host)
+					require.NoError(t, err)
+					addr, err := vm.Alloc(view)
+					require.NoError(t, err)
+					require.NoError(t, vm.SetGlobal(0, types.BoxRef(addr)))
+					held := counts(vm)
+
+					require.ErrorIs(t, vm.Run(context.Background()), errPause)
+
+					for vm.Len() > 0 {
+						_, err := vm.Pop()
+						require.NoError(t, err)
+					}
+					require.Equal(t, held, counts(vm))
+				}
+				require.NoError(t, vm.Close())
+			}
 		}
 	})
 
@@ -19169,7 +19475,7 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Bind(loop).Emit(instr.I64_CONST, 5<<60).Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_SET, 0)
 					b.Bind(from).Resume([]uint64{0}, next).Bind(to).Emit(instr.UNREACHABLE)
 					b.Bind(next).Emit(instr.LOCAL_SET, 0).Emit(instr.LOCAL_SET, 3).Emit(instr.DROP)
-					b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
+					b.Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 3).Emit(instr.ARRAY_APPEND).Br(loop)
 					b.Bind(catch).Emit(instr.DROP).Emit(instr.I64_CONST, 60).Emit(instr.I64_SHR_U).Emit(instr.I64_TO_I32).Emit(instr.RETURN)
 					b.Try(from, to, catch, 5)
 				}, program.WithTypes(anys)),
@@ -19184,7 +19490,7 @@ func TestInterpreter_Run(t *testing.T) {
 					b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_SET, 1)
 					for range 4 {
 						loop, next, end := b.Label(), b.Label(), b.Label()
-						b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).Emit(instr.ARRAY_ITER, 0)
+						b.Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.ARRAY_NEW, 0, 1).Emit(instr.ARRAY_ITER, 0)
 						b.Bind(loop).Resume([]uint64{0}, next).Br(end)
 						b.Bind(next).Emit(instr.SWAP).Emit(instr.DROP).Br(loop)
 						b.Bind(end)
@@ -19287,7 +19593,7 @@ func TestInterpreter_Run(t *testing.T) {
 				name: "a closure a local keeps, whose call traps under a try",
 				prog: build(t, func(b *instr.Builder) {
 					from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
-					b.Emit(instr.I32_CONST, 3).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+					b.Emit(instr.I32_CONST, 3).Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 1)
 					count(b, 8, func() {
 						b.Bind(from).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 						b.Bind(to).Br(next)
@@ -19909,12 +20215,12 @@ func TestInterpreter_Run(t *testing.T) {
 	})
 
 	t.Run("keeps a function its own tail call frees", func(t *testing.T) {
-		// Verify follows no operand past array.new: the i64 names the function
-		// at address 1 without a reference, so its second tail call frees it.
+		// Verify knows no callee of an i64, which names the function at address
+		// 1 without a reference, so its second tail call frees it.
 		frees := function(&types.FunctionType{}, nil, func(b *instr.Builder) {
-			b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, 0).Emit(instr.DROP).Emit(instr.I64_CONST, 1).Emit(instr.RETURN_CALL)
+			b.Emit(instr.I64_CONST, 1).Emit(instr.RETURN_CALL)
 		})
-		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(frees), program.WithTypes(types.NewArrayType(types.TypeAny())))
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(frees))
 		for name, opts := range tierOptions {
 			t.Run(name, func(t *testing.T) {
 				vm := interp.MustNew(prog, opts...)
@@ -20365,7 +20671,7 @@ func TestInterpreter_Run(t *testing.T) {
 			{
 				name: "a copied element",
 				code: func(b *instr.Builder) {
-					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).
+					b.Emit(instr.GLOBAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.REF_NULL).Emit(instr.ARRAY_NEW, 0, 1).
 						Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_COPY).Emit(instr.I32_CONST, 0)
 				},
 			},
@@ -20919,20 +21225,78 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, 1, i.Len())
 	})
 
+	t.Run("traps on a closure.new of a constant that is no function", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			k    uint64
+		}{{"a string", 0}, {"a scalar", 1}} {
+			prog := program.New(append(unverified(2), instr.MustNew(instr.CLOSURE_NEW, tt.k)),
+				program.WithConstants(types.String("s"), types.I32(1), inert))
+			for tier, opts := range tierOptions {
+				t.Run(tier+" "+tt.name, func(t *testing.T) {
+					vm := interp.MustNew(prog, opts...)
+					defer vm.Close()
+					require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+				})
+			}
+		}
+	})
+
+	t.Run("raises a stack overflow where a container of no operand has no room", func(t *testing.T) {
+		const size = 4
+		arrays := types.NewArrayType(types.TypeI32())
+		table := types.NewMapType(types.TypeI32(), types.TypeI32())
+		for _, op := range []instr.Instruction{instr.MustNew(instr.ARRAY_NEW, 0, 0), instr.MustNew(instr.MAP_NEW, 1, 0), instr.MustNew(instr.STRUCT_NEW, 2), instr.MustNew(instr.CLOSURE_NEW, 0)} {
+			full := append(slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}, size), op)
+			prog := program.New(full, program.WithConstants(inert), program.WithTypes(arrays, table, types.NewStructType()))
+			for tier, opts := range tierOptions {
+				t.Run(tier+" "+op.String(), func(t *testing.T) {
+					vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithStack(size))...)
+					defer vm.Close()
+					for range 3 {
+						require.ErrorIs(t, vm.Run(context.Background()), interp.ErrStackOverflow)
+						vm.Reset()
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("builds a container of the largest count and leaves it alone on the stack", func(t *testing.T) {
+		const n = math.MaxUint16
+		b := instr.NewBuilder()
+		for range n {
+			b.Emit(instr.I32_CONST, 1)
+		}
+		b.Emit(instr.ARRAY_NEW, 0, n).Emit(instr.ARRAY_LEN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		prog := program.New(code, program.WithTypes(types.NewArrayType(types.TypeI32())))
+		require.NoError(t, program.Verify(prog))
+		// Native code takes seconds to compile code this deep.
+		for _, tier := range []string{"stack", "register"} {
+			t.Run(tier, func(t *testing.T) {
+				vm := interp.MustNew(prog, append(slices.Clone(tierOptions[tier]), interp.WithStack(n+1))...)
+				defer vm.Close()
+				for range 3 {
+					require.NoError(t, vm.Run(context.Background()))
+					require.Equal(t, 1, vm.Len())
+					got, err := vm.Pop()
+					require.NoError(t, err)
+					require.Equal(t, types.I32(n), got)
+					vm.Reset()
+				}
+			})
+		}
+	})
+
 	t.Run("rejects a negative size", func(t *testing.T) {
 		ops := []struct {
 			name string
 			emit func(b *instr.Builder, typ int, zero instr.Instruction)
 		}{
-			{"array.new", func(b *instr.Builder, typ int, _ instr.Instruction) {
-				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_NEW, uint64(typ))
-			}},
 			{"array.new_default", func(b *instr.Builder, typ int, _ instr.Instruction) {
 				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ))
-			}},
-			{"array.append", func(b *instr.Builder, typ int, _ instr.Instruction) {
-				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ))
-				b.Emit(instr.I32_CONST, i32operand(-1)).Emit(instr.ARRAY_APPEND)
 			}},
 			{"array.fill", func(b *instr.Builder, typ int, zero instr.Instruction) {
 				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.I32_CONST, 0)
@@ -21150,8 +21514,7 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.RETURN)).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, 1<<60|10),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.CONT_NEW),
 			instr.MustNew(instr.I64_CONST, 1<<60|20),
@@ -21172,7 +21535,7 @@ func TestInterpreter_Run(t *testing.T) {
 			interp.WithHeapLimit(8),
 			interp.WithTick(1),
 			interp.WithHook(func(vm *interp.Interpreter) error {
-				if collected || vm.IP() != 33 {
+				if collected || vm.IP() != 32 {
 					return nil
 				}
 				collected = true
@@ -21366,14 +21729,14 @@ func TestInterpreter_Run(t *testing.T) {
 		}
 		removeAt := func(index uint64) step {
 			return func(b *instr.Builder) {
-				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, index).Emit(instr.ARRAY_DELETE).Emit(instr.DROP)
+				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, index).Emit(instr.ARRAY_DELETE)
 			}
 		}
 		appendOf := func(elem step) step {
 			return func(b *instr.Builder) {
 				b.Emit(instr.LOCAL_GET, 2)
 				elem(b)
-				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+				b.Emit(instr.ARRAY_APPEND)
 			}
 		}
 		mapMuts := func(key func(k int) step, last step, wants ...int32) map[string]mut {
@@ -21392,25 +21755,25 @@ func TestInterpreter_Run(t *testing.T) {
 			for k := range 4 {
 				b.Emit(instr.CONST_GET, str(k)).Emit(instr.I32_CONST, uint64(k+1))
 			}
-			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW, 0)
+			b.Emit(instr.MAP_NEW, 0, 4)
 		}
 		buildI32Map := func(b *instr.Builder) {
 			for k := range 4 {
 				b.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, uint64(10*(k+1)))
 			}
-			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW, 0)
+			b.Emit(instr.MAP_NEW, 0, 4)
 		}
 		buildStrArray := func(b *instr.Builder) {
 			for k := range 4 {
 				b.Emit(instr.CONST_GET, str(k))
 			}
-			b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW, 0)
+			b.Emit(instr.ARRAY_NEW, 0, 4)
 		}
 		buildI32Array := func(b *instr.Builder) {
 			for k := range 4 {
 				b.Emit(instr.I32_CONST, uint64(10*(k+1)))
 			}
-			b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW, 0)
+			b.Emit(instr.ARRAY_NEW, 0, 4)
 		}
 		buildText := func(b *instr.Builder) { b.Emit(instr.CONST_GET, textAt) }
 		buildHost := func(b *instr.Builder) { b.Emit(instr.GLOBAL_GET, 0) }
@@ -21427,13 +21790,13 @@ func TestInterpreter_Run(t *testing.T) {
 			for k, key := range wides {
 				b.Emit(instr.I64_CONST, key).Emit(instr.I32_CONST, uint64(k+1))
 			}
-			b.Emit(instr.I32_CONST, 4).Emit(instr.MAP_NEW, 0)
+			b.Emit(instr.MAP_NEW, 0, 4)
 		}
 		buildI64Array := func(b *instr.Builder) {
 			for _, elem := range wides {
 				b.Emit(instr.I64_CONST, elem)
 			}
-			b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW, 0)
+			b.Emit(instr.ARRAY_NEW, 0, 4)
 		}
 		i64Map, i64Array := types.NewMapType(types.TypeI64(), i32Type), types.NewArrayType(types.TypeI64())
 		walks := []walk{
@@ -21611,7 +21974,7 @@ func TestInterpreter_Run(t *testing.T) {
 			})
 		gen := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 10).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 20).Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 30)
-			b.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.MAP_ITER, 0)
+			b.Emit(instr.MAP_NEW, 0, 3).Emit(instr.MAP_ITER, 0)
 			b.Emit(instr.DUP).Emit(instr.CONST_GET, 1).Emit(instr.CALL).Resume(nil).Emit(instr.RETURN)
 		})
 		code := assemble(t, func(b *instr.Builder) {
@@ -21637,7 +22000,7 @@ func TestInterpreter_Run(t *testing.T) {
 		// gen walks a map under a resume with no clause, so each key goes to the module.
 		gen := fnOf(t, &types.FunctionType{}, nil, func(b *instr.Builder) {
 			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 10).Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 20).Emit(instr.I32_CONST, 3).Emit(instr.I32_CONST, 30)
-			b.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.MAP_ITER, 0).Resume(nil).Emit(instr.RETURN)
+			b.Emit(instr.MAP_NEW, 0, 3).Emit(instr.MAP_ITER, 0).Resume(nil).Emit(instr.RETURN)
 		})
 		code := assemble(t, func(b *instr.Builder) {
 			loop, next, done := b.Label(), b.Label(), b.Label()
@@ -21668,7 +22031,7 @@ func TestInterpreter_Run(t *testing.T) {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.SUSPEND, 0).Emit(instr.RETURN)
 	})
 	forwarder := fnOf(t, &types.FunctionType{Params: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, 0).Emit(instr.ARRAY_ITER, 0).Resume(nil).Emit(instr.RETURN)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_NEW, 0, 1).Emit(instr.ARRAY_ITER, 0).Resume(nil).Emit(instr.RETURN)
 	})
 	relay := fnOf(t, &types.FunctionType{Params: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
 		b.Emit(instr.LOCAL_GET, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL).Emit(instr.RETURN)
@@ -21929,16 +22292,21 @@ func TestInterpreter_Run(t *testing.T) {
 			name   string
 			elem   types.Type
 			values func(b *instr.Builder)
-			count  uint64
 		}{
-			{"i1", types.TypeI1(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
-			{"i8", types.TypeI8(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
-			{"i32", types.TypeI32(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 1) }, 2},
-			{"i64", types.TypeI64(), func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }, 1},
-			{"f32", types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }, 1},
-			{"f64", types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }, 1},
-			{"a reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }, 1},
-			{"a scalar held by reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }, 1},
+			{"i1", types.TypeI1(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }},
+			{"i8", types.TypeI8(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }},
+			{"i32", types.TypeI32(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }},
+			{"i64", types.TypeI64(), func(b *instr.Builder) { b.Emit(instr.I64_CONST, 1<<60) }},
+			{"f32", types.TypeF32(), func(b *instr.Builder) { b.Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))) }},
+			{"f64", types.TypeF64(), func(b *instr.Builder) { b.Emit(instr.F64_CONST, math.Float64bits(2.5)) }},
+			{"a string", types.TypeString(), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
+			{"a reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
+			{"a scalar held by reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }},
+			// One value in 256 takes a box, and the rest are held inline.
+			{"a wide i64 held by reference", types.TypeAny(), func(b *instr.Builder) {
+				b.Emit(instr.I64_CONST, 1<<60).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_TO_I64_S)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 255).Emit(instr.I32_AND).Emit(instr.I32_EQZ).Emit(instr.SELECT)
+			}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -21949,7 +22317,7 @@ func TestInterpreter_Run(t *testing.T) {
 				b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 2000).Emit(instr.I32_GE_S).BrIf(done)
 				b.Emit(instr.LOCAL_GET, 0)
 				tc.values(b)
-				b.Emit(instr.I32_CONST, tc.count).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+				b.Emit(instr.ARRAY_APPEND)
 				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 				b.Bind(done).Emit(instr.LOCAL_GET, 0)
 				code, err := b.Assemble()
@@ -21962,6 +22330,14 @@ func TestInterpreter_Run(t *testing.T) {
 				want, err := interpreted.Pop()
 				require.NoError(t, err)
 
+				stacked := interp.MustNew(prog, interp.WithTick(1))
+				defer stacked.Close()
+				require.NoError(t, stacked.Run(context.Background()))
+				got, err := stacked.Pop()
+				require.NoError(t, err)
+				require.Equal(t, plain(want), plain(got))
+				require.Equal(t, refsOf(interpreted), refsOf(stacked))
+
 				profiler := prof.New()
 				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithProfiler(profiler))
 				defer vm.Close()
@@ -21972,11 +22348,108 @@ func TestInterpreter_Run(t *testing.T) {
 				vm.Flush()
 				require.Greater(t, nativeEntries(profiler), entered)
 				require.Less(t, exitsOf(profiler)["bridge"]-before, 100.0)
-				got, err := vm.Pop()
+				got, err = vm.Pop()
 				require.NoError(t, err)
 				require.Equal(t, plain(want), plain(got))
 				require.Equal(t, refsOf(interpreted), refsOf(vm))
 			})
+		}
+	})
+
+	t.Run("appends and deletes through a bridge in a hot loop over an array of undeclared element type", func(t *testing.T) {
+		testenv.MustHaveJIT(t)
+		const wide = uint64(1) << 60
+		cases := []struct {
+			name  string
+			elem  types.Type
+			value func(b *instr.Builder)
+		}{
+			{"a string", types.TypeString(), func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
+			{"a scalar held by reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }},
+			{"a wide i64 held by reference", types.TypeAny(), func(b *instr.Builder) { b.Emit(instr.I64_CONST, wide) }},
+			{"a wide i64", types.TypeI64(), func(b *instr.Builder) { b.Emit(instr.I64_CONST, wide) }},
+			{"a narrow integer", types.TypeI8(), func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 1) }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				b := instr.NewBuilder()
+				loop, done := b.Label(), b.Label()
+				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+				b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 200).Emit(instr.I32_GE_S).BrIf(done)
+				for range 2 {
+					b.Emit(instr.LOCAL_GET, 0)
+					tc.value(b)
+					b.Emit(instr.ARRAY_APPEND)
+				}
+				b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_DELETE)
+				// Work between the bridges for native code to pay.
+				work, worked := b.Label(), b.Label()
+				b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
+				b.Bind(work).Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1000).Emit(instr.I32_GE_S).BrIf(worked)
+				b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(work)
+				b.Bind(worked)
+				b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+				b.Bind(done).Emit(instr.LOCAL_GET, 0)
+				code, err := b.Assemble()
+				require.NoError(t, err)
+				prog := program.New(code, program.WithTypes(types.NewArrayType(tc.elem)), program.WithConstants(types.String("held")),
+					program.WithLocals(types.TypeAny(), types.TypeI32(), types.TypeI32()))
+
+				interpreted := interp.MustNew(prog, interp.WithThreshold(-1))
+				defer interpreted.Close()
+				require.NoError(t, interpreted.Run(context.Background()))
+				want, err := interpreted.Pop()
+				require.NoError(t, err)
+
+				stacked := interp.MustNew(prog, interp.WithTick(1))
+				defer stacked.Close()
+				require.NoError(t, stacked.Run(context.Background()))
+				got, err := stacked.Pop()
+				require.NoError(t, err)
+				require.Equal(t, plain(want), plain(got))
+				require.Equal(t, refsOf(interpreted), refsOf(stacked))
+
+				profiler := prof.New()
+				vm := interp.MustNew(prog, interp.WithThreshold(1), interp.WithQueue(0), interp.WithProfiler(profiler))
+				defer vm.Close()
+				warm(t, vm, profiler)
+				vm.Flush()
+				before, entered := exitsOf(profiler)["bridge"], nativeEntries(profiler)
+				require.NoError(t, vm.Run(context.Background()))
+				vm.Flush()
+				require.Greater(t, nativeEntries(profiler), entered)
+				require.Greater(t, exitsOf(profiler)["bridge"], before)
+				got, err = vm.Pop()
+				require.NoError(t, err)
+				require.Equal(t, plain(want), plain(got))
+				require.Equal(t, refsOf(interpreted), refsOf(vm))
+			})
+		}
+	})
+
+	t.Run("appends in a loop with nothing left on the stack", func(t *testing.T) {
+		const n = 1 << 20
+		b := instr.NewBuilder()
+		loop, done := b.Label(), b.Label()
+		b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW_DEFAULT, 0).Emit(instr.LOCAL_SET, 0)
+		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_APPEND)
+		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
+		b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_LEN)
+		code, err := b.Assemble()
+		require.NoError(t, err)
+		array := types.NewArrayType(types.TypeI32())
+		prog := program.New(code, program.WithTypes(array), program.WithLocals(array, types.TypeI32()))
+		require.NoError(t, program.Verify(prog))
+		for _, opts := range [][]interp.Option{{interp.WithThreshold(-1)}, nil} {
+			vm := interp.MustNew(prog, opts...)
+			defer vm.Close()
+			require.NoError(t, vm.Run(context.Background()))
+			// The two locals and the length.
+			require.Equal(t, 3, vm.Len())
+			got, err := vm.Pop()
+			require.NoError(t, err)
+			require.Equal(t, types.I32(n), got)
 		}
 	})
 
@@ -21986,7 +22459,7 @@ func TestInterpreter_Run(t *testing.T) {
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
 		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.F32_CONST, uint64(math.Float32bits(1.5))).Emit(instr.ARRAY_APPEND)
 		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 		b.Bind(done)
 		code, err := b.Assemble()
@@ -22017,7 +22490,7 @@ func TestInterpreter_Run(t *testing.T) {
 		b := instr.NewBuilder()
 		loop, done := b.Label(), b.Label()
 		b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
-		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+		b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_APPEND)
 		b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 		b.Bind(done).Emit(instr.LOCAL_GET, 0)
 		code, err := b.Assemble()
@@ -22095,7 +22568,7 @@ func TestInterpreter_Run(t *testing.T) {
 		appends := fnOf(t, &types.FunctionType{Params: []types.Type{array}, Returns: []types.Type{array}}, []types.Type{types.TypeI32()}, func(b *instr.Builder) {
 			loop, done := b.Label(), b.Label()
 			b.Bind(loop).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 100).Emit(instr.I32_GE_S).BrIf(done)
-			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP)
+			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.ARRAY_APPEND)
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 1).Br(loop)
 			b.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 		})
@@ -22538,7 +23011,7 @@ func TestInterpreter_Run(t *testing.T) {
 		// allocation traps.
 		const full = 4
 		op := instr.MustNew
-		get0, get1, get2 := op(instr.CONST_GET, 0), op(instr.CONST_GET, 1), op(instr.CONST_GET, 2)
+		get0, get1 := op(instr.CONST_GET, 0), op(instr.CONST_GET, 1)
 		one, swap := op(instr.I64_CONST, 1), op(instr.SWAP)
 
 		for _, tt := range []struct {
@@ -22553,9 +23026,8 @@ func TestInterpreter_Run(t *testing.T) {
 			{"i64.add_ovf_s at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, get0, swap, op(instr.I64_ADD_OVF_S)}},
 			{"i64.shl at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, swap, swap, op(instr.I64_SHL)}},
 			{"i64.add of a constant at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, one, op(instr.I64_ADD)}},
-			{"array.new at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, op(instr.I32_CONST, 1), op(instr.ARRAY_NEW, 0)}},
-			{"array.new of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_NEW, 0)}},
-			{"array.append of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get2, get0, get1, op(instr.I32_CONST, 2), op(instr.ARRAY_APPEND)}},
+			{"array.new at the heap limit", full, interp.ErrHeapExhausted, []instr.Instruction{get0, op(instr.ARRAY_NEW, 0, 1)}},
+			{"array.new of a later string", 0, interp.ErrTypeMismatch, []instr.Instruction{get0, get1, op(instr.LOCAL_SET, 0), op(instr.LOCAL_GET, 0), op(instr.ARRAY_NEW, 0, 2)}},
 			{"array.len of a string", 0, interp.ErrTypeMismatch, []instr.Instruction{get1, op(instr.ARRAY_LEN)}},
 			{"string.eq of an i64", 0, interp.ErrTypeMismatch, []instr.Instruction{get1, get0, op(instr.LOCAL_SET, 0), op(instr.LOCAL_GET, 0), op(instr.STRING_EQ)}},
 		} {
@@ -22973,11 +23445,11 @@ func TestInterpreter_Run(t *testing.T) {
 						// Results of any fit every declaration, so register code compiles the call.
 						last.Typ.Returns = []types.Type{types.TypeAny(), types.TypeAny()}
 					} else {
-						body = append(slices.Clone(unverified), body...)
+						body = append(unverified(4), body...)
 					}
 					middle := types.NewFunction(&types.FunctionType{Returns: []types.Type{declared, declared}}, nil, body)
 					top := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 0)}, 3), in(instr.CONST_GET, 2), in(instr.CALL), in(instr.DROP), in(instr.RETURN)))
-					prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 3), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), last, middle, top), program.WithTypes(types.NewArrayType(types.TypeAny())))
+					prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 3), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), last, middle, top, inert))
 					require.NoError(t, program.Verify(prog))
 					want := outcomes(t, prog, tierOptions["stack"]...)
 					for tier, opts := range tierOptions {
@@ -23023,8 +23495,8 @@ func TestInterpreter_Run(t *testing.T) {
 		for _, declared := range operandKinds {
 			for _, given := range operandKinds {
 				tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{declared}}}
-				fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(slices.Clone(unverified), constantOf(given), in(instr.SUSPEND, 0), in(instr.REF_NULL), in(instr.RETURN)))
-				prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CONT_NEW), in(instr.RESUME, 1, 0, 1, 3), in(instr.BR, 1), in(instr.DROP)}, 3), program.WithConstants(types.String("s"), fn), program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithTags(tag))
+				fn := types.NewFunction(&types.FunctionType{Returns: []types.Type{types.TypeAny()}}, nil, append(unverified(2), constantOf(given), in(instr.SUSPEND, 0), in(instr.REF_NULL), in(instr.RETURN)))
+				prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CONT_NEW), in(instr.RESUME, 1, 0, 1, 3), in(instr.BR, 1), in(instr.DROP)}, 3), program.WithConstants(types.String("s"), fn, inert), program.WithTags(tag))
 				require.NoError(t, program.Verify(prog))
 				// Native code is in place from the third run.
 				want := outcomesOver(t, 5, prog, tierOptions["stack"]...)
@@ -23042,8 +23514,8 @@ func TestInterpreter_Run(t *testing.T) {
 			for _, code := range []instr.Opcode{instr.CALL, instr.RETURN_CALL} {
 				t.Run(fmt.Sprintf("%s in %s", instr.TypeOf(code).Mnemonic, tier), func(t *testing.T) {
 					build := func(addr int) *interp.Interpreter {
-						caller := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(unverified), in(instr.I32_CONST, uint64(addr)), in(code), in(instr.RETURN)))
-						return interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(callee, caller), program.WithTypes(types.NewArrayType(types.TypeAny()))), opts...)
+						caller := types.NewFunction(&types.FunctionType{}, nil, append(unverified(2), in(instr.I32_CONST, uint64(addr)), in(code), in(instr.RETURN)))
+						return interp.MustNew(program.New([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, program.WithConstants(callee, caller, inert)), opts...)
 					}
 					probe := build(0)
 					defer probe.Close()
@@ -23068,12 +23540,12 @@ func TestInterpreter_Run(t *testing.T) {
 
 	t.Run("counts a reference in a slot declared a scalar", func(t *testing.T) {
 		in := instr.MustNew
-		local := types.NewFunction(&types.FunctionType{}, []types.Type{types.TypeI32()}, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.LOCAL_SET, 0), in(instr.LOCAL_GET, 0), in(instr.LOCAL_TEE, 0), in(instr.DROP), in(instr.LOCAL_GET, 0), in(instr.DROP), in(instr.RETURN)))
-		global := types.NewFunction(&types.FunctionType{}, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.GLOBAL_SET, 0), in(instr.GLOBAL_GET, 0), in(instr.GLOBAL_TEE, 0), in(instr.DROP), in(instr.GLOBAL_GET, 0), in(instr.DROP), in(instr.I32_CONST, 0), in(instr.GLOBAL_SET, 0), in(instr.RETURN)))
+		local := types.NewFunction(&types.FunctionType{}, []types.Type{types.TypeI32()}, append(unverified(2), in(instr.CONST_GET, 0), in(instr.LOCAL_SET, 0), in(instr.LOCAL_GET, 0), in(instr.LOCAL_TEE, 0), in(instr.DROP), in(instr.LOCAL_GET, 0), in(instr.DROP), in(instr.RETURN)))
+		global := types.NewFunction(&types.FunctionType{}, nil, append(unverified(2), in(instr.CONST_GET, 0), in(instr.GLOBAL_SET, 0), in(instr.GLOBAL_GET, 0), in(instr.GLOBAL_TEE, 0), in(instr.DROP), in(instr.GLOBAL_GET, 0), in(instr.DROP), in(instr.I32_CONST, 0), in(instr.GLOBAL_SET, 0), in(instr.RETURN)))
 		for tier, opts := range tierOptions {
 			for slot, fn := range map[string]*types.Function{"local": local, "global": global} {
 				t.Run(slot+" in "+tier, func(t *testing.T) {
-					vm := interp.MustNew(program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), fn), program.WithTypes(types.NewArrayType(types.TypeAny())), program.WithGlobals(types.TypeI32())), opts...)
+					vm := interp.MustNew(program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 1), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), fn, inert), program.WithGlobals(types.TypeI32())), opts...)
 					defer vm.Close()
 					text, err := vm.Const(0)
 					require.NoError(t, err)
@@ -23160,18 +23632,18 @@ func TestInterpreter_Run(t *testing.T) {
 		i32, ref := types.TypeI32(), types.TypeAny()
 		two := &types.FunctionType{Returns: []types.Type{i32, i32}}
 		none := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{in(instr.RETURN)})
-		tail := types.NewFunction(two, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 1), in(instr.RETURN_CALL)))
-		start := len(instr.Marshal(unverified))
+		tail := types.NewFunction(two, nil, append(unverified(5), in(instr.CONST_GET, 1), in(instr.RETURN_CALL)))
+		start := len(instr.Marshal(unverified(5)))
 		drops := []instr.Instruction{in(instr.DROP), in(instr.DROP), in(instr.UNREACHABLE)}
 		for name, callee := range map[string]*types.Function{
-			"past an array.new":                   types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append(slices.Clone(unverified), drops...)),
+			"past an untyped call":                types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append(unverified(5), drops...)),
 			"after fewer results of a tail call":  types.NewFunction(&types.FunctionType{Params: []types.Type{ref}}, nil, append([]instr.Instruction{in(instr.CONST_GET, 2), in(instr.CALL)}, drops...)),
 			"after fewer results of its argument": types.NewFunction(&types.FunctionType{Params: []types.Type{two}}, nil, append([]instr.Instruction{in(instr.LOCAL_GET, 0), in(instr.CALL)}, drops...)),
 		} {
 			// The handler finds its two operands and the error.
-			caller := types.NewFunction(&types.FunctionType{Returns: []types.Type{ref}}, nil, append(slices.Clone(unverified), in(instr.CONST_GET, 0), in(instr.CONST_GET, 0), in(instr.CONST_GET, 1), in(instr.CONST_GET, 3), in(instr.CALL), in(instr.UNREACHABLE), in(instr.SWAP), in(instr.DROP), in(instr.SWAP), in(instr.DROP), in(instr.RETURN)))
+			caller := types.NewFunction(&types.FunctionType{Returns: []types.Type{ref}}, nil, append(unverified(5), in(instr.CONST_GET, 0), in(instr.CONST_GET, 0), in(instr.CONST_GET, 1), in(instr.CONST_GET, 3), in(instr.CALL), in(instr.UNREACHABLE), in(instr.SWAP), in(instr.DROP), in(instr.SWAP), in(instr.DROP), in(instr.RETURN)))
 			caller.Handlers = []instr.Handler{{Start: start + 6, End: start + 13, Catch: start + 14, Depth: 2}}
-			prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 4), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), none, tail, callee, caller), program.WithTypes(types.NewArrayType(ref)))
+			prog := program.New(slices.Repeat([]instr.Instruction{in(instr.CONST_GET, 4), in(instr.CALL)}, 3), program.WithConstants(types.String("s"), none, tail, callee, caller, inert))
 			require.NoError(t, program.Verify(prog))
 			for tier, opts := range tierOptions {
 				t.Run(name+" in "+tier, func(t *testing.T) {
@@ -26674,7 +27146,7 @@ func TestInterpreter_Copy(t *testing.T) {
 	makeCont := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
 	makeClosure := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{closureType}}).Append(
-		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CLOSURE_NEW, 2), instr.MustNew(instr.RETURN)).MustBuild()
 	// makeEcho returns a fresh continuation over echo; makeHost one over a host
 	// function that returns 4.
 	makeEcho := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
@@ -28147,7 +28619,7 @@ func FuzzMapIterParity(f *testing.F) {
 		for _, op := range ops {
 			b.Emit(instr.I32_CONST, uint64(op))
 		}
-		b.Emit(instr.I32_CONST, uint64(len(ops))).Emit(instr.ARRAY_NEW, 0).Emit(instr.LOCAL_SET, opsAt)
+		b.Emit(instr.ARRAY_NEW, 0, uint64(len(ops))).Emit(instr.LOCAL_SET, opsAt)
 		b.Emit(instr.I32_CONST, 8).Emit(instr.MAP_NEW_DEFAULT, 1).Emit(instr.LOCAL_SET, mapAt)
 		walk, step, got, done, last, final, settled := b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label(), b.Label()
 		b.Bind(walk)
@@ -28964,7 +29436,7 @@ func closureFromNative(t *testing.T) *program.Program {
 		MustBuild()
 	gb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny(), types.TypeI32())
 	loop, done := gb.Label(), gb.Label()
-	gb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 1))
+	gb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.LOCAL_SET, 1))
 	gb.Bind(loop).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 64), instr.MustNew(instr.I32_GE_S)).BrIf(done)
 	gb.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP))
 	gb.Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2)).Br(loop)
@@ -28980,7 +29452,7 @@ func closureSite(t *testing.T) *program.Program {
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
-	b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 1)
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(50)).Emit(instr.I32_GE_S).BrIf(done)

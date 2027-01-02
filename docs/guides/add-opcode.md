@@ -60,6 +60,7 @@ A value signature reads:
 | a heap object type | the object a ref names; several functions of one opcode become a type switch, and no match is `ErrTypeMismatch` |
 | `types.Boxed` | the word itself |
 | result: a scalar, `types.Value`, `types.Boxed` | boxed; allocated; stored as it is, owned by the caller |
+| result: the type of the first operand, for an opcode that pushes nothing | the object that operand refers to from then on; such a function returns no error |
 | second result `bool`; last result `error` | an `i1` pushed on top; the trap |
 
 A value function `MUST` borrow its operands and never release one, retain what it stores, and leave everything as it was when it returns a trap or panics. A function generic over `types.Scalar` is one operation per typed array.

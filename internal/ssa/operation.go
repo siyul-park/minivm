@@ -17,10 +17,10 @@ type Operation struct {
 	Slot Slot
 	// Const is the value for OpConst: the result type's native word (i1 0/1,
 	// i8/i32/f32 a zero-extended 32-bit lane, i64/f64 the full 64 bits, ref a
-	// types.Boxed word). An OpExec of a *.iter and an OpNext hold the index of
-	// the walker's tag in the program's tag table, an OpCall of FormResume
-	// the tags its prompt delivers, bit t for the tag at index t, and an
-	// OpCall of FormSuspend the index of its tag.
+	// types.Boxed word). An OpExec of an Immediate opcode holds that operand,
+	// an OpNext the index of the walker's tag in the program's tag table, an
+	// OpCall of FormResume the tags its prompt delivers, bit t for the tag at
+	// index t, and an OpCall of FormSuspend the index of its tag.
 	Const uint64
 	// Shape is the admitted specialization.
 	Shape Shape
@@ -468,6 +468,17 @@ var effects = [OpNext + 1]effect{
 	OpMapSet:           {reads: instr.Heap, writes: instr.Heap},
 	OpMapDelete:        {reads: instr.Heap, writes: instr.Heap},
 	OpNext:             {reads: instr.Heap, writes: instr.Heap, traps: true},
+}
+
+// Immediate reports whether an OpExec of code holds code's one immediate
+// operand in Const: the tag of a *.iter, or the constant of a closure.new.
+func Immediate(code instr.Opcode) bool {
+	switch code {
+	case instr.CLOSURE_NEW, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER:
+		return true
+	default:
+		return false
+	}
 }
 
 // Reads returns the machine parts o reads. OpLoad and OpStore touch the

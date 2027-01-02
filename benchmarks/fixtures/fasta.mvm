@@ -95,45 +95,41 @@
 	0014:	local.get 0x04
 	0016:	local.get 0x02
 	0018:	i32.ge_s
-	0019:	br_if L0106
+	0019:	br_if L0094
 	0022:	local.get 0x00
 	0024:	local.get 0x01
 	0026:	local.get 0x03
 	0028:	array.get
-	0029:	i32.const 0x00000001
-	0034:	array.append
-	0035:	drop
-	0036:	local.get 0x03
-	0038:	i32.const 0x00000001
-	0043:	i32.add
-	0044:	local.set 0x03
-	0046:	local.get 0x03
-	0048:	local.get 0x01
-	0050:	array.len
-	0051:	i32.ne
-	0052:	br_if L0062
-	0055:	i32.const 0x00000000
-	0060:	local.set 0x03
-	L0062:
-	0062:	local.get 0x04
-	0064:	i32.const 0x0000003C
-	0069:	i32.rem_s
-	0070:	i32.const 0x0000003B
-	0075:	i32.ne
-	0076:	br_if L0093
-	0079:	local.get 0x00
-	0081:	i32.const 0x0000000A
-	0086:	i32.const 0x00000001
-	0091:	array.append
-	0092:	drop
-	L0093:
-	0093:	local.get 0x04
-	0095:	i32.const 0x00000001
-	0100:	i32.add
-	0101:	local.set 0x04
-	0103:	br L0014
-	L0106:
-	0106:	return
+	0029:	array.append
+	0030:	local.get 0x03
+	0032:	i32.const 0x00000001
+	0037:	i32.add
+	0038:	local.set 0x03
+	0040:	local.get 0x03
+	0042:	local.get 0x01
+	0044:	array.len
+	0045:	i32.ne
+	0046:	br_if L0056
+	0049:	i32.const 0x00000000
+	0054:	local.set 0x03
+	L0056:
+	0056:	local.get 0x04
+	0058:	i32.const 0x0000003C
+	0063:	i32.rem_s
+	0064:	i32.const 0x0000003B
+	0069:	i32.ne
+	0070:	br_if L0081
+	0073:	local.get 0x00
+	0075:	i32.const 0x0000000A
+	0080:	array.append
+	L0081:
+	0081:	local.get 0x04
+	0083:	i32.const 0x00000001
+	0088:	i32.add
+	0089:	local.set 0x04
+	0091:	br L0014
+	L0094:
+	0094:	return
 0004:	func([]i32, []i32, []f64, []i32, i32)
 	i32
 	0000:	i32.const 0x00000000
@@ -142,7 +138,7 @@
 	0007:	local.get 0x05
 	0009:	local.get 0x04
 	0011:	i32.ge_s
-	0012:	br_if L0091
+	0012:	br_if L0079
 	0015:	local.get 0x00
 	0017:	local.get 0x02
 	0019:	local.get 0x01
@@ -152,28 +148,24 @@
 	0035:	call
 	0036:	const.get 0x0002
 	0039:	call
-	0040:	i32.const 0x00000001
-	0045:	array.append
-	0046:	drop
-	0047:	local.get 0x05
-	0049:	i32.const 0x0000003C
-	0054:	i32.rem_s
-	0055:	i32.const 0x0000003B
-	0060:	i32.ne
-	0061:	br_if L0078
-	0064:	local.get 0x00
-	0066:	i32.const 0x0000000A
-	0071:	i32.const 0x00000001
-	0076:	array.append
-	0077:	drop
-	L0078:
-	0078:	local.get 0x05
-	0080:	i32.const 0x00000001
-	0085:	i32.add
-	0086:	local.set 0x05
-	0088:	br L0007
-	L0091:
-	0091:	return
+	0040:	array.append
+	0041:	local.get 0x05
+	0043:	i32.const 0x0000003C
+	0048:	i32.rem_s
+	0049:	i32.const 0x0000003B
+	0054:	i32.ne
+	0055:	br_if L0066
+	0058:	local.get 0x00
+	0060:	i32.const 0x0000000A
+	0065:	array.append
+	L0066:
+	0066:	local.get 0x05
+	0068:	i32.const 0x00000001
+	0073:	i32.add
+	0074:	local.set 0x05
+	0076:	br L0007
+	L0079:
+	0079:	return
 0005:	func() i32
 	[]i32
 	[]i32

@@ -80,7 +80,7 @@ A function's **native entries** are its start and each loop header. Each is one 
 | `THROW` or `UNREACHABLE` | its `exec`, then an `unreachable` terminator (`ssa.TermUnreachable`): the trap never returns, so the span, in a function or in module code, neither returns nor completes. It passes, releases, and boxes nothing, holds no state, and claims no result count; native code emits nothing for it |
 | `STRUCT_SET` of a constant field of a declared struct type | `guard.shape` of that type, shared with a read of it, and `struct.set` with the type and the field's kind (`Operation.Shape`): lowering converts the value to the kind as `SetField` does and reads no type. Without them it compares the field's kind at run time and deopts on another |
 | `ARRAY_SLICE` of an array of a declared type of scalars | `guard.shape` of its element kind, shared with a read of it, and an `exec` whose shape names the bins of the result (`transform.ScalarArrays`): lowering takes an array of the slice's length from them (Reserve) and copies the elements; an empty bin and a range out of bounds bridge before anything is written |
-| `ARRAY_APPEND` to an array of a declared type | `guard.shape` of its element kind, shared with a read of it, and an `exec` with that shape (`Operation.Shape`): lowering writes the values into the spare capacity and grows the slice header's length, and bridges before writing anything when there is no room |
+| `ARRAY_APPEND` to an array of a declared type | `guard.shape` of its element kind, shared with a read of it, and an `exec` with that shape (`Operation.Shape`): an `i64` for a `ref` element passes `box` first, since a `Close` its allocation runs may change the array; lowering writes the value into the spare capacity, a `ref` element adopting it, and grows the slice header's length, and bridges before writing anything when there is no room |
 | any other modelled opcode | its operation, by `transform/opcode.go`; an opcode it does not map is an `exec` |
 
 | Join | Rule |
@@ -90,7 +90,7 @@ A function's **native entries** are its start and each loop header. Each is one 
 
 | Cannot translate | Result |
 |---|---|
-| a result of unknown kind (`error.get`; an array, struct, or map read of no declared type); a count not constant; a `CALL` or `CLOSURE_NEW` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a result of unknown kind (`error.get`; an array, struct, or map read of no declared type); a `CALL` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
 | a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
 | a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, at the cost of entering and materializing; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
 | a join or edge that cannot merge | declines the unit |
@@ -115,7 +115,7 @@ A `CALL` whose callee is a closure carries the closure's `ssa.Shape` (function, 
 
 | Callee | Resolution |
 |---|---|
-| a `CLOSURE_NEW` over a constant function in the same unit, on the stack or in a local no path re-stores before the call | static: no guard; an OSR unit knows no closure built before its header |
+| a `CLOSURE_NEW` in the same unit, on the stack or in a local no path re-stores before the call | static: no guard; an OSR unit knows no closure built before its header |
 | a closure recorded at the site's feedback | `guard.shape` on the operand: a `*types.Closure` over the function, of its type, holding at least its captures |
 
 A local- or constant-backed callee is lent: the call neither retains nor releases it. Feedback records a callee's function type with it: a site keeps the type its several callees share until one of another type is seen. Closure feedback is recorded only where Go already runs: an `ExitCall` of a closure call records its callee and counts its entry, since the stack-code closure `CALL` has no native hook, so a site of a closure no native code has called looks never run.

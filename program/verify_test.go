@@ -99,25 +99,9 @@ func TestVerify(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(captures...).Append(instr.MustNew(instr.RETURN)).MustBuild()
 		return assemble(func(b *program.Builder) {
 			push(b)
-			b.ConstGet(fn).Emit(instr.CLOSURE_NEW)
+			b.Emit(instr.CLOSURE_NEW, uint64(b.Const(fn)))
 		})
 	}
-	// Builds a closure over whichever of two functions the branch leaves; the
-	// i32 it captures fits either.
-	either := func() *program.Program {
-		first := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-		second := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-		return assemble(func(b *program.Builder) {
-			other, join := b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).BrIf(other)
-			b.ConstGet(first).Br(join)
-			b.Bind(other)
-			b.ConstGet(second)
-			b.Bind(join)
-			b.Emit(instr.CLOSURE_NEW)
-		})
-	}
-
 	// Builds a program that leaves what operand emits in local 0 of type local.
 	store := func(op instr.Opcode, local types.Type, operand func(b *program.Builder)) *program.Program {
 		return assemble(func(b *program.Builder) {
@@ -157,13 +141,6 @@ func TestVerify(t *testing.T) {
 		prog, err := body.Build()
 		require.NoError(t, err)
 		return program.New(nil, program.WithConstants(types.NewFunction(&types.FunctionType{Returns: i32s}, nil, instr.Unmarshal(prog.Code))), program.WithTypes(prog.Types...))
-	}
-	// Counting builds an array of as many elements as tee leaves of count in an i8.
-	counting := func(tee instr.Opcode, count uint64) *program.Program {
-		b := program.NewBuilder()
-		b.Locals(types.TypeI8()).Globals(types.TypeI8())
-		b.Emit(instr.I32_CONST, count).Emit(tee, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.DROP)
-		return b.MustBuild()
 	}
 	// Tail calls a function of the given results from one that declares an i32.
 	tailing := func(returns []types.Type) *program.Program {
@@ -395,23 +372,47 @@ func TestVerify(t *testing.T) {
 			wantErr: program.ErrTypeMismatch,
 		},
 		{
-			// ARRAY_APPEND is variable-arity, so the verifier treats it as
-			// indeterminate (stopping dataflow); ARRAY_DELETE/ARRAY_SLICE verify
-			// by their fixed operand kinds.
 			name: "valid/array mutation",
 			prog: program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
+				instr.MustNew(instr.DUP),
 				instr.MustNew(instr.I32_CONST, 10),
-				instr.MustNew(instr.I32_CONST, 1),
 				instr.MustNew(instr.ARRAY_APPEND),
+				instr.MustNew(instr.DUP),
+				instr.MustNew(instr.I32_CONST, 0),
+				instr.MustNew(instr.ARRAY_DELETE),
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.I32_CONST, 1),
 				instr.MustNew(instr.ARRAY_SLICE),
+				instr.MustNew(instr.DROP),
+			}, program.WithTypes(types.NewArrayType(types.TypeI32()))),
+		},
+		{
+			name: "stack/array.delete leaves nothing",
+			prog: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 1),
+				instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
 				instr.MustNew(instr.I32_CONST, 0),
 				instr.MustNew(instr.ARRAY_DELETE),
 				instr.MustNew(instr.DROP),
 			}, program.WithTypes(types.NewArrayType(types.TypeI32()))),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name:    "stack/array append underflow",
+			prog:    program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_APPEND)}),
+			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "types/array.append of a value the declared element refuses",
+			prog: program.New([]instr.Instruction{
+				instr.MustNew(instr.I32_CONST, 0),
+				instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
+				f32,
+				instr.MustNew(instr.ARRAY_APPEND),
+			}, program.WithTypes(types.NewArrayType(types.TypeI32()))),
+			wantErr: program.ErrTypeMismatch,
 		},
 		{
 			name:    "stack/array delete underflow",
@@ -568,17 +569,23 @@ func TestVerify(t *testing.T) {
 			wantSlot: 1,
 		},
 		{
-			name: "counts/array.new takes its constant count of elements",
+			name: "counts/array.new takes its count of elements",
 			prog: assemble(func(b *program.Builder) {
-				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())))
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())), 2)
 			}),
 			wantErr: program.ErrStackUnderflow,
+		},
+		{
+			name: "counts/array.new of no element at any height",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())), 0).Emit(instr.DROP).Emit(instr.DROP)
+			}),
 		},
 		{
 			name: "counts/array.new leaves an array of its type",
 			prog: assemble(func(b *program.Builder) {
 				b.Globals(types.TypeI32())
-				b.Emit(instr.CONST_GET, uint64(b.Const(types.I32(0)))).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
+				b.Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())), 0).Emit(instr.GLOBAL_SET, 0)
 			}),
 			wantErr: program.ErrTypeMismatch,
 		},
@@ -586,36 +593,67 @@ func TestVerify(t *testing.T) {
 			name: "counts/map.new takes a key and a value per entry",
 			prog: assemble(func(b *program.Builder) {
 				typ := uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeI32())))
-				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, typ)
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 2).Emit(instr.MAP_NEW, typ, 2)
 			}),
 			wantErr: program.ErrStackUnderflow,
 		},
 		{
-			name: "counts/array.append leaves its array, which a loop must drop",
+			name: "valid/a select of an any value and a reference stays any",
+			prog: assemble(func(b *program.Builder) {
+				ints, table := uint64(b.Type(types.TypeI32Array())), uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeI32())))
+				b.Locals(types.TypeAny(), types.TypeI32())
+				value := func() { b.Emit(instr.LOCAL_GET, 0).Emit(instr.REF_NULL).Emit(instr.LOCAL_GET, 1).Emit(instr.SELECT) }
+				value()
+				b.Emit(instr.ARRAY_NEW, ints, 1).Emit(instr.DROP)
+				value()
+				value()
+				b.Emit(instr.MAP_NEW, table, 1).Emit(instr.DROP)
+			}),
+		},
+		{
+			name: "types/array.new of an element the declared one refuses",
+			prog: assemble(func(b *program.Builder) {
+				b.Emit(instr.I32_CONST, 1).Emit(instr.F32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array())), 3)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "types/map.new of a key the declared one refuses",
+			prog: assemble(func(b *program.Builder) {
+				typ := uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeF32())))
+				b.Emit(instr.I32_CONST, 1).Emit(instr.F32_CONST, 0).Emit(instr.F32_CONST, 0).Emit(instr.F32_CONST, 0).Emit(instr.MAP_NEW, typ, 2)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "types/map.new of a value the declared one refuses",
+			prog: assemble(func(b *program.Builder) {
+				typ := uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeF32())))
+				b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, typ, 1)
+			}),
+			wantErr: program.ErrTypeMismatch,
+		},
+		{
+			name: "types/map.new takes its entries in key then value order",
+			prog: assemble(func(b *program.Builder) {
+				typ := uint64(b.Type(types.NewMapType(types.TypeI32(), types.TypeF32())))
+				b.Emit(instr.I32_CONST, 1).Emit(instr.F32_CONST, 0).Emit(instr.I32_CONST, 2).Emit(instr.F32_CONST, 0).Emit(instr.MAP_NEW, typ, 2).Emit(instr.DROP)
+			}),
+		},
+		{
+			name: "valid/array.append in a loop leaves nothing",
 			prog: assemble(func(b *program.Builder) {
 				loop := b.Label()
 				b.Locals(types.TypeI32Array())
-				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Br(loop)
+				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.ARRAY_APPEND).Br(loop)
 			}),
-			wantErr: program.ErrStackMismatch,
 		},
 		{
-			name: "valid/array.append in a loop that drops its array",
+			name: "types/array.append with a count",
 			prog: assemble(func(b *program.Builder) {
 				loop := b.Label()
 				b.Locals(types.TypeI32Array())
 				b.Bind(loop).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 7).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_APPEND).Emit(instr.DROP).Br(loop)
-			}),
-		},
-		{
-			name: "counts/paths of one count join into it",
-			prog: assemble(func(b *program.Builder) {
-				els, end := b.Label(), b.Label()
-				b.Locals(types.TypeI32()).Globals(types.TypeI32())
-				b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_GET, 0).BrIf(els)
-				b.Emit(instr.I32_CONST, 1).Br(end)
-				b.Bind(els).Emit(instr.I32_CONST, 1)
-				b.Bind(end).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
 			}),
 			wantErr: program.ErrTypeMismatch,
 		},
@@ -623,26 +661,26 @@ func TestVerify(t *testing.T) {
 			name: "valid/array.new of another type traps before what follows",
 			prog: assemble(func(b *program.Builder) {
 				b.Globals(types.TypeI32Array())
-				b.Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+				b.Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType())), 0).Emit(instr.GLOBAL_SET, 0)
 			}),
 		},
 		{
 			name: "valid/map.new of another type traps before what follows",
 			prog: assemble(func(b *program.Builder) {
 				b.Globals(types.TypeI32Array())
-				b.Emit(instr.I32_CONST, 0).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType()))).Emit(instr.GLOBAL_SET, 0)
+				b.Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType())), 0).Emit(instr.GLOBAL_SET, 0)
 			}),
 		},
 		{
 			name: "valid/array.new of another type traps before it takes its operands",
 			prog: assemble(func(b *program.Builder) {
-				b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType())))
+				b.Emit(instr.ARRAY_NEW, uint64(b.Type(types.NewStructType())), 1)
 			}),
 		},
 		{
 			name: "valid/map.new of another type traps before it takes its operands",
 			prog: assemble(func(b *program.Builder) {
-				b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType())))
+				b.Emit(instr.MAP_NEW, uint64(b.Type(types.NewStructType())), 1)
 			}),
 		},
 		{
@@ -650,16 +688,9 @@ func TestVerify(t *testing.T) {
 			prog: assemble(func(b *program.Builder) {
 				b.Globals(types.TypeI32())
 				fn := types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.RETURN).MustBuild()
-				b.Emit(instr.CONST_GET, uint64(b.Const(fn))).Emit(instr.CLOSURE_NEW).Emit(instr.GLOBAL_SET, 0)
+				b.Emit(instr.CLOSURE_NEW, uint64(b.Const(fn))).Emit(instr.GLOBAL_SET, 0)
 			}),
 			wantErr: program.ErrTypeMismatch,
-		},
-		{
-			name: "valid/a computed count stops the dataflow",
-			prog: assemble(func(b *program.Builder) {
-				b.Locals(types.TypeI32()).Globals(types.TypeI32())
-				b.Emit(instr.LOCAL_GET, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.GLOBAL_SET, 0)
-			}),
 		},
 		{
 			name: "valid/array.new with several elements before a merge",
@@ -668,7 +699,7 @@ func TestVerify(t *testing.T) {
 				typ := uint64(b.Type(types.TypeI32Array()))
 				b.Emit(instr.I32_CONST, 0).BrIf(els)
 				b.Emit(instr.I32_CONST, 10).Emit(instr.I32_CONST, 20).Emit(instr.I32_CONST, 30)
-				b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW, typ)
+				b.Emit(instr.ARRAY_NEW, typ, 3)
 				b.Br(end)
 				b.Bind(els).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, typ)
 				b.Bind(end).Emit(instr.DROP)
@@ -1273,10 +1304,6 @@ func TestVerify(t *testing.T) {
 		{name: "return/an unknown value", prog: returning(unknown)},
 		{name: "return/no value", prog: returning(func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
 		{name: "return/top-level code has no results", prog: program.New([]instr.Instruction{f32, instr.MustNew(instr.RETURN)})},
-		{name: "array.new/a count local.tee converts to 0", prog: counting(instr.LOCAL_TEE, 256)},
-		{name: "array.new/a count global.tee converts to 0", prog: counting(instr.GLOBAL_TEE, 256)},
-		{name: "array.new/a count local.tee converts to 1", prog: counting(instr.LOCAL_TEE, 257), wantErr: program.ErrStackUnderflow},
-		{name: "array.new/a count global.tee converts to 1", prog: counting(instr.GLOBAL_TEE, 257), wantErr: program.ErrStackUnderflow},
 		{name: "return_call/matching results", prog: tailing(i32s)},
 		{name: "return_call/a result of another narrow kind", prog: tailing([]types.Type{types.TypeI8()}), wantErr: program.ErrTypeMismatch},
 		{name: "return_call/a result of another type", prog: tailing([]types.Type{types.TypeF32()}), wantErr: program.ErrTypeMismatch},
@@ -1311,7 +1338,6 @@ func TestVerify(t *testing.T) {
 		{name: "closures/a scalar for a capture of type any", prog: closure([]types.Type{types.TypeAny()}, func(b *program.Builder) {
 			b.Emit(instr.I32_CONST, 1)
 		})},
-		{name: "closures/a callee that two paths leave differently", prog: either()},
 		{name: "closures/captures in swapped order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
 			b.Emit(instr.F64_CONST, 0).Emit(instr.I32_CONST, 1)
 		}), wantErr: program.ErrTypeMismatch},
@@ -1321,8 +1347,10 @@ func TestVerify(t *testing.T) {
 		{name: "closures/a new array of another type for a capture", prog: assemble(func(b *program.Builder) {
 			typ := b.Type(types.NewArrayType(types.TypeAny()))
 			fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32Array()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).ConstGet(fn).Emit(instr.CLOSURE_NEW)
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.CLOSURE_NEW, uint64(b.Const(fn)))
 		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a constant that is no function", prog: program.New([]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 0)}, program.WithConstants(types.String("s"))), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a constant past the pool", prog: program.New([]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 1)}, program.WithConstants(types.String("s"))), wantErr: program.ErrIndexOutOfRange},
 		{name: "closures/a capture too few", prog: closure([]types.Type{types.TypeI32()}, func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
 	}...)
 
