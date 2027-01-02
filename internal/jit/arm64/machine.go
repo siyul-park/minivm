@@ -40,6 +40,8 @@ type Machine struct {
 	views map[ssa.Value]array
 	// bounds is the index register and view each OpArrayBound result names.
 	bounds map[ssa.Value]bound
+	// keys is the OpStructKey each of its results names.
+	keys map[ssa.Value]ssa.Operation
 	// upvals holds the activation's upvals base once Prologue loads it
 	// (Layout.Upvals); upval slots address it.
 	upvals asm.VReg
@@ -183,6 +185,7 @@ func (m *Machine) Prologue(a *asm.Assembler, s compile.Driver, l compile.Layout,
 	*m = Machine{
 		Assembler: a, Driver: s, fn: l, layout: l.Continuation, temp: -1, end: a.Label(), entry: a.Label(),
 		guards: map[ssa.Value]ssa.Shape{}, views: map[ssa.Value]array{}, bounds: map[ssa.Value]bound{},
+		keys: map[ssa.Value]ssa.Operation{},
 	}
 	m.Bind(m.entry)
 	m.activate()
