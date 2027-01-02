@@ -158,6 +158,13 @@ func TestVerify(t *testing.T) {
 		require.NoError(t, err)
 		return program.New(nil, program.WithConstants(types.NewFunction(&types.FunctionType{Returns: i32s}, nil, instr.Unmarshal(prog.Code))), program.WithTypes(prog.Types...))
 	}
+	// Counting builds an array of as many elements as tee leaves of count in an i8.
+	counting := func(tee instr.Opcode, count uint64) *program.Program {
+		b := program.NewBuilder()
+		b.Locals(types.TypeI8()).Globals(types.TypeI8())
+		b.Emit(instr.I32_CONST, count).Emit(tee, 0).Emit(instr.ARRAY_NEW, uint64(b.Type(types.TypeI32Array()))).Emit(instr.DROP)
+		return b.MustBuild()
+	}
 	// Tail calls a function of the given results from one that declares an i32.
 	tailing := func(returns []types.Type) *program.Program {
 		callee := function(nil, returns, func(b *types.FunctionBuilder) { b.Emit(instr.UNREACHABLE) })
@@ -1266,7 +1273,12 @@ func TestVerify(t *testing.T) {
 		{name: "return/an unknown value", prog: returning(unknown)},
 		{name: "return/no value", prog: returning(func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
 		{name: "return/top-level code has no results", prog: program.New([]instr.Instruction{f32, instr.MustNew(instr.RETURN)})},
-		{name: "return_call/matching results", prog: tailing([]types.Type{types.TypeI8()})},
+		{name: "array.new/a count local.tee converts to 0", prog: counting(instr.LOCAL_TEE, 256)},
+		{name: "array.new/a count global.tee converts to 0", prog: counting(instr.GLOBAL_TEE, 256)},
+		{name: "array.new/a count local.tee converts to 1", prog: counting(instr.LOCAL_TEE, 257), wantErr: program.ErrStackUnderflow},
+		{name: "array.new/a count global.tee converts to 1", prog: counting(instr.GLOBAL_TEE, 257), wantErr: program.ErrStackUnderflow},
+		{name: "return_call/matching results", prog: tailing(i32s)},
+		{name: "return_call/a result of another narrow kind", prog: tailing([]types.Type{types.TypeI8()}), wantErr: program.ErrTypeMismatch},
 		{name: "return_call/a result of another type", prog: tailing([]types.Type{types.TypeF32()}), wantErr: program.ErrTypeMismatch},
 		{name: "return_call/a result too few", prog: tailing(nil), wantErr: program.ErrTypeMismatch},
 		{name: "return_call/a result too many", prog: tailing([]types.Type{types.TypeI32(), types.TypeI32()}), wantErr: program.ErrTypeMismatch},

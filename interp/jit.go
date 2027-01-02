@@ -1426,7 +1426,7 @@ func toWord(i *Interpreter, kind types.Kind, v types.Boxed) uint64 {
 	case types.KindRef:
 		return uint64(v)
 	default:
-		return v.Word()
+		return narrow(kind, v).Word()
 	}
 }
 

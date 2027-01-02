@@ -426,7 +426,14 @@ func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
 		return nil
 	}
 	i.drop(i.stack[base:top])
-	copy(i.stack[base:base+returns], results)
+	// Results that are already the words registers hold need no more than the
+	// frame; an i64, or a result of another kind, takes the general way.
+	ready := true
+	for j, k := range n.link.gives {
+		w := narrow(k, results[j])
+		i.stack[base+j] = w
+		ready = ready && k != types.KindI64 && (k == types.KindRef || w.Kind() == k)
+	}
 	i.sp = base + returns
 	if i.fr != f {
 		return nil
@@ -436,12 +443,8 @@ func (n *node) host(i *Interpreter, fn *HostFunction, base, top int) *node {
 	if f.ip += int(n.width); i.left <= 0 {
 		return nil
 	}
-	// Results that are already the words registers hold need no more than the
-	// frame; an i64, or a result of another kind, takes the general way.
-	for j, k := range n.link.gives {
-		if k == types.KindI64 || k != types.KindRef && i.stack[base+j].Kind() != k {
-			return n.rejoin(i)
-		}
+	if !ready {
+		return n.rejoin(i)
 	}
 	i.regs = newWindow(i.stack, f.bp)
 	f.phase = standing
@@ -1064,7 +1067,9 @@ func (c *registerCompiler) store(s int) {
 		c.releases(top)
 		c.emit(node{run: regUnbox, kind: declared.Kind(), a: a, dst: dst})
 	case o.loc == inConst:
-		c.emit(node{run: regConst, k: uint64(constant(o.kind, o.imm)), dst: dst})
+		c.emit(node{run: regConst, k: uint64(constant(declared.Kind(), o.imm)), dst: dst})
+	case o.kind != declared.Kind():
+		c.emit(node{run: regFit, kind: declared.Kind(), a: c.read(top), dst: dst})
 	default:
 		c.emit(node{run: regMove, a: c.read(top), dst: dst})
 	}
@@ -1109,6 +1114,13 @@ func (c *registerCompiler) assign(inst instr.Instruction) {
 	if !ok || top < 0 || !c.stack[top].fits(declared) {
 		c.deopt()
 		return
+	}
+	switch o := c.stack[top]; {
+	case o.converts(declared):
+		c.narrow(top, declared)
+	case o.kind == types.KindRef && declared.Kind().Repr() == types.KindI32:
+		c.emit(node{run: regUnbox, low: uint16(top), kind: declared.Kind(), a: c.read(top), dst: c.reg(top)})
+		c.stack[top] = result(declared)
 	}
 	o := c.stack[top]
 	tee := inst.Opcode() == instr.GLOBAL_TEE
@@ -1653,13 +1665,33 @@ func (c *registerCompiler) passes(low int, params []types.Type) bool {
 	return true
 }
 
-// refer boxes the operands from low up that params take as references.
+// refer gives the operands from low up the kinds of params: it boxes those that
+// one takes as a reference and converts a narrow integer of another kind.
 func (c *registerCompiler) refer(low int, params []types.Type) {
 	for j, t := range params {
-		if t.Kind() == types.KindRef && c.stack[low+j].kind != types.KindRef {
+		switch o := c.stack[low+j]; {
+		case t.Kind() == types.KindRef && o.kind != types.KindRef:
 			c.box(low + j)
+		case o.converts(t):
+			c.narrow(low+j, t)
 		}
 	}
+}
+
+// converts reports that a place declared t holds o, which fits it, as an integer
+// of another narrow kind.
+func (o operand) converts(t types.Type) bool {
+	return o.kind != t.Kind() && o.kind != types.KindRef && t.Kind() != types.KindRef && o.fits(t)
+}
+
+// narrow makes operand j the narrow integer a place declared t holds for it.
+func (c *registerCompiler) narrow(j int, t types.Type) {
+	if o := &c.stack[j]; o.loc == inConst {
+		*o = operand{loc: inConst, kind: t.Kind(), typ: t, imm: constant(t.Kind(), o.imm).Word()}
+		return
+	}
+	c.emit(node{run: regFit, kind: t.Kind(), a: c.read(j), dst: c.reg(j)})
+	c.stack[j] = result(t)
 }
 
 // flush puts the operands in [from, to) in their stack positions.

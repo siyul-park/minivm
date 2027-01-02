@@ -1520,7 +1520,7 @@ func TestMachine_Lower(t *testing.T) {
 		for op := ssa.OpIntAdd; op <= ssa.OpIntRotr; op++ {
 			add(of(op, 3, 1, 2))
 		}
-		for _, op := range []ssa.Op{ssa.OpIntClz, ssa.OpIntCtz, ssa.OpIntPopcnt, ssa.OpIntSExt8, ssa.OpIntSExt16, ssa.OpIntSExt32, ssa.OpIntSExt, ssa.OpIntZExt, ssa.OpIntWrap} {
+		for _, op := range []ssa.Op{ssa.OpIntClz, ssa.OpIntCtz, ssa.OpIntPopcnt, ssa.OpIntSExt8, ssa.OpIntSExt16, ssa.OpIntSExt32, ssa.OpIntSExt, ssa.OpIntZExt, ssa.OpIntWrap, ssa.OpIntNarrow} {
 			add(of(op, 3, 1))
 		}
 		add(with(of(ssa.OpIntCmp, 14, 1, 2), ssa.Shape{}, ssa.CondEQ))
@@ -2202,6 +2202,7 @@ func TestMachine_Lower(t *testing.T) {
 		{ssa.OpFloatTrunc, 0, f64, f64, target.FRINTZ}, {ssa.OpFloatNearest, 0, f64, f64, target.FRINTN},
 		{ssa.OpIntSExt, 0, i32, i64, target.SXTW}, {ssa.OpIntZExt, 0, i32, i64, target.UXTW},
 		{ssa.OpIntWrap, 0, i64, i32, target.MOVW},
+		{ssa.OpIntNarrow, 0, i32, ssa.TypeI8, target.SXTB}, {ssa.OpIntNarrow, 0, ssa.TypeI1, i32, target.MOV},
 		{ssa.OpIntSIToFP, 0, i32, f32, target.SCVTF}, {ssa.OpIntUIToFP, 0, i32, f32, target.UCVTF},
 		{ssa.OpIntSIToFP, 0, i32, f64, target.SCVTF}, {ssa.OpIntUIToFP, 0, i32, f64, target.UCVTF},
 		{ssa.OpIntSIToFP, 0, i64, f32, target.SCVTF}, {ssa.OpIntUIToFP, 0, i64, f32, target.UCVTF},
@@ -2222,6 +2223,12 @@ func TestMachine_Lower(t *testing.T) {
 		})
 	}
 	tests = append(tests,
+		test{
+			name: "int.narrow to an i1 tests for zero",
+			regs: regs{1: i32, 2: ssa.TypeI1},
+			op:   exec(ssa.OpIntNarrow, 0, 1),
+			rows: []asm.Instruction{target.CMPI(reg(i32, 1), 0), target.CSET(reg(ssa.TypeI1, 2), target.CondNE)}, lower: true,
+		},
 		test{
 			name: "float.neg f64 negates a positive NaN as BoxedNaN",
 			regs: regs{1: f64, 2: f64},

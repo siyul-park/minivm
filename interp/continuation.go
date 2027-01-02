@@ -269,13 +269,18 @@ func (c *Continuation) fits(tags []*types.Tag, throw bool, takes, gives int) boo
 // exception a throw raises, the params of a body not yet started, else what the
 // tag it suspended with returns.
 func (c *Continuation) arity(tags []*types.Tag, throw bool) int {
-	switch {
-	case throw:
+	if throw {
 		return 1
-	case c.state == fresh:
-		return len(c.Typ.Params)
 	}
-	return len(c.label(tags).Type.Returns)
+	return len(c.takes(tags))
+}
+
+// takes are the types of the values a resume of c that does not throw delivers.
+func (c *Continuation) takes(tags []*types.Tag) []types.Type {
+	if c.state == fresh {
+		return c.Typ.Params
+	}
+	return c.label(tags).Type.Returns
 }
 
 // runs reports whether a resume of c, a throw when throw, runs code: a throw at

@@ -288,6 +288,26 @@ func TestVerify(t *testing.T) {
 		}
 	})
 
+	t.Run("narrows one of i1, i8 and i32 to another only", func(t *testing.T) {
+		for _, tt := range []struct {
+			from, to ssa.Type
+			want     error
+		}{
+			{ssa.TypeI32, ssa.TypeI8, nil}, {ssa.TypeI1, ssa.TypeI32, nil},
+			{ssa.TypeI8, ssa.TypeI8, ssa.ErrType}, {ssa.TypeI64, ssa.TypeI8, ssa.ErrType}, {ssa.TypeI32, ssa.TypeI64, ssa.ErrType},
+		} {
+			b := ssa.New("f")
+			entry := b.Block()
+			state := b.Value(ssa.TypeState)
+			from, to := b.Value(tt.from), b.Value(tt.to)
+			b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpLoad, Slot: ssa.Slot{Index: 0}, Results: []ssa.Value{from}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpIntNarrow, Args: []ssa.Value{from}, State: state, Results: []ssa.Value{to}})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermExit, State: state})
+			require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), tt.want)
+		}
+	})
+
 	t.Run("rejects a bounds guard over a reference", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()

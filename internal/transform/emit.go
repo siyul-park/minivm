@@ -16,6 +16,7 @@ type emitter struct {
 	module    bool
 	declared  []types.Type
 	captures  []types.Type
+	returns   []types.Type
 
 	subst   map[ssa.Value]ssa.Value
 	ops     [][]ssa.Operation
@@ -104,6 +105,9 @@ var spaceOps = [...]struct{ read, write instr.Opcode }{
 
 func emit(m *pass.Manager, function *ssa.Function, constants *pool, module bool, source *types.Function) (emission, bool) {
 	e := &emitter{function: function, constants: constants, module: module, declared: source.Declared(), captures: source.Captures}
+	if source.Typ != nil {
+		e.returns = source.Typ.Returns
+	}
 	if !e.collect() {
 		return emission{}, false
 	}
@@ -325,6 +329,7 @@ func (e *emitter) collect() bool {
 		// The stack holds the walker, never a local.
 		delete(e.homed, step.Args[0])
 	}
+	e.narrows()
 	e.headers()
 	e.refs = e.refTypes()
 	for v, n := range e.uses {
@@ -342,6 +347,37 @@ func (e *emitter) collect() bool {
 		}
 	}
 	return true
+}
+
+// narrows homes the results of int.narrow, which no opcode performs: the local
+// that holds one converts it. One whose only use puts it in a place of its type
+// is converted there.
+func (e *emitter) narrows() {
+	placed := map[ssa.Value]bool{}
+	for id, ops := range e.ops {
+		for _, operation := range ops {
+			if operation.Op != ssa.OpStore {
+				continue
+			}
+			v, t := operation.Args[0], e.slotType(operation.Slot)
+			placed[v] = t != nil && ssa.TypeOf(t.Kind()) == e.function.Type(v)
+		}
+		if term := e.terms[id]; term.Term == ssa.TermReturn {
+			for i, v := range term.Args {
+				placed[v] = ssa.TypeOf(e.returns[i].Kind()) == e.function.Type(v)
+			}
+		}
+	}
+	for _, ops := range e.ops {
+		for _, operation := range ops {
+			if operation.Op != ssa.OpIntNarrow {
+				continue
+			}
+			if v := operation.Results[0]; e.uses[v] > 1 || !placed[v] {
+				e.homed[v] = true
+			}
+		}
+	}
 }
 
 // refTypes returns the static type of each ref value whose definition
@@ -1582,6 +1618,8 @@ func (e *emitter) perform(operation ssa.Operation, index int) bool {
 		}
 	case ssa.OpLoad:
 		e.write(spaceOps[operation.Slot.Space].read, uint64(operation.Slot.Index))
+	case ssa.OpIntNarrow:
+		// The place that takes the result converts it (narrows).
 	case ssa.OpStore:
 		e.write(spaceOps[operation.Slot.Space].write, uint64(operation.Slot.Index))
 	default:

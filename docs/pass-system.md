@@ -30,7 +30,9 @@ An analysis is a `pass.Analysis` variable, and `pass.Manager.Get` returns its re
 
 Each pass owns one policy. Current passes include folding, simplification, promotion, forwarding, CSE, type-test splitting, LICM, bounds-check elimination, DCE, inlining, and state stripping.
 
-`box` (`ssa.OpBox`) is its one scalar argument as an owned boxed reference; a wide i64 becomes a fresh heap cell with count 1. Translation inserts it on an edge whose successor takes a `ref` where the block holds a scalar, because facts of differing kinds join as an owned `ref`. It writes the heap, so CSE and LICM never merge or hoist two boxes. Every stack-code value is already boxed, so `transform.SSAPass` emits a `box` as its argument, and emits `ref.test` and `ref.cast` with their type operand.
+`box` (`ssa.OpBox`) is its one scalar argument as an owned boxed reference; a wide i64 becomes a fresh heap cell with count 1. Translation inserts it on an edge whose successor takes a `ref` where the block holds a scalar, because facts of differing kinds join as an owned `ref`. It writes the heap, so CSE and LICM never merge or hoist two boxes. `int.narrow` (`ssa.OpIntNarrow`) is an `i1`, `i8`, or `i32` as a place declared another of the three holds it (`value-representation.md`). Translation inserts it before each such store, call, and return, so every pass sees a value of the type of its place. `transform.SSAPass` has no opcode for it: a local of the result's type, or the place that takes the result, converts the value.
+
+Every stack-code value is already boxed, so `transform.SSAPass` emits a `box` as its argument, and emits `ref.test` and `ref.cast` with their type operand.
 
 Promotion (`PromotePass`) turns the entry frame's locals into SSA values: block params carry a stored slot across joins, and a load aliases the reaching value. A declared scalar slot promotes always. A static compile (`O3`, the ahead-of-time optimizer) promotes nothing else, since it has no deopt. The speculative pass (`NewSpeculativePromotePass`, which `transform.Speculate`, the JIT's pipeline, runs in its place) also promotes an `any` slot as one scalar kind k:
 

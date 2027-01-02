@@ -44,7 +44,7 @@ Where an operand meets a declared type and both are statically known, they `MUST
 | `resume` | the values | the continuation's params |
 | `suspend` | the values | the tag's params |
 | `return` | the results | the function's results; top-level code declares none |
-| `return_call` in a function | the callee's results | the function's results, equal in number |
+| `return_call` in a function | the callee's results | the function's results, equal in number, a scalar of the same kind: no frame is left to convert it |
 | `struct.new` of a struct type | the fields | the field types |
 | `array.set` on a typed array | the index and the value | `i32` and the element |
 | `map.get`, `map.lookup`, `map.delete`, `map.set` on a typed map | the key, and the value of `map.set` | the key and element |

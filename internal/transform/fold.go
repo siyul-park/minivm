@@ -318,7 +318,7 @@ func fold(r *rebuilder, id int, exact bool, constants map[ssa.Value]uint64, comp
 // exactness returns the scalar values of function whose stack-code boxed tag is
 // exactly the kind of their SSA type. An i1, i8 and i32 share one
 // representation, so a narrow type alone does not say which tag the
-// interpreter holds (a local declared i8 can hold a BoxI32); the other
+// interpreter holds (a host can set a local declared i8 to a BoxI32); the other
 // scalar types do. A narrow value is exact when it is a const, a ref.cast to
 // its own kind, a guard.kind, a result of an integer or float operation the
 // interpreter always boxes as that type (integer arithmetic, shifts and
@@ -361,7 +361,7 @@ func exactness(m *pass.Manager, function *ssa.Function) map[ssa.Value]bool {
 					case ssa.OpConst, ssa.OpGuardKind, ssa.OpIntCmp, ssa.OpFloatCmp,
 						ssa.OpIntAdd, ssa.OpIntSub, ssa.OpIntMul, ssa.OpIntSDiv, ssa.OpIntUDiv, ssa.OpIntSRem, ssa.OpIntURem,
 						ssa.OpIntShl, ssa.OpIntAShr, ssa.OpIntLShr, ssa.OpIntRotl, ssa.OpIntRotr,
-						ssa.OpIntClz, ssa.OpIntCtz, ssa.OpIntPopcnt, ssa.OpIntSExt8, ssa.OpIntSExt16, ssa.OpIntWrap,
+						ssa.OpIntClz, ssa.OpIntCtz, ssa.OpIntPopcnt, ssa.OpIntSExt8, ssa.OpIntSExt16, ssa.OpIntWrap, ssa.OpIntNarrow,
 						ssa.OpIntSAddOvf, ssa.OpIntSSubOvf, ssa.OpIntSMulOvf, ssa.OpIntUAddOvf, ssa.OpIntUSubOvf, ssa.OpIntUMulOvf:
 						exact[result] = true
 					case ssa.OpRefCast:
@@ -536,6 +536,8 @@ func eval(o ssa.Operation, arg, res ssa.Type, args []uint64) (uint64, bool) {
 		}
 	case ssa.OpIntWrap:
 		return word(int32(int64(args[0]))), true
+	case ssa.OpIntNarrow:
+		return word(types.BoxWord(res.Kind(), args[0]).I32()), true
 	case ssa.OpFloatFPTrunc:
 		return word(float32(math.Float64frombits(args[0]))), true
 	case ssa.OpFloatFPToSISat, ssa.OpFloatFPToUISat:

@@ -16,9 +16,6 @@ type Static struct {
 	// Int is the value of a constant i32, which Const reports.
 	Int   int32
 	Const bool
-	// Inexact reports that an i1, i8 or i32 may carry the tag of another of
-	// the three.
-	Inexact bool
 }
 
 // Stack is the operand stack Step reads.
@@ -178,12 +175,11 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 		return Effect{Pops: 1, Yields: []types.Type{t}}
 
 	default:
-		// A bitwise operation keeps the kind tag its operands share, as the
-		// interpreter computes it on the boxed words: two exact i1 or two exact
-		// i8 give one.
+		// A bitwise operation keeps the kind its operands share, as the
+		// interpreter computes it on the boxed words: two i1 or two i8 give one.
 		a, b := peek(stack, 1), peek(stack, 0)
 		kind := types.KindI32
-		if a.Kind == b.Kind && a.Kind != types.KindRef && !a.Inexact && !b.Inexact {
+		if a.Kind == b.Kind && a.Kind != types.KindRef {
 			kind = a.Kind
 		}
 		return Effect{Pops: 2, Yields: []types.Type{basic(kind)}}

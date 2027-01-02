@@ -264,7 +264,7 @@ func TestOp_String(t *testing.T) {
 		{ssa.OpIntLShr, "int.lshr"}, {ssa.OpIntRotl, "int.rotl"}, {ssa.OpIntRotr, "int.rotr"}, {ssa.OpIntClz, "int.clz"},
 		{ssa.OpIntCtz, "int.ctz"}, {ssa.OpIntPopcnt, "int.popcnt"}, {ssa.OpIntSExt8, "int.sext8"}, {ssa.OpIntSExt16, "int.sext16"},
 		{ssa.OpIntSExt32, "int.sext32"}, {ssa.OpIntCmp, "int.cmp"}, {ssa.OpIntSExt, "int.sext"}, {ssa.OpIntZExt, "int.zext"},
-		{ssa.OpIntWrap, "int.wrap"}, {ssa.OpIntSIToFP, "int.sitofp"}, {ssa.OpIntUIToFP, "int.uitofp"}, {ssa.OpIntBitcast, "int.bitcast"},
+		{ssa.OpIntWrap, "int.wrap"}, {ssa.OpIntNarrow, "int.narrow"}, {ssa.OpIntSIToFP, "int.sitofp"}, {ssa.OpIntUIToFP, "int.uitofp"}, {ssa.OpIntBitcast, "int.bitcast"},
 		{ssa.OpFloatAdd, "float.add"}, {ssa.OpFloatSub, "float.sub"}, {ssa.OpFloatMul, "float.mul"}, {ssa.OpFloatDiv, "float.div"},
 		{ssa.OpFloatMin, "float.min"}, {ssa.OpFloatMax, "float.max"}, {ssa.OpFloatCopysign, "float.copysign"}, {ssa.OpFloatNeg, "float.neg"},
 		{ssa.OpFloatAbs, "float.abs"}, {ssa.OpFloatSqrt, "float.sqrt"}, {ssa.OpFloatCeil, "float.ceil"}, {ssa.OpFloatFloor, "float.floor"},

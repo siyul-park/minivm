@@ -12,9 +12,10 @@ import (
 type stackCompiler struct {
 	types     []types.Type
 	constants []types.Boxed
-	locals    []types.Kind
-	code      []byte
-	ip        int
+	// locals, captures and globals are the declared kinds of what code stores to.
+	locals, captures, globals []types.Kind
+	code                      []byte
+	ip                        int
 	// edges is the work of each back edge, by the offset of its branch.
 	edges map[int]int
 }
@@ -23,7 +24,7 @@ type stackCompiler struct {
 // instruction starts at has the invalid one.
 func (c *stackCompiler) compile(u *function) {
 	code := u.Code
-	c.code, c.locals = code, u.Slots()
+	c.code, c.locals, c.captures = code, u.Slots(), types.Kinds(u.Captures)
 	u.weight, u.edges = weigh(code)
 	c.edges = u.edges
 	compiled := make([]func(*Interpreter), len(code))
@@ -108,4 +109,12 @@ func weigh(code []byte) (start int, edges map[int]int) {
 		edges[l.to] = max(edges[l.to], grain+l.size)
 	}
 	return start, edges
+}
+
+// kindOf is the kind of the place at idx, KindAny for none: storing to it traps.
+func kindOf(kinds []types.Kind, idx int) types.Kind {
+	if idx >= len(kinds) {
+		return instr.KindAny
+	}
+	return kinds[idx]
 }

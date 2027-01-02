@@ -241,7 +241,7 @@ func modelled(function *Function, o Operation) error {
 	in, out := 2, 1
 	switch {
 	case o.Op >= OpIntClz && o.Op <= OpIntSExt32, o.Op >= OpFloatNeg && o.Op <= OpFloatNearest,
-		o.Op == OpIntSExt, o.Op == OpIntZExt, o.Op == OpIntWrap, o.Op == OpIntSIToFP, o.Op == OpIntUIToFP, o.Op == OpIntBitcast,
+		o.Op == OpIntSExt, o.Op == OpIntZExt, o.Op == OpIntWrap, o.Op == OpIntNarrow, o.Op == OpIntSIToFP, o.Op == OpIntUIToFP, o.Op == OpIntBitcast,
 		o.Op >= OpFloatFPExt && o.Op <= OpFloatBitcast, o.Op == OpRefIsNull, o.Op == OpRefTest, o.Op == OpRefCast, o.Op == OpRefToValue, o.Op == OpRefToPointer, o.Op == OpStringLen,
 		o.Op == OpArrayNewDefault, o.Op == OpArrayLen, o.Op == OpMapLen:
 		in = 1
@@ -291,6 +291,10 @@ func modelled(function *Function, o Operation) error {
 	case o.Op == OpIntWrap:
 		if arg(0) != TypeI64 || !isInt(res(0)) || res(0).Lane() != TypeI32 {
 			return bad("wraps an i64 into a 32-bit lane only")
+		}
+	case o.Op == OpIntNarrow:
+		if !isInt(arg(0)) || arg(0).Lane() != TypeI32 || !isInt(res(0)) || res(0).Lane() != TypeI32 || arg(0) == res(0) {
+			return bad("converts between two of i1, i8 and i32 only")
 		}
 	case o.Op == OpIntSIToFP, o.Op == OpIntUIToFP:
 		if !isInt(arg(0)) || !isFloat(res(0)) {

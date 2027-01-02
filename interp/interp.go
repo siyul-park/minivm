@@ -568,6 +568,11 @@ func (i *Interpreter) SetLocal(idx int, val types.Boxed) error {
 	if val.Kind() == types.KindRef && !i.heap.Alive(val.Ref()) {
 		return i.settle(ErrSegmentationFault)
 	}
+	if u := f.fn; idx >= 0 && idx < u.params {
+		val = narrow(u.takes[idx], val)
+	} else if idx >= u.params && idx < u.slots {
+		val = narrow(u.zeros[idx-u.params].Kind(), val)
+	}
 	old := i.stack[addr]
 	i.stack[addr] = val
 	if old.ToPointer() != val.ToPointer() {
@@ -1192,7 +1197,7 @@ func (i *Interpreter) bind(addr int, fn *types.Function) {
 		i.functions = append(i.functions, make([]*function, n)...)
 	}
 	u := newFunction(addr, fn)
-	c := &stackCompiler{types: i.snap.Types, constants: i.constants}
+	c := &stackCompiler{types: i.snap.Types, constants: i.constants, globals: types.Kinds(i.snap.Globals)}
 	c.compile(u)
 	i.functions[addr] = u
 	// A function without register code yet gets its native entries with it (translate).
@@ -1631,6 +1636,7 @@ func (i *Interpreter) tailCall(u *function, ref int, upvals []types.Boxed) {
 	if f.release {
 		i.heap.Dec(f.ref)
 	}
+	narrowAll(u.takes, i.stack[args:])
 	copy(i.stack[f.bp:], i.stack[args:i.sp-1])
 	if len(u.zeros) > 0 {
 		copy(i.stack[f.bp+u.params:], u.zeros)
@@ -1655,6 +1661,7 @@ func (i *Interpreter) enter(u *function, ref int, upvals []types.Boxed) {
 	if bp+u.slots > len(i.stack) {
 		panic(ErrStackOverflow)
 	}
+	narrowAll(u.takes, i.stack[bp:])
 	if len(u.zeros) > 0 {
 		copy(i.stack[i.sp-1:], u.zeros)
 	}
@@ -1703,6 +1710,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 		panic(ErrStackOverflow)
 	}
 	args := i.stack[top-params-1 : top-1]
+	narrowInto(fn.Typ.Params, args)
 	results := i.stack[top : top+room]
 	clear(results)
 	i.sp = top + room
@@ -1720,6 +1728,7 @@ func (i *Interpreter) invoke(fn *HostFunction, tail bool) {
 	i.stack[top-1] = types.BoxedNull
 	i.heap.Release(callee)
 	copy(i.stack[base:], results)
+	narrowInto(fn.Typ.Returns, i.stack[base:])
 	i.sp = base + returns
 	i.fr.ip++
 	if tail && i.fp > 1 {
@@ -1750,7 +1759,15 @@ func (i *Interpreter) retire(returns int) {
 	default:
 		copy(i.stack[f.bp:f.bp+returns], i.stack[i.sp-returns:i.sp])
 	}
+	narrowAll(f.fn.gives, i.stack[f.bp:])
 	i.leave(f, f.bp+returns)
+}
+
+// narrowAll makes the first words what places of kinds hold.
+func narrowAll(kinds []types.Kind, words []types.Boxed) {
+	for j, kind := range kinds {
+		words[j] = narrow(kind, words[j])
+	}
 }
 
 // leave pops f once its results already sit at f.bp..sp and the rest of its
@@ -1826,7 +1843,11 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	case running:
 		panic(ErrContinuationRunning)
 	}
-	n := c.arity(i.tags, throw)
+	n, takes := 1, []types.Type(nil)
+	if !throw {
+		takes = c.takes(i.tags)
+		n = len(takes)
+	}
 	if i.depth() < n+1 {
 		panic(ErrStackUnderflow)
 	}
@@ -1838,6 +1859,7 @@ func (i *Interpreter) resume(cl *clause, throw bool) {
 	if cl != nil {
 		width = cl.width
 	}
+	narrowInto(takes, i.stack[base:])
 
 	switch {
 	case !c.runs(throw):
@@ -2069,6 +2091,7 @@ func (i *Interpreter) call(c *Continuation, n, width int) {
 		i.suspend(tag, width, false)
 		return
 	}
+	narrowInto(c.Typ.Returns, i.stack[p.sp:])
 	i.finish()
 	i.fr.ip += width
 }
@@ -2120,6 +2143,7 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	if i.depth() < n {
 		panic(ErrStackUnderflow)
 	}
+	narrowInto(tag.Type.Params, i.stack[i.sp-n:])
 	k, at := len(i.prompts)-1, -1
 	for ; k >= 0 && i.prompts[k].fp >= i.floor; k-- {
 		cl := i.prompts[k].clause
@@ -2202,6 +2226,16 @@ func (i *Interpreter) suspend(tag *types.Tag, width int, tail bool) {
 	i.stack[i.sp] = types.BoxRef(ref)
 	i.sp++
 	i.deliver(p.clause, tag)
+}
+
+// narrowInto makes the first words what places declared typs hold.
+func narrowInto(typs []types.Type, words []types.Boxed) {
+	for j, t := range typs {
+		// Only a narrow integer is worth asking for the kind.
+		if w := words[j]; !w.IsRef() && w.Kind().Repr() == types.KindI32 {
+			words[j] = narrow(t.Kind(), w)
+		}
+	}
 }
 
 // depth is the number of operands of the running frame: what lies below is its
@@ -2612,11 +2646,17 @@ func (i *Interpreter) boxI64(val int64) types.Boxed {
 }
 
 // unbox makes the words from base, of kinds, register words, and reports whether
-// they are of those kinds; it changes nothing otherwise.
+// they are of those kinds, a narrow integer as a place of its kind holds it; no
+// other word changes unless they are.
 func (i *Interpreter) unbox(base int, kinds []types.Kind) bool {
 	for j, k := range kinds {
 		w := i.stack[base+j]
 		if k == types.KindRef || w.Kind() == k {
+			continue
+		}
+		// A narrow integer a host returned takes the kind the call gives.
+		if w = narrow(k, w); w.Kind() == k {
+			i.stack[base+j] = w
 			continue
 		}
 		if _, ok := i.raw(w, k); !ok {
@@ -2630,6 +2670,15 @@ func (i *Interpreter) unbox(base int, kinds []types.Kind) bool {
 		}
 	}
 	return true
+}
+
+// narrow is w as a place declared kind holds it: a narrow integer takes the kind of
+// the place and wraps to its range, and any other word stays as it is.
+func narrow(kind types.Kind, w types.Boxed) types.Boxed {
+	if got := w.Kind(); got != kind && got.Repr() == types.KindI32 && kind.Repr() == types.KindI32 {
+		return types.BoxWord(kind, uint64(w))
+	}
+	return w
 }
 
 // unboxI64 consumes the i64 in slot: a slot whose heap cell it releases is

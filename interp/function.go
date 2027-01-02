@@ -16,6 +16,8 @@ type function struct {
 	addr int
 	// params and returns count the signature, slots the params and locals.
 	params, returns, slots int
+	// takes and gives are the kinds of the params and returns.
+	takes, gives []types.Kind
 	// weight is the work of entering the function, and edges that of each
 	// instruction that branches back, by offset (weigh).
 	weight int
@@ -77,6 +79,7 @@ func newFunction(addr int, fn *types.Function) *function {
 	u := &function{Function: fn, addr: addr, slots: slots(fn), zeros: types.Zeros(fn.Locals)}
 	if fn.Typ != nil {
 		u.params, u.returns = len(fn.Typ.Params), len(fn.Typ.Returns)
+		u.takes, u.gives = types.Kinds(fn.Typ.Params), types.Kinds(fn.Typ.Returns)
 	}
 	return u
 }
