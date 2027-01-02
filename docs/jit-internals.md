@@ -90,7 +90,7 @@ A function's **native entries** are its start and each loop header. Each is one 
 
 | Cannot translate | Result |
 |---|---|
-| a result of unknown kind (`error.get`; an array, struct, or map read of no declared type); a `CALL` or `CLOSURE_NEW` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
+| a result of unknown kind (`error.get`; an array, struct, or map read of no declared type); a `CALL` it cannot resolve; an operand of the wrong kind | ends its span in a fallback `exit` at that instruction, with the state before it; nothing after it in the span is translated |
 | a unit that does no native work before a fallback: no path returns, completes, calls, or takes a back edge, the work units a ledger credits, and every exit it reaches is a fallback, so nothing could pay for them | declines the unit, `ErrUnsupported` |
 | a loop whose every path from its header back to it ends in a fallback | declines the unit: each entry would carry the loop to its first fallback and leave the rest to a materialized frame, at the cost of entering and materializing; a deopt exit does not cut a loop, since its feedback lets a recompile run past it |
 | a join or edge that cannot merge | declines the unit |
@@ -115,7 +115,7 @@ A `CALL` whose callee is a closure carries the closure's `ssa.Shape` (function, 
 
 | Callee | Resolution |
 |---|---|
-| a `CLOSURE_NEW` over a constant function in the same unit, on the stack or in a local no path re-stores before the call | static: no guard; an OSR unit knows no closure built before its header |
+| a `CLOSURE_NEW` in the same unit, on the stack or in a local no path re-stores before the call | static: no guard; an OSR unit knows no closure built before its header |
 | a closure recorded at the site's feedback | `guard.shape` on the operand: a `*types.Closure` over the function, of its type, holding at least its captures |
 
 A local- or constant-backed callee is lent: the call neither retains nor releases it. Feedback records a callee's function type with it: a site keeps the type its several callees share until one of another type is seen. Closure feedback is recorded only where Go already runs: an `ExitCall` of a closure call records its callee and counts its entry, since the stack-code closure `CALL` has no native hook, so a site of a closure no native code has called looks never run.

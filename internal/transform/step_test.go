@@ -68,9 +68,10 @@ func TestModule_Step(t *testing.T) {
 	body := &types.Function{Typ: fn, Captures: []types.Type{i32}}
 	tag := &types.Tag{Type: &types.FunctionType{Params: []types.Type{i32}, Returns: []types.Type{str}}}
 	module := transform.Module{
-		Types:   []types.Type{floats, record, counts},
-		Tags:    []*types.Tag{tag},
-		Objects: transform.Objects{3: {Type: floats}, 4: {Function: body}},
+		Types:     []types.Type{floats, record, counts},
+		Tags:      []*types.Tag{tag},
+		Constants: []types.Boxed{types.BoxRef(4), types.BoxRef(3)},
+		Objects:   transform.Objects{3: {Type: floats}, 4: {Function: body}},
 	}
 
 	n := transform.Static{Kind: types.KindI32}
@@ -107,7 +108,7 @@ func TestModule_Step(t *testing.T) {
 		{"a default map takes a capacity", instr.MustNew(instr.MAP_NEW_DEFAULT, 2), stack{n}, 1, []types.Type{counts}},
 		{"an error payload is known only at run time", instr.MustNew(instr.ERROR_GET), stack{ref(nil)}, 1, []types.Type{nil}},
 		{"a call takes the callee and its params and yields its returns", instr.MustNew(instr.CALL), stack{n, ref(fn)}, 2, []types.Type{str}},
-		{"a closure takes the captures of its function", instr.MustNew(instr.CLOSURE_NEW), stack{n, {Kind: types.KindRef, Ref: 4}}, 2, []types.Type{fn}},
+		{"a closure takes the captures of its function", instr.MustNew(instr.CLOSURE_NEW, 0), stack{n}, 1, []types.Type{fn}},
 		{"a suspension takes the params of its tag and yields its returns", instr.MustNew(instr.SUSPEND, 0), stack{n}, 1, []types.Type{str}},
 		{"a resumption takes the params of the continuation", instr.MustNew(instr.RESUME, 0, 0), stack{n, ref(types.NewContinuationType(fn))}, 2, []types.Type{str}},
 		{"a thrown resumption takes the exception", instr.MustNew(instr.RESUME_THROW, 0, 0), stack{ref(nil), ref(types.NewContinuationType(fn))}, 2, []types.Type{str}},
@@ -128,7 +129,7 @@ func TestModule_Step(t *testing.T) {
 		{"too few operands", instr.MustNew(instr.I32_ADD), stack{n}},
 		{"an operand of another kind", instr.MustNew(instr.I32_ADD), stack{ref(nil), n}},
 		{"a callee of an unknown type", instr.MustNew(instr.CALL), stack{ref(nil)}},
-		{"a closure over an unknown function", instr.MustNew(instr.CLOSURE_NEW), stack{ref(nil)}},
+		{"a closure over a constant that is no function", instr.MustNew(instr.CLOSURE_NEW, 1), stack{n}},
 		{"a resumption of an unknown continuation", instr.MustNew(instr.RESUME, 0, 0), stack{ref(nil)}},
 		{"an instruction that only moves operands", instr.MustNew(instr.DUP), stack{n}},
 	} {

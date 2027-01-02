@@ -116,7 +116,7 @@ func bumpedTwice() *program.Program {
 		Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).
 		Emit(instr.LOCAL_GET, 0).Emit(instr.UPVAL_SET, 0).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN).MustBuild()
 	return program.New([]instr.Instruction{
-		instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 0),
+		instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0),
 		instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL)},
 		program.WithConstants(counter), program.WithLocals(types.TypeAny()))
 }
@@ -174,7 +174,7 @@ func calledThrice() *program.Program {
 		Emit(instr.UPVAL_GET, 0).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.UPVAL_SET, 0).
 		Emit(instr.RETURN).MustBuild()
 	outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny()).
-		Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW).
+		Emit(instr.I32_CONST, 0).Emit(instr.CLOSURE_NEW, 1).
 		Emit(instr.DUP).Emit(instr.DUP).Emit(instr.CALL).Emit(instr.CALL).Emit(instr.CALL).
 		Emit(instr.I32_CONST, 1).Emit(instr.RETURN).MustBuild()
 
@@ -326,7 +326,7 @@ func loadedThenStored() []*program.Program {
 	for _, flag := range []uint64{0, 1} {
 		progs = append(progs, program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, flag), instr.MustNew(instr.I32_CONST, 41), instr.MustNew(instr.STRUCT_NEW, 0),
-			instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)},
+			instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL)},
 			program.WithConstants(f), program.WithTypes(first, second)))
 	}
 
@@ -2588,6 +2588,21 @@ func TestSSAPass_Run(t *testing.T) {
 		require.Equal(t, 2, calls)
 		require.Equal(t, pass.All, preserved)
 		require.Equal(t, before, fn.Code)
+	})
+
+	t.Run("re-emits a closure.new naming the same constant", func(t *testing.T) {
+		inner := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Captures(types.TypeI32()).
+			Emit(instr.UPVAL_GET, 0).Emit(instr.RETURN).MustBuild()
+		outer := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+			Emit(instr.I32_CONST, 2).Emit(instr.I32_CONST, 3).Emit(instr.I32_ADD).Emit(instr.CLOSURE_NEW, 1).
+			Emit(instr.CALL).Emit(instr.RETURN).MustBuild()
+		prog := program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL)}, program.WithConstants(outer, inner))
+
+		got := requireSameRun(t, prog, o3()).Constants[0].(*types.Function)
+
+		require.Equal(t, instr.Marshal([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.CLOSURE_NEW, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.RETURN),
+		}), got.Code)
 	})
 
 	t.Run("drops the constants a declined function added", func(t *testing.T) {

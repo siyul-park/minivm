@@ -30,7 +30,7 @@ Order: structure → control flow → termination → stack → calls.
 
 Every operand index is bounds-checked against its pool or frame from `instr.Type.Spaces` (`instruction-set.md` Operand Spaces).
 
-Dynamic arity `MUST` use statically known counts/metadata and never a guessed count. `array.new` and `map.new` take as many elements or entries as their count operand says, and `closure.new` the captures of a constant function. A callee known only at run time and a `struct.new`, `array.new`, or `map.new` of a type of another sort end stack tracking on their path; the runtime underflow guard covers the rest. `array.new`, `map.new`, and `array.new_default` leave their declared type, and `closure.new` its function's, for a later check (Declared Types). Code reached only through an instruction that cannot be typed is not checked. Where paths join, their states merge into a weaker one, and a path that arrives after the join was checked is not followed with its own. So a refusal is always on a real path, and code whose callee the check cannot type may pass. Every function `Program.Values` yields is verified, including one nested in an array, map, or struct literal; it reports slot `j+1` of its top-level constant `j`. Errors `MUST` identify the location and violated rule. An `Array`, `Struct`, or `Map` constant is rejected with `ErrConstantRef` at its top-level slot; a program spells one as its literal. Heap, dynamic refs, and host state remain runtime concerns.
+Dynamic arity `MUST` use statically known counts/metadata and never a guessed count. `array.new` and `map.new` take as many elements or entries as their count operand says, and `closure.new` the captures of the function constant it names; a constant that is no function is `ErrTypeMismatch`. A callee known only at run time and a `struct.new`, `array.new`, or `map.new` of a type of another sort end stack tracking on their path; the runtime underflow guard covers the rest. `array.new`, `map.new`, and `array.new_default` leave their declared type, and `closure.new` its function's, for a later check (Declared Types). Code reached only through an instruction that cannot be typed is not checked. Where paths join, their states merge into a weaker one, and a path that arrives after the join was checked is not followed with its own. So a refusal is always on a real path, and code whose callee the check cannot type may pass. Every function `Program.Values` yields is verified, including one nested in an array, map, or struct literal; it reports slot `j+1` of its top-level constant `j`. Errors `MUST` identify the location and violated rule. An `Array`, `Struct`, or `Map` constant is rejected with `ErrConstantRef` at its top-level slot; a program spells one as its literal. Heap, dynamic refs, and host state remain runtime concerns.
 
 ## Declared Types
 
@@ -40,7 +40,7 @@ Where an operand meets a declared type and both are statically known, they `MUST
 |---|---|---|
 | `local.set`, `local.tee`, `upval.set`, `global.set`, `global.tee` | the value | the slot's |
 | `call`, `return_call` | the arguments | the callee's params |
-| `closure.new` over a constant function | the captures | the function's captures |
+| `closure.new` | the captures | the captures of the function it names |
 | `resume` | the values | the continuation's params |
 | `suspend` | the values | the tag's params |
 | `return` | the results | the function's results; top-level code declares none |

@@ -113,7 +113,7 @@ func TestScope(t *testing.T) {
 	t.Run("cancels a submitted task in its worker when the deadline passes", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			first := fn(t, func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, cChild+1).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+				b.Emit(instr.CLOSURE_NEW, cChild+1).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
 				b.Emit(instr.SUSPEND, tAwait).Emit(instr.RETURN)
 			})
 

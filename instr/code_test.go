@@ -161,10 +161,10 @@ func TestFormat(t *testing.T) {
 	})
 
 	t.Run("type and count parse back", func(t *testing.T) {
-		code := instr.Marshal([]instr.Instruction{instr.MustNew(instr.ARRAY_NEW, 0, 3), instr.MustNew(instr.MAP_NEW, 1, math.MaxUint16)})
+		code := instr.Marshal([]instr.Instruction{instr.MustNew(instr.ARRAY_NEW, 0, 3), instr.MustNew(instr.MAP_NEW, 1, math.MaxUint16), instr.MustNew(instr.CLOSURE_NEW, 2)})
 
 		assembly := instr.Format(code)
-		require.Equal(t, "0000:\tarray.new 0x0000 0x0003\n0005:\tmap.new 0x0001 0xFFFF\n", assembly)
+		require.Equal(t, "0000:\tarray.new 0x0000 0x0003\n0005:\tmap.new 0x0001 0xFFFF\n0010:\tclosure.new 0x0002\n", assembly)
 		got, err := instr.ParseAll(strings.NewReader(assembly))
 		require.NoError(t, err)
 		require.Equal(t, code, instr.Marshal(got))

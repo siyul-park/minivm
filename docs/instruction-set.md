@@ -25,7 +25,8 @@ The following rules `MUST` hold for every opcode:
 - boolean results use `i1`;
 - `i1`/`i8`/`i32` share one computational representation;
 - ref-exposing instructions retain refs; ref-overwriting instructions release replaced refs;
-- an opcode that changes a container leaves nothing on the stack.
+- an opcode that changes a container leaves nothing on the stack;
+- no opcode reads the number of its operands from the stack: immediates and declared types give it, and for a call or a resume the type of its callee, which may be known only at run time.
 
 ## Native Status
 
@@ -53,7 +54,7 @@ target = instruction_start + instruction_width + operand
 
 | Space | Indexes | Opcodes |
 |---|---|---|
-| `SpaceConst` | constants | `const.get` |
+| `SpaceConst` | constants | `const.get`, `closure.new` |
 | `SpaceGlobal` | globals | `global.get`, `global.set`, `global.tee` |
 | `SpaceType` | types | `ref.test`, `ref.cast`, `array.new`, `array.new_default`, `struct.new`, `struct.new_default`, `map.new`, `map.new_default` |
 | `SpaceTag` | tags | `suspend`, `array.iter`, `map.iter`, `string.iter`, and the tag group of `resume` and `resume_throw` |
@@ -105,7 +106,7 @@ One opcode per row, in opcode-value order.
 | Control | `BR_IF` | `br_if` | ✅ | |
 | Control | `BR_TABLE` | `br_table` | ✅ | |
 | Stack | `SELECT` | `select` | ✅ | |
-| Control | `CALL` | `call` | ◐ | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW` over a constant function, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
+| Control | `CALL` | `call` | ◐ | ARM64 lowers a call to a constant target, to a closure the unit itself built with `CLOSURE_NEW`, or to the one function or closure recorded at a dynamic site's feedback, with up to two register-convention arguments/results of any kind (i64 included); a dynamic call at a site with no recorded callee deoptimizes at the call, which records it, and one at a site that saw callees of one function type always takes `ExitCall` and resumes native code; a dynamic call at a site that saw callees of differing types, a direct call of a function with captures, a callee frame beyond the reachable offset range, or an i64 result from a callee with no register convention makes translation or lowering reject the whole unit |
 | Control | `RETURN` | `return` | ✅ | |
 | Control | `RETURN_CALL` | `return_call` | ◐ | a tail call of a constant plain function that can share the unit's frame (`jit-internals.md` tail-call group), with every argument on the stack and no `i64` slot, becomes a loop: the arguments replace the parameters, every other local is zeroed, each store releases what it overwrites, and the back edge spends budget; every other tail call deoptimizes directly |
 | Continuations | `CONT_NEW` | `cont.new` | ⬜ | bridges and resumes native code |
@@ -366,6 +367,10 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 ### References
 
 `any` is the dynamic VM value type. `REF_TEST`/`REF_CAST` recover dynamic types. `REF_CAST` to a scalar type yields the value: a scalar cell (immutable, see `memory-model.md`) is unboxed and released, an inline operand is unchanged, and a wide i64, which is a heap cell as a value, stays one. A cast to any other type leaves the operand unchanged. A scalar cell comes from a wide i64 or a host `Alloc`. `REF_IS_NULL` is true exactly for the null word: every scalar word (`i1`, `i8`, `i32`, inline or cell `i64`, `f32`, `f64` including `0.0` and NaN) and every non-null reference test false, so it tests an `any` value for null in one instruction.
+
+### Closures
+
+`CLOSURE_NEW C` takes `[captures]` and leaves the closure. `C` is the index of a constant that is a function; another constant is `ErrTypeMismatch`. The closure retains the function, and each capture takes its declared kind.
 
 ### Arrays
 

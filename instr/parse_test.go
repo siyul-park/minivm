@@ -307,8 +307,8 @@ func TestParse(t *testing.T) {
 			want: instr.MustNew(instr.LOCAL_GET, 2),
 		},
 		{
-			line: "closure.new",
-			want: instr.MustNew(instr.CLOSURE_NEW),
+			line: "closure.new 0x0001",
+			want: instr.MustNew(instr.CLOSURE_NEW, 1),
 		},
 		{
 			line: "upval.get 0x01",

@@ -334,7 +334,7 @@ var types = [256]Type{
 	MAP_CLEAR:  {Mnemonic: "map.clear", Pop: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 	MAP_ITER:   {Mnemonic: "map.iter", Widths: []int{2}, Spaces: []Space{SpaceTag}, Pop: []Kind{KindRef}, Push: []Kind{KindRef}, Reads: Heap, Writes: Heap},
 
-	CLOSURE_NEW: {Mnemonic: "closure.new", Writes: Heap},
+	CLOSURE_NEW: {Mnemonic: "closure.new", Widths: []int{2}, Spaces: []Space{SpaceConst}, Writes: Heap},
 
 	THROW: {Mnemonic: "throw", Pop: []Kind{KindAny}, Writes: Branch},
 

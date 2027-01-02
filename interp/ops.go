@@ -977,28 +977,31 @@ func stackRefCast(c *stackCompiler) func(*Interpreter) {
 
 //op:closure.new
 func stackClosureNew(c *stackCompiler) func(*Interpreter) {
-	c.ip++
+	idx := instr.ParseU16(c.code, c.ip+1)
+	c.ip += 3
+	if idx >= len(c.constants) {
+		return trapSegfault
+	}
+	val := c.constants[idx]
+	if val.Kind() != types.KindRef {
+		return trapMismatch
+	}
+	addr := val.Ref()
 	return func(i *Interpreter) {
-		if i.depth() < 1 {
-			panic(ErrStackUnderflow)
-		}
-		addr := i.stack[i.sp-1].Ref()
 		fn, ok := i.heap.At(addr).(*types.Function)
 		if !ok {
 			panic(ErrTypeMismatch)
 		}
 		captures := len(fn.Captures)
-		if i.depth() < captures+1 {
-			panic(ErrStackUnderflow)
-		}
-		base := i.sp - captures - 1
+		operands(i, captures)
+		base := i.sp - captures
 		for j, t := range fn.Captures {
 			i.stack[base+j] = narrow(t.Kind(), i.stack[base+j])
 		}
-		closure := types.NewClosure(&i.heap, fn.Typ, types.Ref(addr), i.stack[base:base+captures]...)
+		closure := types.NewClosure(&i.heap, fn.Typ, types.Ref(addr), i.stack[base:i.sp]...)
 		ref := i.heap.Add(closure)
-		i.yield(i.sp-base, ref)
-		i.fr.ip++
+		i.yield(captures, ref)
+		i.fr.ip += 3
 	}
 }
 

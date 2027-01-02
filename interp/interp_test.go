@@ -428,7 +428,7 @@ var runTests = slices.Concat([]runTest{
 	},
 	{
 		name:    "a closure's unwritten locals read as zeros",
-		program: program.New([]instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
+		program: program.New([]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL)}, program.WithConstants(zeroFunction())),
 		values:  zeroValues,
 	},
 	{
@@ -453,11 +453,28 @@ var runTests = slices.Concat([]runTest{
 		values:  []types.Value{types.I32(11)},
 	},
 	{
+		name: "closure.new names a constant past the first",
+		program: program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CLOSURE_NEW, 1), instr.MustNew(instr.CALL)},
+			program.WithConstants(types.String("pad"), types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
+				Captures(types.TypeI32()).Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild())),
+		values: []types.Value{types.I32(7)},
+		exits:  []string{"bridge"},
+	},
+	{
+		name: "array.iter names a tag past the first",
+		program: program.New([]instr.Instruction{
+			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0), instr.MustNew(instr.ARRAY_ITER, 1), instr.MustNew(instr.DROP),
+		}, program.WithTypes(types.TypeI32Array()), program.WithTags(
+			&types.Tag{Name: "a", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}},
+			&types.Tag{Name: "b", Type: &types.FunctionType{Params: []types.Type{types.TypeI32()}}},
+		)),
+		exits: []string{"bridge"},
+	},
+	{
 		name: "closure.new captures a value the body reads",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeI32()).Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.RETURN)).MustBuild())),
@@ -468,8 +485,7 @@ var runTests = slices.Concat([]runTest{
 		name: "closure.new captures a value the body ignores",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		}, program.WithConstants(types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).
 			Captures(types.TypeI32()).Append(
@@ -2327,8 +2343,7 @@ var runTests = slices.Concat([]runTest{
 		name: "a closure reads an element of a captured array",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 20), instr.MustNew(instr.ARRAY_NEW, 0, 2),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.TypeI32Array()),
@@ -2344,8 +2359,7 @@ var runTests = slices.Concat([]runTest{
 		name: "a closure reads a field of a captured struct",
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.F64_CONST, math.Float64bits(2.5)), instr.MustNew(instr.STRUCT_NEW, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeF64()))),
@@ -2362,8 +2376,7 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.TypeI32Array()),
@@ -2380,8 +2393,7 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CONST_GET, 1),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 1),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithConstants(
@@ -2400,8 +2412,7 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
@@ -2418,8 +2429,7 @@ var runTests = slices.Concat([]runTest{
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 5), instr.MustNew(instr.ARRAY_NEW, 0, 1),
 			instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.ARRAY_GET),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.NewArrayType(types.TypeAny())),
@@ -3074,8 +3084,7 @@ var runTests = slices.Concat([]runTest{
 
 		program: program.New([]instr.Instruction{
 			instr.MustNew(instr.I32_CONST, 3), instr.MustNew(instr.ARRAY_NEW_DEFAULT, 0),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.CALL),
 		},
 			program.WithTypes(types.TypeI32Array()),
@@ -5336,9 +5345,11 @@ func castCallee(closure bool) *program.Program {
 	loop.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 1).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2).Br(head)
 	loop.Bind(done).Emit(instr.LOCAL_GET, 0).Emit(instr.RETURN)
 	b := instr.NewBuilder()
-	b.Emit(instr.I32_CONST, 0).Emit(instr.CONST_GET, 1)
+	b.Emit(instr.I32_CONST, 0)
 	if closure {
-		b.Emit(instr.CLOSURE_NEW)
+		b.Emit(instr.CLOSURE_NEW, 1)
+	} else {
+		b.Emit(instr.CONST_GET, 1)
 	}
 	b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 	code, err := b.Assemble()
@@ -5781,6 +5792,10 @@ func containerOps() []runTest {
 		{name: "map.new of a key twice", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
 			str(str(str(str(b)))).Emit(instr.MAP_NEW, 2, 2)
 		}},
+		{name: "closure.new of no capture", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.CLOSURE_NEW, 1) }},
+		{name: "closure.new of references", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) {
+			str(str(b)).Emit(instr.CLOSURE_NEW, 2)
+		}},
 		{name: "array.new_default", exits: []string{"bridge"}, drops: 1, build: func(b *instr.Builder) { b.Emit(instr.I32_CONST, 3).Emit(instr.ARRAY_NEW_DEFAULT, 0) }},
 		{name: "array.get", interpreted: true, drops: 1, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_GET) }},
 		{name: "array.get out of range", interpreted: true, err: interp.ErrIndexOutOfRange, build: func(b *instr.Builder) { two(b).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_GET) }},
@@ -5867,8 +5882,9 @@ func containerOps() []runTest {
 		code, err := b.Assemble()
 		must(err)
 		rows = append(rows, runTest{
-			name:        tt.name + " keeps every count exact",
-			program:     program.New(code, program.WithConstants(types.String("s")), program.WithTypes(arr, rec, types.NewMapType(types.TypeString(), types.TypeAny()))),
+			name: tt.name + " keeps every count exact",
+			program: program.New(code, program.WithConstants(types.String("s"), inert, types.NewFunctionBuilder(&types.FunctionType{}).
+				Captures(types.TypeString(), types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()), program.WithTypes(arr, rec, types.NewMapType(types.TypeString(), types.TypeAny()))),
 			err:         tt.err,
 			exits:       tt.exits,
 			interpreted: tt.interpreted,
@@ -5964,7 +5980,7 @@ func captured(capture types.Type, initial uint64, result types.Type, body ...ins
 	fn := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{result}}).
 		Captures(capture).Append(append(body, instr.MustNew(instr.RETURN))...).MustBuild()
 	return program.New([]instr.Instruction{
-		instr.MustNew(instr.I64_CONST, initial), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+		instr.MustNew(instr.I64_CONST, initial), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 	}, program.WithConstants(fn))
 }
 
@@ -6247,7 +6263,7 @@ func declinedClosureBridge() *program.Program {
 	fb.Append(instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.UPVAL_GET, 0), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.RETURN))
 	gb := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny(), types.TypeI32(), types.TypeI32())
 	loop, done = gb.Label(), gb.Label()
-	gb.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 0))
+	gb.Append(instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.LOCAL_SET, 0))
 	gb.Bind(loop).Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, calls), instr.MustNew(instr.I32_GE_S)).BrIf(done)
 	gb.Append(instr.MustNew(instr.I32_CONST, 100), instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.I32_CONST, calls-1), instr.MustNew(instr.I32_EQ))
 	gb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.LOCAL_SET, 2))
@@ -6271,7 +6287,7 @@ func closureEachIteration() *program.Program {
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, n).Emit(instr.I32_GE_S).BrIf(done)
-	b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW, 1).Emit(instr.LOCAL_SET, 1)
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 2)
 	b.Bind(inner)
 	b.Emit(instr.LOCAL_GET, 2).Emit(instr.I32_CONST, 4).Emit(instr.I32_GE_S).BrIf(innerDone)
@@ -8004,7 +8020,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and i32 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalI32Const)),
 			values: []types.Value{types.I32(8)},
 		},
@@ -8012,7 +8028,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and i64 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalI64Const)),
 			values: []types.Value{types.I64(8)},
 		},
@@ -8020,7 +8036,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and f32 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.F32_CONST, uint64(math.Float32bits(5))), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalF32Const)),
 			values: []types.Value{types.F32(8)},
 		},
@@ -8028,7 +8044,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and f64 constant",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.F64_CONST, math.Float64bits(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalF64Const)),
 			values: []types.Value{types.F64(8)},
 		},
@@ -8036,7 +8052,7 @@ func loaderRows() []runTest {
 			name:  "loads upval and local",
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
-				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalLocal)),
 			values: []types.Value{types.I32(8)},
 		},
@@ -8062,7 +8078,7 @@ func loaderRows() []runTest {
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
 				instr.MustNew(instr.I64_CONST, i64operand(5)), instr.MustNew(instr.GLOBAL_SET, 0),
-				instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.I64_CONST, i64operand(3)), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(globalUpval), program.WithGlobals(types.TypeI64())),
 			values: []types.Value{types.I64(8)},
 		},
@@ -8071,7 +8087,7 @@ func loaderRows() []runTest {
 			exits: []string{"bridge"},
 			program: program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, i32operand(5)), instr.MustNew(instr.I32_CONST, i32operand(3)),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upvalPair)),
 			values: []types.Value{types.I32(8)},
 		},
@@ -8154,7 +8170,7 @@ func borrowedRows() []runTest {
 			exits: []string{"bridge", "box"},
 			program: program.New([]instr.Instruction{
 				instr.MustNew(instr.I64_CONST, i64operand(huge)),
-				instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.CALL),
+				instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.CALL),
 			}, program.WithConstants(upval)),
 			values: []types.Value{types.I64(huge + 1)},
 		},
@@ -8242,7 +8258,7 @@ func producerRows() []runTest {
 			code = append(code, tt.arg, instr.MustNew(instr.GLOBAL_SET, 0), instr.MustNew(instr.CONST_GET, 0), call)
 		case "capture":
 			builder.Captures(tt.typ)
-			code = append(code, tt.arg, instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), call)
+			code = append(code, tt.arg, instr.MustNew(instr.CLOSURE_NEW, 0), call)
 		default:
 			code = append(code, instr.MustNew(instr.CONST_GET, 0), call)
 		}
@@ -8747,7 +8763,6 @@ func rehashRows() []runTest {
 // The module never compiles, so the native entry is f's.
 func fallbackRows() []runTest {
 	array, structure, mapping := types.TypeI32Array(), types.NewStructType(types.NewStructField(types.TypeI32())), types.NewMapType(types.TypeI32(), types.TypeI32())
-	five := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{types.TypeI32()}}).Emit(instr.I32_CONST, 5).Emit(instr.RETURN).MustBuild()
 	row := func(name string, arg types.Value, want int32, body func(b *instr.Builder), exits ...string) runTest {
 		f := function(&types.FunctionType{Params: []types.Type{types.TypeI32(), types.TypeAny()}, Returns: []types.Type{types.TypeI32()}}, nil, func(b *instr.Builder) {
 			count, past := b.Label(), b.Label()
@@ -8784,9 +8799,6 @@ func fallbackRows() []runTest {
 		}),
 		row("a map read of no declared type", &types.MapLiteral{Typ: mapping}, 8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 1).Emit(instr.I32_CONST, 3).Emit(instr.MAP_GET).Emit(instr.REF_CAST, 0)
-		}),
-		row("a closure of no known function", five, 9+8, func(b *instr.Builder) {
-			b.Emit(instr.LOCAL_GET, 1).Emit(instr.CLOSURE_NEW).Emit(instr.DROP).Emit(instr.I32_CONST, 9)
 		}),
 		row("a select of operands of two kinds", nil, 8+8, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.I64_CONST, 5).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT).Emit(instr.REF_CAST, 0)
@@ -9300,7 +9312,7 @@ func switchedRows() []runTest {
 			b.Bind(after)
 		}, sum(0), "bridge", "deopt", "resume"),
 		row("a generator's helper awaits through a closure", drive{}, func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+			b.Emit(instr.CLOSURE_NEW, 3).Emit(instr.CALL)
 		}, sum(0), "bridge", "call", "deopt", "resume"),
 		traps("a generator's helper suspends under a host call", interp.ErrUnhandledTag, func(b *instr.Builder) {
 			b.Emit(instr.CONST_GET, 11).Emit(instr.CALL)
@@ -9522,7 +9534,7 @@ func continuationRows() []runTest {
 		{name: "walks an array to the elements appended during the walk", program: appendingWalk(), values: []types.Value{types.I32(7 + 100)}, exits: []string{"resume"}},
 		{name: "walks a string by rune", program: runeWalk(), values: []types.Value{types.I32(104 + 233 + 121)}, exits: []string{"resume"}},
 		{name: "walks a string by one-rune string", program: runeStringWalk(), values: []types.Value{types.I32(1 + 2 + 1)}, exits: []string{"resume"}},
-		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, interpreted: true},
+		{name: "steps a walker in place under a clause that takes another tag first", program: secondClause(), values: []types.Value{types.I32(10 + 20 + 30)}, exits: []string{"bridge"}},
 		{name: "traps the handle a copied walker left behind after a step in place", program: staleWalker(), err: interp.ErrContinuationConsumed, exits: []string{"bridge"}},
 		{name: "steps a walker typed as a continuation that takes a value", program: mistypedWalker(), values: []types.Value{types.I32(5 + 10), types.I32(1)}, exits: []string{"bridge", "resume"}},
 	}
@@ -10312,7 +10324,7 @@ func arraySumUpvalue(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
 	fnIdx := b.Const(sumFn)
 	b.ConstGet(types.TypedArray[int32](elems))
-	b.Emit(instr.CONST_GET, uint64(fnIdx)).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+	b.Emit(instr.CLOSURE_NEW, uint64(fnIdx)).Emit(instr.CALL)
 	prog, err := b.Build()
 	if err != nil {
 		panic(err)
@@ -10460,7 +10472,7 @@ func arrayFillUpvalue(size, repeats int32) *program.Program {
 	b := program.NewBuilder()
 	fnIdx := b.Const(fillFn)
 	b.ConstGet(types.TypedArray[int32](make([]int32, size)))
-	b.Emit(instr.CONST_GET, uint64(fnIdx)).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+	b.Emit(instr.CLOSURE_NEW, uint64(fnIdx)).Emit(instr.CALL)
 	prog, err := b.Build()
 	if err != nil {
 		panic(err)
@@ -10859,7 +10871,7 @@ func formRows() []runTest {
 		{"a string", true, interp.ErrTypeMismatch, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0) }},
 		{"a map", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.MAP_NEW_DEFAULT, 3) }},
 		{"a function", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3) }},
-		{"a closure", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 4).Emit(instr.CLOSURE_NEW) }},
+		{"a closure", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.I32_CONST, 1).Emit(instr.CLOSURE_NEW, 4) }},
 		{"a continuation", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 3).Emit(instr.CONT_NEW) }},
 		{"an error", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.REF_NULL).Emit(instr.I32_CONST, 1).Emit(instr.ERROR_NEW) }},
 		{"a host value", interp.ErrTypeMismatch, true, func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2) }},
@@ -11037,11 +11049,11 @@ func transportRows() []runTest {
 		}},
 		{"a call of an any parameter", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 0).Emit(instr.CALL) }},
 		{"a call of a typed parameter", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 1).Emit(instr.CALL) }},
-		{"a closure capture", func(b *instr.Builder) { b.Emit(instr.CONST_GET, 2).Emit(instr.CLOSURE_NEW).Emit(instr.CALL) }},
+		{"a closure capture", func(b *instr.Builder) { b.Emit(instr.CLOSURE_NEW, 2).Emit(instr.CALL) }},
 		{"upval.set and upval.get", func(b *instr.Builder) {
 			set(b)
 			load(b)
-			b.Emit(instr.REF_NULL).Emit(instr.CONST_GET, 3).Emit(instr.CLOSURE_NEW).Emit(instr.CALL)
+			b.Emit(instr.REF_NULL).Emit(instr.CLOSURE_NEW, 3).Emit(instr.CALL)
 		}},
 		{"ref.cast", func(b *instr.Builder) { b.Emit(instr.REF_CAST, 4).Emit(instr.REF_CAST, 0) }},
 		{"select", func(b *instr.Builder) {
@@ -12136,7 +12148,7 @@ func TestWithHeapLimit(t *testing.T) {
 			b.Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_SLICE)
 		}},
 		{name: "closure.new", limit: 3, extra: []types.Value{capture}, build: func(b *instr.Builder) {
-			b.Emit(instr.CONST_GET, 0).Emit(instr.CONST_GET, 1).Emit(instr.CLOSURE_NEW)
+			b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW, 1)
 		}},
 		{name: "string.concat of two constants", limit: 2, build: concats},
 		{name: "a second string.concat", limit: 3, build: concats},
@@ -13311,15 +13323,21 @@ func TestWithThreshold(t *testing.T) {
 		apply := loop.MustBuild()
 
 		for _, closure := range []bool{false, true} {
+			// The global holds the callee, or, for a closure, which of two
+			// closures the site calls.
+			global := types.Type(types.TypeAny())
 			b := instr.NewBuilder()
-			b.Emit(instr.I32_CONST, 0).Emit(instr.GLOBAL_GET, 0)
+			b.Emit(instr.I32_CONST, 0)
 			if closure {
-				b.Emit(instr.CLOSURE_NEW)
+				global = types.TypeI32()
+				b.Emit(instr.CLOSURE_NEW, 1).Emit(instr.CLOSURE_NEW, 2).Emit(instr.GLOBAL_GET, 0).Emit(instr.SELECT)
+			} else {
+				b.Emit(instr.GLOBAL_GET, 0)
 			}
 			b.Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 			code, err := b.Assemble()
 			require.NoError(t, err)
-			prog := program.New(code, program.WithGlobals(types.TypeAny()),
+			prog := program.New(code, program.WithGlobals(global),
 				program.WithConstants(apply, incFunction(), decFunction()))
 
 			profiler := prof.New()
@@ -13328,11 +13346,17 @@ func TestWithThreshold(t *testing.T) {
 			call := func(c int) (types.Value, error) {
 				defer vm.Flush()
 				defer vm.Reset()
-				callee, err := vm.Const(c)
-				if err != nil {
-					return nil, err
+				callee := types.BoxI32(0)
+				if c == 1 {
+					callee = types.BoxI32(1)
 				}
-				if err = vm.SetGlobal(0, callee); err != nil {
+				if !closure {
+					var err error
+					if callee, err = vm.Const(c); err != nil {
+						return nil, err
+					}
+				}
+				if err := vm.SetGlobal(0, callee); err != nil {
 					return nil, err
 				}
 				if err = vm.Run(context.Background()); err != nil {
@@ -17321,10 +17345,10 @@ func TestInterpreter_Run(t *testing.T) {
 			}},
 			{"what a global.tee leaves", false, func(b *instr.Builder) { b.Emit(instr.GLOBAL_TEE, 0).Emit(instr.RETURN) }},
 			{"a capture", false, func(b *instr.Builder) {
-				b.Emit(instr.CONST_GET, 4).Emit(instr.CLOSURE_NEW).Emit(instr.CALL).Emit(instr.RETURN)
+				b.Emit(instr.CLOSURE_NEW, 4).Emit(instr.CALL).Emit(instr.RETURN)
 			}},
 			{"a set capture", false, func(b *instr.Builder) {
-				b.Emit(instr.DUP).Emit(instr.CONST_GET, 6).Emit(instr.CLOSURE_NEW).Emit(instr.CALL).Emit(instr.RETURN)
+				b.Emit(instr.DUP).Emit(instr.CLOSURE_NEW, 6).Emit(instr.CALL).Emit(instr.RETURN)
 			}},
 			{"a value a suspension carries", false, func(b *instr.Builder) {
 				end, clause := b.Label(), b.Label()
@@ -17502,7 +17526,7 @@ func TestInterpreter_Run(t *testing.T) {
 			return types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(body...).MustBuild()
 		}
 		closure := func(fn uint64) []instr.Instruction {
-			return []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CONST_GET, fn), instr.MustNew(instr.CLOSURE_NEW)}
+			return []instr.Instruction{instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CALL), instr.MustNew(instr.CLOSURE_NEW, fn)}
 		}
 		call := append(closure(1), instr.MustNew(instr.CALL))
 		traps := types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 0), instr.MustNew(instr.I32_DIV_S), instr.MustNew(instr.DROP), instr.MustNew(instr.RETURN)})
@@ -19489,7 +19513,7 @@ func TestInterpreter_Run(t *testing.T) {
 				name: "a closure a local keeps, whose call traps under a try",
 				prog: build(t, func(b *instr.Builder) {
 					from, to, catch, next := b.Label(), b.Label(), b.Label(), b.Label()
-					b.Emit(instr.I32_CONST, 3).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+					b.Emit(instr.I32_CONST, 3).Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 1)
 					count(b, 8, func() {
 						b.Bind(from).Emit(instr.LOCAL_GET, 2).Emit(instr.LOCAL_GET, 1).Emit(instr.CALL).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 2)
 						b.Bind(to).Br(next)
@@ -21121,13 +21145,30 @@ func TestInterpreter_Run(t *testing.T) {
 		require.Equal(t, 1, i.Len())
 	})
 
+	t.Run("traps on a closure.new of a constant that is no function", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			k    uint64
+		}{{"a string", 0}, {"a scalar", 1}} {
+			prog := program.New(append(unverified(2), instr.MustNew(instr.CLOSURE_NEW, tt.k)),
+				program.WithConstants(types.String("s"), types.I32(1), inert))
+			for tier, opts := range tierOptions {
+				t.Run(tier+" "+tt.name, func(t *testing.T) {
+					vm := interp.MustNew(prog, opts...)
+					defer vm.Close()
+					require.ErrorIs(t, vm.Run(context.Background()), interp.ErrTypeMismatch)
+				})
+			}
+		}
+	})
+
 	t.Run("raises a stack overflow where a container of no operand has no room", func(t *testing.T) {
 		const size = 4
 		arrays := types.NewArrayType(types.TypeI32())
 		table := types.NewMapType(types.TypeI32(), types.TypeI32())
-		for _, op := range []instr.Instruction{instr.MustNew(instr.ARRAY_NEW, 0, 0), instr.MustNew(instr.MAP_NEW, 1, 0), instr.MustNew(instr.STRUCT_NEW, 2)} {
+		for _, op := range []instr.Instruction{instr.MustNew(instr.ARRAY_NEW, 0, 0), instr.MustNew(instr.MAP_NEW, 1, 0), instr.MustNew(instr.STRUCT_NEW, 2), instr.MustNew(instr.CLOSURE_NEW, 0)} {
 			full := append(slices.Repeat([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}, size), op)
-			prog := program.New(full, program.WithTypes(arrays, table, types.NewStructType()))
+			prog := program.New(full, program.WithConstants(inert), program.WithTypes(arrays, table, types.NewStructType()))
 			for tier, opts := range tierOptions {
 				t.Run(tier+" "+op.String(), func(t *testing.T) {
 					vm := interp.MustNew(prog, append(slices.Clone(opts), interp.WithStack(size))...)
@@ -21393,8 +21434,7 @@ func TestInterpreter_Run(t *testing.T) {
 			instr.MustNew(instr.RETURN)).MustBuild()
 		prog := program.New([]instr.Instruction{
 			instr.MustNew(instr.I64_CONST, 1<<60|10),
-			instr.MustNew(instr.CONST_GET, 0),
-			instr.MustNew(instr.CLOSURE_NEW),
+			instr.MustNew(instr.CLOSURE_NEW, 0),
 			instr.MustNew(instr.DUP),
 			instr.MustNew(instr.CONT_NEW),
 			instr.MustNew(instr.I64_CONST, 1<<60|20),
@@ -21415,7 +21455,7 @@ func TestInterpreter_Run(t *testing.T) {
 			interp.WithHeapLimit(8),
 			interp.WithTick(1),
 			interp.WithHook(func(vm *interp.Interpreter) error {
-				if collected || vm.IP() != 33 {
+				if collected || vm.IP() != 32 {
 					return nil
 				}
 				collected = true
@@ -27026,7 +27066,7 @@ func TestInterpreter_Copy(t *testing.T) {
 	makeCont := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
 		instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CONT_NEW), instr.MustNew(instr.RETURN)).MustBuild()
 	makeClosure := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{closureType}}).Append(
-		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CONST_GET, 2), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.RETURN)).MustBuild()
+		instr.MustNew(instr.I32_CONST, 7), instr.MustNew(instr.CLOSURE_NEW, 2), instr.MustNew(instr.RETURN)).MustBuild()
 	// makeEcho returns a fresh continuation over echo; makeHost one over a host
 	// function that returns 4.
 	makeEcho := types.NewFunctionBuilder(&types.FunctionType{Returns: []types.Type{contType}}).Append(
@@ -29316,7 +29356,7 @@ func closureFromNative(t *testing.T) *program.Program {
 		MustBuild()
 	gb := types.NewFunctionBuilder(&types.FunctionType{Params: []types.Type{types.TypeI32()}, Returns: []types.Type{types.TypeI32()}}).Locals(types.TypeAny(), types.TypeI32())
 	loop, done := gb.Label(), gb.Label()
-	gb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CONST_GET, 0), instr.MustNew(instr.CLOSURE_NEW), instr.MustNew(instr.LOCAL_SET, 1))
+	gb.Append(instr.MustNew(instr.LOCAL_GET, 0), instr.MustNew(instr.CLOSURE_NEW, 0), instr.MustNew(instr.LOCAL_SET, 1))
 	gb.Bind(loop).Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 64), instr.MustNew(instr.I32_GE_S)).BrIf(done)
 	gb.Append(instr.MustNew(instr.LOCAL_GET, 1), instr.MustNew(instr.CALL), instr.MustNew(instr.DROP))
 	gb.Append(instr.MustNew(instr.LOCAL_GET, 2), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_ADD), instr.MustNew(instr.LOCAL_SET, 2)).Br(loop)
@@ -29332,7 +29372,7 @@ func closureSite(t *testing.T) *program.Program {
 	t.Helper()
 	b := instr.NewBuilder()
 	loop, done := b.Label(), b.Label()
-	b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 1)
+	b.Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 1)
 	b.Emit(instr.I32_CONST, 0).Emit(instr.LOCAL_SET, 0)
 	b.Bind(loop)
 	b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, uint64(50)).Emit(instr.I32_GE_S).BrIf(done)

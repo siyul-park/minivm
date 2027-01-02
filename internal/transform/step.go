@@ -237,12 +237,12 @@ func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 		return one(1, t)
 
 	case instr.CLOSURE_NEW:
-		ref := peek(stack, 0).Ref
-		if ref <= 0 || m.Objects[ref].Function == nil {
+		v, _, _ := m.Constant(int(inst.Operand(0)))
+		if v.Ref <= 0 || m.Objects[v.Ref].Function == nil {
 			return Effect{}, false
 		}
-		fn := m.Objects[ref].Function
-		return one(1+len(fn.Captures), refOr(fn.Typ))
+		fn := m.Objects[v.Ref].Function
+		return one(len(fn.Captures), refOr(fn.Typ))
 
 	case instr.MAP_NEW:
 		t, _ := m.named(inst).(*types.MapType)

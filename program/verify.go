@@ -58,9 +58,6 @@ type stack struct {
 type slot struct {
 	kind types.Kind
 	typ  types.Type
-	// fn is the constant function the slot holds, whose captures
-	// CLOSURE_NEW checks.
-	fn *types.Function
 }
 
 var (
@@ -544,13 +541,11 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 		return false, nil
 	case instr.CONST_GET:
 		v := c.prog.Constants[inst.Operand(0)]
-		fn, _ := v.(*types.Function)
 		typ := v.Type()
-		if fn != nil && fn.Typ == nil {
-			// Read as run reads its body: no params and no results.
-			typ = &types.FunctionType{}
+		if fn, ok := v.(*types.Function); ok {
+			typ = signature(fn)
 		}
-		st.push(slot{kind: v.Kind(), typ: typ, fn: fn})
+		st.push(slot{kind: v.Kind(), typ: typ})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.GLOBAL_GET:
 		t := c.variable(inst)
@@ -638,7 +633,7 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 	case instr.ARRAY_NEW, instr.MAP_NEW:
 		return c.counted(st, inst, ip)
 	case instr.CLOSURE_NEW:
-		return c.closure(st, ip)
+		return c.closure(st, inst, ip)
 	case instr.CONT_NEW:
 		return c.cont(st, ip, op)
 	case instr.SUSPEND:
@@ -739,22 +734,18 @@ func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, erro
 	return false, nil
 }
 
-// closure resolves CLOSURE_NEW: it pops the callee and, when the callee is a
-// constant function, its captures, each of which must fit its declared type,
-// pushing the closure. A dynamic callee ends the dataflow of the path.
-func (c *checker) closure(st *stack, ip int) (bool, error) {
-	if st.len() == 0 {
-		return false, c.fail(ip, instr.CLOSURE_NEW, ErrStackUnderflow)
+// closure resolves CLOSURE_NEW: it pops the captures of the constant function
+// it names, each of which must fit its declared type, pushing the closure.
+func (c *checker) closure(st *stack, inst instr.Instruction, ip int) (bool, error) {
+	fn, ok := c.prog.Constants[inst.Operand(0)].(*types.Function)
+	if !ok {
+		return false, c.fail(ip, instr.CLOSURE_NEW, ErrTypeMismatch)
 	}
-	callee := st.pop()
-	if callee.fn == nil {
-		return true, nil
-	}
-	if err := c.expect(st, ip, instr.CLOSURE_NEW, callee.fn.Captures...); err != nil {
+	if err := c.expect(st, ip, instr.CLOSURE_NEW, fn.Captures...); err != nil {
 		return false, err
 	}
-	st.drop(len(callee.fn.Captures))
-	st.push(slot{kind: types.KindRef, typ: callee.typ})
+	st.drop(len(fn.Captures))
+	st.push(slot{kind: types.KindRef, typ: signature(fn)})
 	return false, nil
 }
 
@@ -903,6 +894,15 @@ func (c *checker) fail(ip int, op instr.Opcode, err error) error {
 	return &VerifyError{Slot: c.slot, IP: ip, Opcode: op, Err: err}
 }
 
+// signature is the type fn is called by: a function of no type is read as run
+// reads its body, with no params and no results.
+func signature(fn *types.Function) *types.FunctionType {
+	if fn.Typ == nil {
+		return &types.FunctionType{}
+	}
+	return fn.Typ
+}
+
 // pushAll pushes one slot per type.
 func pushAll(st *stack, typs []types.Type) {
 	for _, t := range typs {
@@ -956,10 +956,6 @@ func (s *stack) merge(other *stack) (changed, balanced bool) {
 		}
 		if s.slots[i].typ != nil && !s.slots[i].typ.Equals(other.slots[i].typ) {
 			s.slots[i].typ = nil
-			changed = true
-		}
-		if s.slots[i].fn != nil && s.slots[i].fn != other.slots[i].fn {
-			s.slots[i].fn = nil
 			changed = true
 		}
 	}

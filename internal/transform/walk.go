@@ -331,10 +331,10 @@ func (w *walker) operate(inst instr.Instruction) bool {
 			}
 		}
 	case instr.CLOSURE_NEW:
-		callee := w.stack[len(w.stack)-1]
-		results[0].closure = callee.Ref
-		captures := w.Objects[callee.Ref].Function.Captures
-		w.narrow(len(w.stack)-1-len(captures), captures)
+		fn, _, _ := w.Constant(int(inst.Operand(0)))
+		results[0].closure = fn.Ref
+		captures := w.Objects[fn.Ref].Function.Captures
+		w.narrow(len(w.stack)-len(captures), captures)
 	}
 	w.apply(operation, pops, named, results)
 	return true
@@ -599,7 +599,7 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 	w.stack = w.stack[:len(w.stack)-pops]
 
 	operation := ssa.Operation{Op: ssa.OpExec, Code: opcode, Shape: shape, Args: args, Results: out}
-	if iterates(opcode) {
+	if ssa.Immediate(opcode) {
 		operation.Const = instr.Instruction(w.activation.function.Code[w.ip:]).Operand(0)
 	}
 	if r := models[opcode]; r.op != ssa.OpConst {

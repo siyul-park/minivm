@@ -19,7 +19,7 @@ A `Symbol` names one slot, `Index` of `Space`, with an uninterpreted `Name`. Onl
 | `Imports` | the slot is a declaration to resolve |
 | `Exports` | the slot is a definition to offer |
 
-The slot is an ordinary pool slot, so program code uses it with `const.get`, `call`, `global.get`, and `suspend` before and after linking; link changes only the operand index.
+The slot is an ordinary pool slot, so program code uses it with `const.get`, `closure.new`, `call`, `global.get`, and `suspend` before and after linking; link changes only the operand index.
 
 | Space | Declaration at an import slot | Definition |
 |---|---|---|

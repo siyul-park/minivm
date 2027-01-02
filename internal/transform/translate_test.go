@@ -328,7 +328,6 @@ blk1: (v5:i32) <-- (blk0)
 		{name: "ends the span in a fallback exit at an array read of no declared type", fn: spanAfterReturn(t, []types.Type{types.TypeAny()}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.ARRAY_GET) }), fallsBack: true, at: afterReturn + get + width(instr.I32_CONST, 0)},
 		{name: "ends the span in a fallback exit at a struct read of no declared type", fn: spanAfterReturn(t, []types.Type{types.TypeAny()}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.STRUCT_GET) }), fallsBack: true, at: afterReturn + get + width(instr.I32_CONST, 0)},
 		{name: "ends the span in a fallback exit at a map read of no declared type", fn: spanAfterReturn(t, []types.Type{types.TypeAny()}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0).Emit(instr.MAP_GET) }), fallsBack: true, at: afterReturn + get + width(instr.I32_CONST, 0)},
-		{name: "ends the span in a fallback exit at a closure of no known function", fn: spanAfterReturn(t, []types.Type{types.TypeAny()}, func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.CLOSURE_NEW) }), fallsBack: true, at: afterReturn + get},
 		{name: "ends the span in a fallback exit at a select of operands of two kinds", fn: spanAfterReturn(t, []types.Type{types.TypeI32(), types.TypeI64()}, func(b *instr.Builder) {
 			b.Emit(instr.LOCAL_GET, 0).Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_GET, 0).Emit(instr.SELECT)
 		}), fallsBack: true, at: afterReturn + 3*get},
@@ -427,7 +426,7 @@ blk1: (v5:i32) <-- (blk0)
 blk0: ()
 	v1:ref = load local[0]
 	v3:state = state {addr=1 base=0 ip=2 returns=1 stack=[v1]}
-	v2:ref = exec map.iter v1 state v3
+	v2:ref = exec map.iter #0, v1 state v3
 	jump blk1(v2)
 blk1: (v4:ref) <-- (blk0, blk2)
 	v7:state = state {addr=1 base=0 ip=5 returns=1 stack=[v4 owned]}
@@ -955,7 +954,7 @@ blk2: () <-- (blk0)
 			Locals: []types.Type{types.TypeI32()},
 			Code: assemble(t, func(b *instr.Builder) {
 				step, got := b.Label(), b.Label()
-				b.Emit(instr.I32_CONST, 7).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW)
+				b.Emit(instr.I32_CONST, 7).Emit(instr.CLOSURE_NEW, 0).Emit(instr.CONT_NEW)
 				b.Bind(step).Resume([]uint64{0}, got).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.RETURN)
 				b.Bind(got).Emit(instr.SWAP).Emit(instr.LOCAL_GET, 0).Emit(instr.I32_ADD).Emit(instr.LOCAL_SET, 0).Br(step)
 			})}
@@ -1800,7 +1799,7 @@ blk2: () <-- (blk0)
 		fn := &types.Function{
 			Locals: []types.Type{types.TypeAny()},
 			Code: assemble(t, func(b *instr.Builder) {
-				b.Emit(instr.I32_CONST, 5).Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 0)
+				b.Emit(instr.I32_CONST, 5).Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 0)
 				b.Emit(instr.LOCAL_GET, 0).Emit(instr.CALL)
 			}),
 		}
@@ -1813,16 +1812,15 @@ blk2: () <-- (blk0)
 		require.Equal(t, fmt.Sprintf(`func 0:0
 blk0: ()
 	v1:i32 = const 5
-	v2:ref = const 2
-	v4:state = state {addr=0 base=0 ip=8 returns=0 stack=[v1, v2]}
-	v3:ref = exec closure.new v1, v2 state v4
-	v5:state = state {addr=0 base=0 ip=9 returns=0 stack=[v3 owned]}
-	store local[0], v3 state v5
-	v6:ref = load local[0]
+	v3:state = state {addr=0 base=0 ip=5 returns=0 stack=[v1]}
+	v2:ref = exec closure.new #0, v1 state v3
+	v4:state = state {addr=0 base=0 ip=8 returns=0 stack=[v2 owned]}
+	store local[0], v2 state v4
+	v5:ref = load local[0]
+	v7:state = state {addr=0 base=0 ip=12 returns=0 stack=[v5]}
+	v6:i32 = call v5 closure 2 type 0x%x captures 1 state v7
 	v8:state = state {addr=0 base=0 ip=13 returns=0 stack=[v6]}
-	v7:i32 = call v6 closure 2 type 0x%x captures 1 state v8
-	v9:state = state {addr=0 base=0 ip=14 returns=0 stack=[v7]}
-	complete v7 state v9
+	complete v6 state v8
 `, uintptr(unsafe.Pointer(target.Typ))), ssa.Format(out))
 	})
 
@@ -1833,7 +1831,7 @@ blk0: ()
 			Locals: []types.Type{types.TypeAny()},
 			Code: assemble(t, func(b *instr.Builder) {
 				skip := b.Label()
-				b.Emit(instr.CONST_GET, 0).Emit(instr.CLOSURE_NEW).Emit(instr.LOCAL_SET, 2)
+				b.Emit(instr.CLOSURE_NEW, 0).Emit(instr.LOCAL_SET, 2)
 				b.Emit(instr.LOCAL_GET, 0).BrIf(skip)
 				b.Emit(instr.LOCAL_GET, 1).Emit(instr.LOCAL_SET, 2)
 				b.Bind(skip).Emit(instr.LOCAL_GET, 2).Emit(instr.CALL).Emit(instr.DROP).Emit(instr.RETURN)

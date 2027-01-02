@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// inert takes and returns nothing.
+var inert = types.NewFunction(&types.FunctionType{}, nil, []instr.Instruction{instr.MustNew(instr.RETURN)})
+
 func TestNewCompactPass(t *testing.T) {
 	require.NotNil(t, transform.NewCompactPass())
 }
@@ -26,6 +29,14 @@ func TestCompactPass_Run(t *testing.T) {
 		run       bool
 		want      types.Value
 	}{
+		{
+			name: "a function only closure.new names",
+			program: program.New(
+				[]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 1)},
+				program.WithConstants(types.String("unused"), inert)),
+			expected: program.New(
+				[]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 0)},
+				program.WithConstants(inert))},
 		{
 			name:      "already compact",
 			program:   program.New([]instr.Instruction{instr.MustNew(instr.I32_CONST, 1)}),

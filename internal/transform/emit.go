@@ -606,8 +606,8 @@ func (e *emitter) accept(id int, operation ssa.Operation) bool {
 	case ssa.OpGuardBounds, ssa.OpRefRetain, ssa.OpRefRelease, ssa.OpState:
 		return true
 	case ssa.OpExec:
-		// A *.iter's one operand, its tag, is the operation's Const.
-		if n := len(instr.TypeOf(operation.Code).Widths); n > 1 || n == 1 && !iterates(operation.Code) {
+		// The one operand of an Immediate opcode is the operation's Const.
+		if n := len(instr.TypeOf(operation.Code).Widths); n > 1 || n == 1 && !ssa.Immediate(operation.Code) {
 			return false
 		}
 	case ssa.OpArrayNewDefault, ssa.OpStructNewDefault:
@@ -1632,7 +1632,7 @@ func (e *emitter) perform(operation ssa.Operation, index int) bool {
 		switch {
 		case operation.Op == ssa.OpRefTest || operation.Op == ssa.OpRefCast:
 			operands = append(operands, uint64(operation.Shape.Index))
-		case operation.Op == ssa.OpExec && iterates(operation.Code):
+		case operation.Op == ssa.OpExec && ssa.Immediate(operation.Code):
 			operands = append(operands, operation.Const)
 		}
 		e.write(code, operands...)

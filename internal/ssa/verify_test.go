@@ -79,6 +79,18 @@ func TestVerify(t *testing.T) {
 		}
 	})
 
+	t.Run("takes a constant only on an exec whose opcode has an immediate", func(t *testing.T) {
+		for code, want := range map[instr.Opcode]error{instr.CLOSURE_NEW: nil, instr.UNREACHABLE: ssa.ErrForm} {
+			b := ssa.New("f")
+			entry := b.Block()
+			state := b.Value(ssa.TypeState)
+			b.Add(entry, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{state}})
+			b.Add(entry, ssa.Operation{Op: ssa.OpExec, Code: code, Const: 1, State: state})
+			b.Term(entry, ssa.Terminator{Term: ssa.TermUnreachable})
+			require.ErrorIs(t, ssa.Verify(pass.NewManager(), b.Build()), want)
+		}
+	})
+
 	t.Run("accepts a suspension with no callee", func(t *testing.T) {
 		b := ssa.New("f")
 		entry := b.Block()
@@ -639,7 +651,7 @@ func TestVerify(t *testing.T) {
 	})
 
 	t.Run("accepts next of a walker into a presence flag and its values and rejects any other typing", func(t *testing.T) {
-		require.NoError(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{ref}, []ssa.Type{i1}, true))
+		require.NoError(t, data(ssa.Operation{Op: ssa.OpNext, Const: 1}, []ssa.Type{ref}, []ssa.Type{i1}, true))
 		require.NoError(t, data(ssa.Operation{Op: ssa.OpNext, Shape: ssa.Shape{Form: ssa.FormMap, Key: types.KindI32, Elem: types.KindI64}}, []ssa.Type{ref}, []ssa.Type{i1, i32, i64}, true))
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{i32}, []ssa.Type{i1}, true), ssa.ErrType)
 		require.ErrorIs(t, data(ssa.Operation{Op: ssa.OpNext}, []ssa.Type{ref}, []ssa.Type{i32}, true), ssa.ErrType)

@@ -29,6 +29,15 @@ var representatives = map[ssa.Op]instr.Opcode{
 	ssa.OpMapLen: instr.MAP_LEN, ssa.OpMapGet: instr.MAP_GET, ssa.OpMapLookup: instr.MAP_LOOKUP, ssa.OpMapSet: instr.MAP_SET, ssa.OpMapDelete: instr.MAP_DELETE,
 }
 
+func TestImmediate(t *testing.T) {
+	for _, code := range []instr.Opcode{instr.CLOSURE_NEW, instr.MAP_ITER, instr.ARRAY_ITER, instr.STRING_ITER} {
+		require.True(t, ssa.Immediate(code))
+	}
+	for _, code := range []instr.Opcode{instr.NOP, instr.ARRAY_NEW, instr.CALL, instr.SUSPEND} {
+		require.False(t, ssa.Immediate(code))
+	}
+}
+
 func TestOperation_Reads(t *testing.T) {
 	t.Run("defers exec to its opcode", func(t *testing.T) {
 		for code := instr.Opcode(0); instr.Valid(code); code++ {

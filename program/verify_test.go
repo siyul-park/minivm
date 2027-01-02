@@ -99,25 +99,9 @@ func TestVerify(t *testing.T) {
 		fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(captures...).Append(instr.MustNew(instr.RETURN)).MustBuild()
 		return assemble(func(b *program.Builder) {
 			push(b)
-			b.ConstGet(fn).Emit(instr.CLOSURE_NEW)
+			b.Emit(instr.CLOSURE_NEW, uint64(b.Const(fn)))
 		})
 	}
-	// Builds a closure over whichever of two functions the branch leaves; the
-	// i32 it captures fits either.
-	either := func() *program.Program {
-		first := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-		second := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeAny()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-		return assemble(func(b *program.Builder) {
-			other, join := b.Label(), b.Label()
-			b.Emit(instr.I32_CONST, 1).Emit(instr.I32_CONST, 0).BrIf(other)
-			b.ConstGet(first).Br(join)
-			b.Bind(other)
-			b.ConstGet(second)
-			b.Bind(join)
-			b.Emit(instr.CLOSURE_NEW)
-		})
-	}
-
 	// Builds a program that leaves what operand emits in local 0 of type local.
 	store := func(op instr.Opcode, local types.Type, operand func(b *program.Builder)) *program.Program {
 		return assemble(func(b *program.Builder) {
@@ -704,7 +688,7 @@ func TestVerify(t *testing.T) {
 			prog: assemble(func(b *program.Builder) {
 				b.Globals(types.TypeI32())
 				fn := types.NewFunctionBuilder(&types.FunctionType{}).Emit(instr.RETURN).MustBuild()
-				b.Emit(instr.CONST_GET, uint64(b.Const(fn))).Emit(instr.CLOSURE_NEW).Emit(instr.GLOBAL_SET, 0)
+				b.Emit(instr.CLOSURE_NEW, uint64(b.Const(fn))).Emit(instr.GLOBAL_SET, 0)
 			}),
 			wantErr: program.ErrTypeMismatch,
 		},
@@ -1354,7 +1338,6 @@ func TestVerify(t *testing.T) {
 		{name: "closures/a scalar for a capture of type any", prog: closure([]types.Type{types.TypeAny()}, func(b *program.Builder) {
 			b.Emit(instr.I32_CONST, 1)
 		})},
-		{name: "closures/a callee that two paths leave differently", prog: either()},
 		{name: "closures/captures in swapped order", prog: closure([]types.Type{types.TypeI32(), types.TypeF64()}, func(b *program.Builder) {
 			b.Emit(instr.F64_CONST, 0).Emit(instr.I32_CONST, 1)
 		}), wantErr: program.ErrTypeMismatch},
@@ -1364,8 +1347,10 @@ func TestVerify(t *testing.T) {
 		{name: "closures/a new array of another type for a capture", prog: assemble(func(b *program.Builder) {
 			typ := b.Type(types.NewArrayType(types.TypeAny()))
 			fn := types.NewFunctionBuilder(&types.FunctionType{}).Captures(types.TypeI32Array()).Append(instr.MustNew(instr.RETURN)).MustBuild()
-			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).ConstGet(fn).Emit(instr.CLOSURE_NEW)
+			b.Emit(instr.I32_CONST, 1).Emit(instr.ARRAY_NEW_DEFAULT, uint64(typ)).Emit(instr.CLOSURE_NEW, uint64(b.Const(fn)))
 		}), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a constant that is no function", prog: program.New([]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 0)}, program.WithConstants(types.String("s"))), wantErr: program.ErrTypeMismatch},
+		{name: "closures/a constant past the pool", prog: program.New([]instr.Instruction{instr.MustNew(instr.CLOSURE_NEW, 1)}, program.WithConstants(types.String("s"))), wantErr: program.ErrIndexOutOfRange},
 		{name: "closures/a capture too few", prog: closure([]types.Type{types.TypeI32()}, func(*program.Builder) {}), wantErr: program.ErrStackUnderflow},
 	}...)
 

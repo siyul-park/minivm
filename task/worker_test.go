@@ -21,7 +21,7 @@ import (
 // submit emits a submit of constant child as a closure over the values the
 // stack holds, leaving its future.
 func submit(b *instr.Builder, child int) {
-	b.Emit(instr.CONST_GET, uint64(child)).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
+	b.Emit(instr.CLOSURE_NEW, uint64(child)).Emit(instr.CONT_NEW).Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL)
 }
 
 func TestSubmit(t *testing.T) {
@@ -739,7 +739,7 @@ func TestSubmit(t *testing.T) {
 			// The continuation passes through an any global, so Submit's guard
 			// refuses it, not Verify.
 			catchCode(b, func() {
-				b.Emit(instr.CONST_GET, cChild).Emit(instr.CLOSURE_NEW).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3)
+				b.Emit(instr.CLOSURE_NEW, cChild).Emit(instr.CONT_NEW).Emit(instr.GLOBAL_SET, 3).Emit(instr.GLOBAL_GET, 3)
 				b.Emit(instr.CONST_GET, cSubmit).Emit(instr.CALL).Emit(instr.DROP)
 			})
 			b.Emit(instr.I32_CONST, 0).Emit(instr.RETURN)

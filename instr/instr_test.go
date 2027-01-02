@@ -32,6 +32,8 @@ func TestNew(t *testing.T) {
 		{name: "missing count", op: instr.ARRAY_NEW, operands: []uint64{1}, wantErr: instr.ErrOperandCount},
 		{name: "missing entry count", op: instr.MAP_NEW, operands: []uint64{1}, wantErr: instr.ErrOperandCount},
 		{name: "count above maximum", op: instr.ARRAY_NEW, operands: []uint64{0, 65536}, wantErr: instr.ErrOperandRange},
+		{name: "constant index", op: instr.CLOSURE_NEW, operands: []uint64{2}, want: []byte{byte(instr.CLOSURE_NEW), 2, 0}},
+		{name: "missing constant", op: instr.CLOSURE_NEW, wantErr: instr.ErrOperandCount},
 		{name: "empty dynamic", op: instr.BR_TABLE, operands: []uint64{0, 3}, want: []byte{byte(instr.BR_TABLE), 0, 3, 0}},
 		{name: "two groups", op: instr.RESUME, operands: []uint64{2, 1, 3, 1, 0xFFFE}, want: []byte{byte(instr.RESUME), 2, 1, 0, 3, 0, 1, 0xFE, 0xFF}},
 		{name: "two empty groups", op: instr.RESUME_THROW, operands: []uint64{0, 0}, want: []byte{byte(instr.RESUME_THROW), 0, 0}},
