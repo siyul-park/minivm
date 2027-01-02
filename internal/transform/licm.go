@@ -178,24 +178,19 @@ func (p *LICMPass) Run(m *pass.Manager, function *ssa.Function) (pass.Preserved,
 // never changes (interp.Interpreter.Store refuses it), but host code,
 // reachable only through those, may resize or replace the storage a hoisted
 // slice names, so a loop of quiet operations keeps it; a quiet loop also
-// writes storage only through its own OpStores.
+// writes storage only through its own OpStores. A write is quiet when both its
+// value and its place (ssa.Shape.Elem) are scalars other than an i64: a scalar
+// releases the reference it replaces in an any place, and an i64 may be boxed
+// for a place of any kind.
 func quiet(function *ssa.Function, operation ssa.Operation) bool {
 	switch operation.Op {
 	case ssa.OpRefRelease:
 		return false
-	case ssa.OpStore:
-		t := function.Type(operation.Args[0])
-		return t != ssa.TypeRef && t != ssa.TypeI64
+	case ssa.OpStore, ssa.OpArraySet, ssa.OpStructSet:
+		value := operation.Args[len(operation.Args)-1]
+		return scalar(function.Type(value)) && scalar(ssa.TypeOf(operation.Shape.Elem))
 	default:
-		switch {
-		case operation.Writes() == 0:
-			return true
-		case operation.Op == ssa.OpArraySet, operation.Op == ssa.OpStructSet:
-			t := function.Type(operation.Args[len(operation.Args)-1])
-			return t != ssa.TypeRef && t != ssa.TypeI64
-		default:
-			return false
-		}
+		return operation.Writes() == 0
 	}
 }
 

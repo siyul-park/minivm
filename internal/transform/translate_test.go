@@ -1122,7 +1122,7 @@ blk0: ()
 	v3:i32 = const 5
 	v5:state = state {addr=1 base=0 ip=12 returns=0 stack=[v1, v2, v3]}
 	v4:ref = guard.shape v1 kind i32 state v5
-	array.set v4, v2, v3 state v5
+	array.set v4, v2, v3 kind i32 state v5
 	v6:state = state {addr=1 base=0 ip=13 returns=0 stack=[]}
 	return state v6
 `, ssa.Format(out))
@@ -1146,7 +1146,7 @@ blk0: ()
 	v3:i32 = const 1
 	v5:state = state {addr=1 base=0 ip=12 returns=0 stack=[v1, v2, v3]}
 	v4:ref = guard.shape v1 kind i1 state v5
-	array.set v4, v2, v3 state v5
+	array.set v4, v2, v3 kind i1 state v5
 	v6:state = state {addr=1 base=0 ip=13 returns=0 stack=[]}
 	return state v6
 `, ssa.Format(out))
@@ -1435,6 +1435,44 @@ blk0: ()
 		require.Equal(t, box.Results[0], set.Args[2])
 		require.Equal(t, ssa.Operand{Value: box.Args[0]}, states[box.State].Stack[2])
 		require.Equal(t, ssa.Operand{Value: box.Results[0], Owned: true}, states[set.State].Stack[2])
+	})
+
+	t.Run("names the kind of the place a scalar is written to, a reference where a deopt refuted it", func(t *testing.T) {
+		record := types.NewStructType(types.NewStructField(types.TypeAny()))
+		unknown := func(b *instr.Builder) { b.Emit(instr.LOCAL_GET, 0).Emit(instr.I32_CONST, 0) }
+		for _, tt := range []struct {
+			name    string
+			emit    func(b *instr.Builder)
+			refuted bool
+			op      ssa.Op
+			want    types.Kind
+		}{
+			{"an any local", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_SET, 0) }, false, ssa.OpStore, types.KindRef},
+			{"an i32 local", func(b *instr.Builder) { b.Emit(instr.I32_CONST, 5).Emit(instr.LOCAL_SET, 1) }, false, ssa.OpStore, types.KindI32},
+			{"an any field", func(b *instr.Builder) {
+				b.Emit(instr.STRUCT_NEW_DEFAULT, 0).Emit(instr.I32_CONST, 0).Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET)
+			}, false, ssa.OpStructSet, types.KindRef},
+			{"a field of an unknown struct", func(b *instr.Builder) { unknown(b); b.Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET) }, false, ssa.OpStructSet, types.KindI32},
+			{"a field of a refuted struct", func(b *instr.Builder) { unknown(b); b.Emit(instr.I32_CONST, 5).Emit(instr.STRUCT_SET) }, true, ssa.OpStructSet, types.KindRef},
+			{"an element of an unknown array", func(b *instr.Builder) { unknown(b); b.Emit(instr.I32_CONST, 5).Emit(instr.ARRAY_SET) }, false, ssa.OpArraySet, types.KindI32},
+			{"an element of a refuted array", func(b *instr.Builder) { unknown(b); b.Emit(instr.I32_CONST, 5).Emit(instr.ARRAY_SET) }, true, ssa.OpArraySet, types.KindRef},
+		} {
+			code := assemble(t, tt.emit)
+			fn := &types.Function{Typ: &types.FunctionType{Params: []types.Type{types.TypeAny(), types.TypeI32()}}, Code: append(code, byte(instr.RETURN))}
+			profiles := transform.Profiles{1: {Refuted: map[int]bool{len(code) - 1: tt.refuted}}}
+
+			out, _, err := transform.Translate(transform.Module{Types: []types.Type{record}}, profiles, 1, fn, 0)
+			require.NoError(t, err, tt.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), out), tt.name)
+
+			var kinds []types.Kind
+			for _, o := range out.Block(0).Operations {
+				if o.Op == tt.op {
+					kinds = append(kinds, o.Shape.Elem)
+				}
+			}
+			require.Equal(t, []types.Kind{tt.want}, kinds, tt.name)
+		}
 	})
 
 	t.Run("guards a struct store of a constant field through its declared type and the field's kind", func(t *testing.T) {

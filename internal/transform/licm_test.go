@@ -533,6 +533,52 @@ blk3: () <-- (blk1)
 		require.Contains(t, blockChunk(out, l.pre), "array.view")
 	})
 
+	t.Run("slices an invariant guarded array in a loop whose writes neither release a reference nor box a value", func(t *testing.T) {
+		for _, tt := range []struct {
+			name  string
+			write ssa.Operation
+			wide  bool
+			want  bool
+		}{
+			{name: "a store to an i32 slot", write: ssa.Operation{Op: ssa.OpStore, Shape: ssa.Shape{Elem: types.KindI32}}, want: true},
+			{name: "a store to an any slot", write: ssa.Operation{Op: ssa.OpStore, Shape: ssa.Shape{Elem: types.KindRef}}},
+			{name: "an array.set of an i32 element", write: ssa.Operation{Op: ssa.OpArraySet, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}}, want: true},
+			{name: "an array.set of an any element", write: ssa.Operation{Op: ssa.OpArraySet, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindRef}}},
+			{name: "a struct.set of an i32 field", write: ssa.Operation{Op: ssa.OpStructSet, Shape: ssa.Shape{Elem: types.KindI32}}, want: true},
+			{name: "a struct.set of an any field", write: ssa.Operation{Op: ssa.OpStructSet, Shape: ssa.Shape{Elem: types.KindRef}}},
+			{name: "a store of an i64 to an i32 slot", write: ssa.Operation{Op: ssa.OpStore, Shape: ssa.Shape{Elem: types.KindI32}}, wide: true},
+			{name: "a struct.set of an i64 to an i32 field", write: ssa.Operation{Op: ssa.OpStructSet, Shape: ssa.Shape{Elem: types.KindI32}}, wide: true},
+		} {
+			l := newCountedLoop()
+			value := l.one
+			if tt.wide {
+				value = l.b.Value(ssa.TypeI64)
+				l.b.Add(l.pre, ssa.Operation{Op: ssa.OpConst, Const: 1 << 60, Results: []ssa.Value{value}})
+			}
+			array, place := l.b.Param(l.pre, ssa.TypeRef), l.b.Param(l.pre, ssa.TypeRef)
+			guarded, element := l.b.Value(ssa.TypeRef), l.b.Value(ssa.TypeI32)
+			entry := l.b.Value(ssa.TypeState)
+			l.b.Add(l.pre, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1}}, Results: []ssa.Value{entry}})
+			l.b.Add(l.pre, ssa.Operation{Op: ssa.OpGuardShape, Shape: ssa.Shape{Form: ssa.FormArray, Elem: types.KindI32}, Args: []ssa.Value{array}, State: entry, Results: []ssa.Value{guarded}})
+			state := l.b.Value(ssa.TypeState)
+			l.b.Add(l.body, ssa.Operation{Op: ssa.OpState, Frames: []ssa.Frame{{Address: 1, IP: 4}}, Results: []ssa.Value{state}})
+			l.b.Add(l.body, ssa.Operation{Op: ssa.OpArrayGet, Args: []ssa.Value{guarded, l.counter}, State: state, Results: []ssa.Value{element}})
+			tt.write.State, tt.write.Args = state, []ssa.Value{place, l.one, value}
+			if tt.write.Op == ssa.OpStore {
+				tt.write.Args = []ssa.Value{value}
+			}
+			l.b.Add(l.body, tt.write)
+			fn := l.close()
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tt.name)
+
+			_, err := transform.NewLICMPass().Run(pass.NewManager(), fn)
+
+			require.NoError(t, err, tt.name)
+			require.NoError(t, ssa.Verify(pass.NewManager(), fn), tt.name)
+			require.Equal(t, tt.want, strings.Contains(ssa.Format(fn), "array.view"), tt.name)
+		}
+	})
+
 	t.Run("does not slice an invariant guarded array in a loop that releases", func(t *testing.T) {
 		l := newCountedLoop()
 		array, guarded, element := l.b.Param(l.pre, ssa.TypeRef), l.b.Value(ssa.TypeRef), l.b.Value(ssa.TypeRef)

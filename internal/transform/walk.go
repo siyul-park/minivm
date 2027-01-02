@@ -278,11 +278,11 @@ func (w *walker) operate(inst instr.Instruction) bool {
 	case instr.ARRAY_SET:
 		shape := w.stored()
 		w.guard(len(w.stack)-3, shape)
-		w.lift(shape.Elem)
+		w.lift(shape)
 	case instr.ARRAY_APPEND:
 		if shape := w.appended(); shape.Form == ssa.FormArray {
 			w.guard(len(w.stack)-2, shape)
-			w.lift(shape.Elem)
+			w.lift(shape)
 		}
 	case instr.ARRAY_SLICE:
 		if shape := w.sliced(); shape.Form == ssa.FormArray {
@@ -327,11 +327,11 @@ func (w *walker) operate(inst instr.Instruction) bool {
 	return true
 }
 
-// lift boxes the i64 on top of the stack for an array of references, elem their
-// kind. Boxing may run a Close that changes the array, so it comes before the
+// lift boxes the i64 on top of the stack for the array of references shape
+// admits. Boxing may run a Close that changes the array, so it comes before the
 // operation reads the array's storage.
-func (w *walker) lift(elem types.Kind) {
-	if elem == types.KindRef && w.Operand(0).Kind == types.KindI64 {
+func (w *walker) lift(shape ssa.Shape) {
+	if shape.Form == ssa.FormArray && shape.Elem == types.KindRef && w.Operand(0).Kind == types.KindI64 {
 		w.box(len(w.stack) - 1)
 	}
 }
@@ -575,6 +575,8 @@ func (w *walker) apply(opcode instr.Opcode, pops, named int, results []fact) {
 		w.own(len(w.stack) - 1)
 	}
 	switch opcode {
+	case instr.ARRAY_SET:
+		shape = w.stored()
 	case instr.STRUCT_SET:
 		shape = w.written()
 	case instr.ARRAY_APPEND:
@@ -674,10 +676,16 @@ func (w *walker) allocation(result fact) ssa.Shape {
 }
 
 // stored is the specialization of an array.set, naming the element kind of the
-// array: the declared type's, else the value's own, which the guard then checks.
+// array: the value's own, which the guard checks, or the declared type's when it
+// is a reference or a narrower integer. Where a deopt refuted that guard the
+// place is unknown, so it counts as a reference.
 func (w *walker) stored() ssa.Shape {
 	kind := w.Operand(0).Kind
-	if array := w.array(w.Operand(2)); array != nil {
+	array := w.array(w.Operand(2))
+	if array == nil && w.activation.profile.Refuted[w.ip] {
+		return ssa.Shape{Elem: types.KindRef}
+	}
+	if array != nil {
 		if elem := array.ElemKind; elem == types.KindRef || (elem == types.KindI1 || elem == types.KindI8) && kind == types.KindI32 {
 			kind = elem
 		}
@@ -709,11 +717,16 @@ func (w *walker) sliced() ssa.Shape {
 
 // written is the specialization of a struct.set of a constant field of a
 // declared struct type, naming that type and the field's kind so lowering
-// writes it with no walk of the type; else none.
+// writes it with no walk of the type. Else it names only the kind of the field:
+// the value's own, which lowering checks, or a reference where a deopt refuted
+// the guard it needs.
 func (w *walker) written() ssa.Shape {
 	at, record := w.Operand(1), w.record(w.Operand(2))
 	if record == nil || !at.Const || at.Int < 0 || int(at.Int) >= len(record.Fields) {
-		return ssa.Shape{}
+		if w.activation.profile.Refuted[w.ip] {
+			return ssa.Shape{Elem: types.KindRef}
+		}
+		return ssa.Shape{Elem: w.Operand(0).Kind}
 	}
 	return ssa.Shape{Form: ssa.FormStruct, Type: uintptr(unsafe.Pointer(record)), Elem: record.Fields[at.Int].Kind}
 }
@@ -1180,6 +1193,7 @@ func (w *walker) store(space ssa.Space, index int) bool {
 	w.builder.Add(w.block, ssa.Operation{
 		Op:    ssa.OpStore,
 		Slot:  slot,
+		Shape: ssa.Shape{Elem: out.Kind},
 		Args:  []ssa.Value{w.stack[top].value},
 		State: w.deopt(),
 	})
