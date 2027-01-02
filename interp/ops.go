@@ -2347,7 +2347,8 @@ func length(v types.Value) int {
 //op:array.new
 func stackArrayNew(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
-	c.ip += 3
+	size := instr.ParseU16(c.code, c.ip+3)
+	c.ip += 5
 	if idx >= len(c.types) {
 		return trapSegfault
 	}
@@ -2357,37 +2358,37 @@ func stackArrayNew(c *stackCompiler) func(*Interpreter) {
 	}
 	switch typ.ElemKind {
 	case types.KindI1:
-		return newTyped(func(_ *Interpreter, v types.Boxed) bool { return v.Bool() })
+		return newTyped(size, func(_ *Interpreter, v types.Boxed) bool { return v.Bool() })
 	case types.KindI8:
-		return newTyped(func(_ *Interpreter, v types.Boxed) int8 { return int8(v.I32()) })
+		return newTyped(size, func(_ *Interpreter, v types.Boxed) int8 { return int8(v.I32()) })
 	case types.KindI32:
-		return newTyped(func(_ *Interpreter, v types.Boxed) int32 { return v.I32() })
+		return newTyped(size, func(_ *Interpreter, v types.Boxed) int32 { return v.I32() })
 	case types.KindI64:
-		return newTyped((*Interpreter).borrowI64)
+		return newTyped(size, (*Interpreter).borrowI64)
 	case types.KindF32:
-		return newTyped(func(_ *Interpreter, v types.Boxed) float32 { return v.F32() })
+		return newTyped(size, func(_ *Interpreter, v types.Boxed) float32 { return v.F32() })
 	case types.KindF64:
-		return newTyped(func(_ *Interpreter, v types.Boxed) float64 { return v.F64() })
+		return newTyped(size, func(_ *Interpreter, v types.Boxed) float64 { return v.F64() })
 	}
 	return func(i *Interpreter) {
-		size := count(i, 1)
+		operands(i, size)
 		val := types.NewArray(&i.heap, typ, 0)
-		val.Append(i.stack[i.sp-size-1 : i.sp-1]...)
-		i.yield(size+1, i.heap.Add(val))
-		i.fr.ip += 3
+		val.Append(i.stack[i.sp-size : i.sp]...)
+		i.yield(size, i.heap.Add(val))
+		i.fr.ip += 5
 	}
 }
 
-// newTyped is array.new of a typed array, whose elements get reads.
-func newTyped[T types.Scalar](get func(*Interpreter, types.Boxed) T) func(*Interpreter) {
+// newTyped is array.new of a typed array of size elements, which get reads.
+func newTyped[T types.Scalar](size int, get func(*Interpreter, types.Boxed) T) func(*Interpreter) {
 	return func(i *Interpreter) {
-		size := count(i, 1)
+		operands(i, size)
 		val := make(types.TypedArray[T], size)
 		for j := range val {
-			val[j] = get(i, i.stack[i.sp-size-1+j])
+			val[j] = get(i, i.stack[i.sp-size+j])
 		}
-		i.yield(size+1, i.heap.Add(val))
-		i.fr.ip += 3
+		i.yield(size, i.heap.Add(val))
+		i.fr.ip += 5
 	}
 }
 
@@ -2518,9 +2519,7 @@ func stackStructNew(c *stackCompiler) func(*Interpreter) {
 		}
 	}
 	return func(i *Interpreter) {
-		if i.depth() < size {
-			panic(ErrStackUnderflow)
-		}
+		operands(i, size)
 		for _, j := range wide {
 			i.borrowI64(i.stack[i.sp-size+j])
 		}
@@ -2625,7 +2624,8 @@ func mapClearHost(m *HostMap) {
 //op:map.new
 func stackMapNew(c *stackCompiler) func(*Interpreter) {
 	idx := instr.ParseU16(c.code, c.ip+1)
-	c.ip += 3
+	size := instr.ParseU16(c.code, c.ip+3)
+	c.ip += 5
 	if idx >= len(c.types) {
 		return trapSegfault
 	}
@@ -2634,9 +2634,9 @@ func stackMapNew(c *stackCompiler) func(*Interpreter) {
 		return trapMismatch
 	}
 	return func(i *Interpreter) {
-		size := count(i, 2)
+		operands(i, size*2)
 		m := types.NewMap(&i.heap, typ, size)
-		args := i.stack[i.sp-1-size*2 : i.sp-1]
+		args := i.stack[i.sp-size*2 : i.sp]
 		for j := 0; j < size; j++ {
 			if !m.Accepts(args[j*2]) {
 				panic(ErrTypeMismatch)
@@ -2645,24 +2645,20 @@ func stackMapNew(c *stackCompiler) func(*Interpreter) {
 		for j := 0; j < size; j++ {
 			m.Store(args[j*2], args[j*2+1])
 		}
-		i.yield(size*2+1, i.heap.Add(m))
-		i.fr.ip += 3
+		i.yield(size*2, i.heap.Add(m))
+		i.fr.ip += 5
 	}
 }
 
-// count is the number of elements on top, over which width words each lie.
-func count(i *Interpreter, width int) int {
-	if i.depth() < 1 {
+// operands requires the n operands of an array.new, map.new, or struct.new on
+// the stack, and room for the container where they leave it none.
+func operands(i *Interpreter, n int) {
+	if i.depth() < n {
 		panic(ErrStackUnderflow)
 	}
-	size := int(i.stack[i.sp-1].I32())
-	if size < 0 {
-		panic(ErrIndexOutOfRange)
+	if n == 0 && i.sp == len(i.stack) {
+		panic(ErrStackOverflow)
 	}
-	if i.depth() < size*width+1 {
-		panic(ErrStackUnderflow)
-	}
-	return size
 }
 
 // stackIter replaces the container on top of the stack with a walker over it, a

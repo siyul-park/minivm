@@ -283,6 +283,14 @@ func TestParse(t *testing.T) {
 			want: instr.MustNew(instr.F64_CONST, math.Float64bits(3.14)),
 		},
 		{
+			line: "array.new 0x0000 0x0003",
+			want: instr.MustNew(instr.ARRAY_NEW, 0, 3),
+		},
+		{
+			line: "map.new 1 65535",
+			want: instr.MustNew(instr.MAP_NEW, 1, 65535),
+		},
+		{
 			line: "i32.add",
 			want: instr.MustNew(instr.I32_ADD),
 		},

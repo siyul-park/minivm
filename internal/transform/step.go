@@ -196,7 +196,7 @@ func (m *Module) read(inst instr.Instruction, stack Stack) Effect {
 }
 
 // build types the instructions that make a heap object, which take as many
-// operands as their type, function or count operand says.
+// operands as their type, function or count says.
 func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 	one := func(pops int, t types.Type) (Effect, bool) {
 		return Effect{Pops: pops, Yields: []types.Type{t}}, true
@@ -244,19 +244,12 @@ func (m *Module) build(inst instr.Instruction, stack Stack) (Effect, bool) {
 		fn := m.Objects[ref].Function
 		return one(1+len(fn.Captures), refOr(fn.Typ))
 
+	case instr.MAP_NEW:
+		t, _ := m.named(inst).(*types.MapType)
+		return one(int(inst.Operand(1))*2, refOr(t))
+
 	default:
-		top := peek(stack, 0)
-		if top.Kind != types.KindI32 || !top.Const || top.Int < 0 {
-			return Effect{}, false
-		}
-		count := int(top.Int)
-		switch code {
-		case instr.MAP_NEW:
-			t, _ := m.named(inst).(*types.MapType)
-			return one(1+count*2, refOr(t))
-		default:
-			return one(1+count, asRef(m.named(inst)))
-		}
+		return one(int(inst.Operand(1)), asRef(m.named(inst)))
 	}
 }
 

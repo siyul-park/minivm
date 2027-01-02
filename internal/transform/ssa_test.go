@@ -1257,7 +1257,7 @@ func TestSSAPass_Run(t *testing.T) {
 		fn.BrIf(found)
 		fn.Emit(instr.DROP).Emit(instr.CONST_GET, 2).Emit(instr.RETURN)
 		fn.Bind(found).Emit(instr.RETURN)
-		lookup := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.MAP_NEW, 0)}
+		lookup := []instr.Instruction{instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.CONST_GET, 1), instr.MustNew(instr.MAP_NEW, 0, 1)}
 		var code []instr.Instruction
 		for _, key := range []uint64{1, 2} {
 			code = append(code, lookup...)
@@ -2952,7 +2952,7 @@ func TestSSAPass_Run(t *testing.T) {
 		for k := range 3 {
 			root.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, uint64(10*(k+1)))
 		}
-		root.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		root.Emit(instr.MAP_NEW, 0, 3).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 		code, err := root.Assemble()
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(iterate), program.WithTypes(mapType), program.WithTags(yield))
@@ -3010,7 +3010,7 @@ func TestSSAPass_Run(t *testing.T) {
 		for k := range 3 {
 			root.Emit(instr.I32_CONST, uint64(k+1)).Emit(instr.I32_CONST, uint64(10*(k+1)))
 		}
-		root.Emit(instr.I32_CONST, 3).Emit(instr.MAP_NEW, 0).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
+		root.Emit(instr.MAP_NEW, 0, 3).Emit(instr.CONST_GET, 0).Emit(instr.CALL)
 		code, err := root.Assemble()
 		require.NoError(t, err)
 		prog := program.New(code, program.WithConstants(iterate), program.WithTypes(mapType), program.WithTags(yield))

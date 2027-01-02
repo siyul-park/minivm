@@ -1612,8 +1612,8 @@ func (c *registerCompiler) follows(ip int, code instr.Opcode) bool {
 }
 
 // releases emits what runs the operation after it and then releases the
-// references it takes, the operands from low up that hold a count. Only
-// array.new, which leaves for want of a handler, takes more than three.
+// references it takes, the operands from low up that hold a count. An operation
+// that takes more than three runs its stack handler, which releases them.
 func (c *registerCompiler) releases(low int) {
 	switch held := c.owned(low, len(c.stack)); len(held) {
 	case 1:

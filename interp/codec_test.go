@@ -1938,7 +1938,7 @@ func TestRegistry_Marshal(t *testing.T) {
 			build func(b *instr.Builder)
 		}{
 			{name: "array", value: map[[2]int64]int32{{1, 2}: 7}, build: func(b *instr.Builder) {
-				b.Emit(instr.I64_CONST, 1).Emit(instr.I64_CONST, 2).Emit(instr.I32_CONST, 2).Emit(instr.ARRAY_NEW, 0)
+				b.Emit(instr.I64_CONST, 1).Emit(instr.I64_CONST, 2).Emit(instr.ARRAY_NEW, 0, 2)
 			}},
 			{name: "struct", value: map[named]int32{{A: 1, B: "x"}: 7}, build: func(b *instr.Builder) {
 				b.Emit(instr.I32_CONST, 1).Emit(instr.CONST_GET, 0).Emit(instr.STRUCT_NEW, 0)
@@ -2550,7 +2550,7 @@ func TestRegistry_Unmarshal(t *testing.T) {
 				program.WithTags(item), program.WithConstants(types.String("Hi"))), []int32{72, 105}},
 			{"the keys of a map walker", program.New([]instr.Instruction{
 				instr.MustNew(instr.I32_CONST, 1), instr.MustNew(instr.I32_CONST, 10), instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.I32_CONST, 20),
-				instr.MustNew(instr.I32_CONST, 2), instr.MustNew(instr.MAP_NEW, 0), instr.MustNew(instr.MAP_ITER, 0),
+				instr.MustNew(instr.MAP_NEW, 0, 2), instr.MustNew(instr.MAP_ITER, 0),
 			}, program.WithTags(item), program.WithTypes(types.NewMapType(types.TypeI32(), types.TypeI32()))), []int32{1, 2}},
 		} {
 			i := interp.MustNew(tc.prog)

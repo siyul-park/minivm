@@ -41,7 +41,7 @@ ARM64 branches `MUST` be range-checked before encoding. A conditional branch out
 
 ## Operand Widths
 
-Declared in `instr/type.go`. `{}` has no operands; `{n}` has one fixed-width operand; `{-n, n}` is a count byte followed by `count × n`-byte operands. Branch offsets are signed 16-bit offsets from the end of the branch instruction:
+Declared in `instr/type.go`. `{}` has no operands; `{n}` has one fixed-width operand and `{n, m}` two; `{-n, n}` is a count byte followed by `count × n`-byte operands. Branch offsets are signed 16-bit offsets from the end of the branch instruction:
 
 ```text
 target = instruction_start + instruction_width + operand
@@ -49,7 +49,7 @@ target = instruction_start + instruction_width + operand
 
 ## Operand Spaces
 
-`Type.Spaces` parallels `Widths`: `Spaces[g]` is the index space of every operand of width group `g`. A missing or zero entry indexes nothing. A count byte and a branch offset are never in a space. `Instruction.Spaces` yields each indexed operand's operand index and space.
+`Type.Spaces` parallels `Widths`: `Spaces[g]` is the index space of every operand of width group `g`. A missing or zero entry indexes nothing. A count byte, the element or entry count of `array.new` and `map.new`, and a branch offset are never in a space. `Instruction.Spaces` yields each indexed operand's operand index and space.
 
 | Space | Indexes | Opcodes |
 |---|---|---|
@@ -369,9 +369,9 @@ A walker suspends as any continuation does: under a `RESUME` without its tag, ea
 
 ### Arrays
 
-A negative size or count of an array or map operation `MUST` trap with `ErrIndexOutOfRange`.
+A negative size or count that an array or map operation takes from the stack `MUST` trap with `ErrIndexOutOfRange`.
 
-`ARRAY_NEW` takes `[v1..vn, n]`, `MAP_NEW` `[k1, v1..kn, vn, n]`, and both leave the container. `ARRAY_APPEND` takes `[array, v]` and stores `v` after the last element. `ARRAY_DELETE` takes `[array, i]` and removes element `i`, releasing it. Neither leaves a value, so code that needs the removed element reads it first. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
+`ARRAY_NEW T n` takes `[v1..vn]` and `MAP_NEW T n` `[k1, v1..kn, vn]`, and both leave the container. `n` is a 16-bit operand, so a longer literal is built with `ARRAY_NEW_DEFAULT` and `ARRAY_SET`, or `ARRAY_APPEND`, and `MAP_NEW_DEFAULT` and `MAP_SET`. `ARRAY_APPEND` takes `[array, v]` and stores `v` after the last element. `ARRAY_DELETE` takes `[array, i]` and removes element `i`, releasing it. Neither leaves a value, so code that needs the removed element reads it first. `ARRAY_GET`/`ARRAY_SLICE` `MUST` retain copied refs. `ARRAY_SLICE` consumes the source ref; callers `MUST` use `DUP` to preserve it.
 
 ### Strings
 

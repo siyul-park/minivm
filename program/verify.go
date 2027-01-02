@@ -61,10 +61,6 @@ type slot struct {
 	// fn is the constant function the slot holds, whose captures
 	// CLOSURE_NEW checks.
 	fn *types.Function
-	// count is the constant i32 the slot holds when known, which an
-	// instruction that takes as many operands as it says reads.
-	count int32
-	known bool
 }
 
 var (
@@ -412,10 +408,10 @@ func (c *checker) terminate(g *cfg.Graph) error {
 // flow runs an abstract interpretation of the operand stack over the CFG to a
 // fixpoint, checking for underflow, operand type confusion, and height
 // disagreement at merges. When an instruction's stack effect cannot be
-// determined statically (a dynamic-arity CALL, a MAP_NEW of a computed count, an
-// extension op), its block hands on no state: code reached only through it is
-// not checked, the structural passes already hold, and the interpreter guards
-// the rest at runtime.
+// determined statically (a CALL of an unknown callee, a MAP_NEW of a type of
+// another sort, an extension op), its block hands on no state: code reached
+// only through it is not checked, the structural passes already hold, and the
+// interpreter guards the rest at runtime.
 func (c *checker) flow(g *cfg.Graph) error {
 	entries := make([]*stack, g.Len())
 	entries[0] = &stack{}
@@ -546,9 +542,6 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			return false, c.fail(ip, op, ErrTypeMismatch)
 		}
 		return false, nil
-	case instr.I32_CONST:
-		st.push(slot{kind: types.KindI32, count: int32(inst.Operand(0)), known: true})
-		return false, nil
 	case instr.CONST_GET:
 		v := c.prog.Constants[inst.Operand(0)]
 		fn, _ := v.(*types.Function)
@@ -557,8 +550,7 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			// Read as run reads its body: no params and no results.
 			typ = &types.FunctionType{}
 		}
-		count, known := v.(types.I32)
-		st.push(slot{kind: v.Kind(), typ: typ, fn: fn, count: int32(count), known: known})
+		st.push(slot{kind: v.Kind(), typ: typ, fn: fn})
 		return false, nil
 	case instr.LOCAL_GET, instr.UPVAL_GET, instr.GLOBAL_GET:
 		t := c.variable(inst)
@@ -573,9 +565,8 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			st.drop(1)
 		} else if top := st.top(); top.kind != t.Kind() && top.kind.Repr() == types.KindI32 && t.Kind().Repr() == types.KindI32 {
 			// The tee leaves the integer as the variable holds it.
-			count := types.BoxWord(t.Kind(), uint64(uint32(top.count))).I32()
 			st.pop()
-			st.push(slot{kind: t.Kind(), typ: t, count: count, known: top.known})
+			st.push(slot{kind: t.Kind(), typ: t})
 		}
 		return false, nil
 	case instr.DUP, instr.SWAP, instr.SELECT:
@@ -601,8 +592,12 @@ func (c *checker) step(st *stack, inst instr.Instruction, op instr.Opcode, ip in
 			b := st.pop()
 			a := st.pop()
 			v := slot{kind: unify(a.kind, b.kind)}
-			// As at a join, a type both operands share survives.
-			if a.typ != nil && a.typ.Equals(b.typ) {
+			switch {
+			case a.typ == types.TypeAny() || b.typ == types.TypeAny():
+				// The value may be the one of any, which bounds nothing.
+				v.typ = types.TypeAny()
+			case a.typ != nil && a.typ.Equals(b.typ):
+				// As at a join, a type both operands share survives.
 				v.typ = a.typ
 			}
 			st.push(v)
@@ -709,39 +704,35 @@ func (c *checker) call(st *stack, ip int, op instr.Opcode, tail bool) (bool, err
 	return false, c.expect(st, ip, op, c.results...)
 }
 
-// counted resolves ARRAY_NEW and MAP_NEW, which take as many operands as the
-// count on top of st says: each leaves its container. A count known only at run
-// time ends the dataflow of the path, and so does what always traps: a negative
-// count, or a type that is not of the container, which traps before it takes an
-// operand. The elements are checked when it runs.
+// counted resolves ARRAY_NEW and MAP_NEW, which take as many elements or
+// entries as their count operand says, each fitting the declared element, or key
+// and element, and leave their container. A type that is not of the container
+// ends the dataflow of the path: it traps before it takes an operand.
 func (c *checker) counted(st *stack, inst instr.Instruction, ip int) (bool, error) {
 	op := inst.Opcode()
 	typ := c.prog.Types[inst.Operand(0)]
-	var ok bool
-	if op == instr.ARRAY_NEW {
-		_, ok = typ.(*types.ArrayType)
-	} else {
-		_, ok = typ.(*types.MapType)
+	var want []types.Type
+	switch t := typ.(type) {
+	case *types.ArrayType:
+		if op == instr.ARRAY_NEW {
+			want = []types.Type{t.Elem}
+		}
+	case *types.MapType:
+		if op == instr.MAP_NEW {
+			want = []types.Type{t.Key, t.Elem}
+		}
 	}
-	if !ok {
+	if want == nil {
 		return true, nil
 	}
-	if st.len() == 0 {
-		return false, c.fail(ip, op, ErrStackUnderflow)
-	}
-	top := st.pop()
-	if !accepts(top.kind, types.KindI32) {
-		return false, c.fail(ip, op, ErrTypeMismatch)
-	}
-	if !top.known || top.count < 0 {
-		return true, nil
-	}
-	values := int(top.count)
-	if op == instr.MAP_NEW {
-		values *= 2
-	}
+	values := int(inst.Operand(1)) * len(want)
 	if st.len() < values {
 		return false, c.fail(ip, op, ErrStackUnderflow)
+	}
+	for i, got := range st.slots[st.len()-values:] {
+		if !acceptsType(got, want[i%len(want)]) {
+			return false, c.fail(ip, op, ErrTypeMismatch)
+		}
 	}
 	st.drop(values)
 	st.push(slot{kind: types.KindRef, typ: typ})
@@ -969,10 +960,6 @@ func (s *stack) merge(other *stack) (changed, balanced bool) {
 		}
 		if s.slots[i].fn != nil && s.slots[i].fn != other.slots[i].fn {
 			s.slots[i].fn = nil
-			changed = true
-		}
-		if s.slots[i].known && (!other.slots[i].known || s.slots[i].count != other.slots[i].count) {
-			s.slots[i].count, s.slots[i].known = 0, false
 			changed = true
 		}
 	}
