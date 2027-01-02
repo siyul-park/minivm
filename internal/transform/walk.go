@@ -276,26 +276,13 @@ func (w *walker) operate(inst instr.Instruction) bool {
 			w.guard(len(w.stack)-1, ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind})
 		}
 	case instr.ARRAY_SET:
-		kind := w.stack[len(w.stack)-1].Kind
-		if array := w.array(w.Operand(2)); array != nil {
-			if elem := array.ElemKind; elem == types.KindRef {
-				kind = types.KindRef
-			} else if (elem == types.KindI1 || elem == types.KindI8) && kind == types.KindI32 {
-				kind = elem
-			}
-		}
-		if !kind.IsNumeric() && kind != types.KindRef {
-			return false
-		}
-		w.guard(len(w.stack)-3, ssa.Shape{Form: ssa.FormArray, Elem: kind})
+		shape := w.stored()
+		w.guard(len(w.stack)-3, shape)
+		w.lift(shape.Elem)
 	case instr.ARRAY_APPEND:
 		if shape := w.appended(); shape.Form == ssa.FormArray {
 			w.guard(len(w.stack)-2, shape)
-			if shape.Elem == types.KindRef && w.Operand(0).Kind == types.KindI64 {
-				// Boxing may run a Close that changes the array, so it comes
-				// before the operation reads the array's length.
-				w.box(len(w.stack) - 1)
-			}
+			w.lift(shape.Elem)
 		}
 	case instr.ARRAY_SLICE:
 		if shape := w.sliced(); shape.Form == ssa.FormArray {
@@ -338,6 +325,15 @@ func (w *walker) operate(inst instr.Instruction) bool {
 	}
 	w.apply(operation, pops, named, results)
 	return true
+}
+
+// lift boxes the i64 on top of the stack for an array of references, elem their
+// kind. Boxing may run a Close that changes the array, so it comes before the
+// operation reads the array's storage.
+func (w *walker) lift(elem types.Kind) {
+	if elem == types.KindRef && w.Operand(0).Kind == types.KindI64 {
+		w.box(len(w.stack) - 1)
+	}
 }
 
 // invoke translates a CALL at w.ip, naming its callee by speculation when the
@@ -675,6 +671,18 @@ func (w *walker) allocation(result fact) ssa.Shape {
 		array := t.(*types.ArrayType)
 		return ssa.Shape{Form: ssa.FormArray, Elem: array.ElemKind, Type: uintptr(unsafe.Pointer(array)), Index: index}
 	}
+}
+
+// stored is the specialization of an array.set, naming the element kind of the
+// array: the declared type's, else the value's own, which the guard then checks.
+func (w *walker) stored() ssa.Shape {
+	kind := w.Operand(0).Kind
+	if array := w.array(w.Operand(2)); array != nil {
+		if elem := array.ElemKind; elem == types.KindRef || (elem == types.KindI1 || elem == types.KindI8) && kind == types.KindI32 {
+			kind = elem
+		}
+	}
+	return ssa.Shape{Form: ssa.FormArray, Elem: kind}
 }
 
 // appended is the specialization of an array.append to an array of a declared

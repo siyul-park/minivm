@@ -1406,6 +1406,37 @@ blk0: ()
 		require.Contains(t, ssa.Format(out), "kind ref")
 	})
 
+	t.Run("boxes an i64 before the store into a []any array, whose trap then holds the box", func(t *testing.T) {
+		fn := &types.Function{
+			Typ: &types.FunctionType{},
+			Code: assemble(t, func(b *instr.Builder) {
+				b.Emit(instr.I32_CONST, 4).Emit(instr.ARRAY_NEW_DEFAULT, 0).
+					Emit(instr.I32_CONST, 0).Emit(instr.I64_CONST, 1<<60).Emit(instr.ARRAY_SET).Emit(instr.RETURN)
+			})}
+		m := transform.Module{Types: []types.Type{types.NewArrayType(types.TypeAny())}}
+
+		out, _, err := transform.Translate(m, nil, 1, fn, 0)
+		require.NoError(t, err)
+		require.NoError(t, ssa.Verify(pass.NewManager(), out))
+
+		states := map[ssa.Value]ssa.Frame{}
+		var box, set ssa.Operation
+		for _, o := range out.Block(0).Operations {
+			switch o.Op {
+			case ssa.OpState:
+				states[o.Results[0]] = o.Frames[0]
+			case ssa.OpBox:
+				box = o
+			case ssa.OpArraySet:
+				set = o
+			}
+		}
+		require.Len(t, box.Results, 1)
+		require.Equal(t, box.Results[0], set.Args[2])
+		require.Equal(t, ssa.Operand{Value: box.Args[0]}, states[box.State].Stack[2])
+		require.Equal(t, ssa.Operand{Value: box.Results[0], Owned: true}, states[set.State].Stack[2])
+	})
+
 	t.Run("guards a struct store of a constant field through its declared type and the field's kind", func(t *testing.T) {
 		record := types.NewStructType(types.NewStructField(types.TypeI32()), types.NewStructField(types.TypeI1()))
 		fn := &types.Function{
